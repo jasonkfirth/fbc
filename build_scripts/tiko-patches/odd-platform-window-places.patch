@@ -1,0 +1,334 @@
+--- a/src/tiko.bas
++++ b/src/tiko.bas
+@@ -5425,6 +5425,10 @@
+     lastSeparator = InStrRev(outputPath, "/")
+     If InStrRev(outputPath, Chr(92)) > lastSeparator Then _
+         lastSeparator = InStrRev(outputPath, Chr(92))
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++    If InStrRev(outputPath, ":") > lastSeparator Then _
++        lastSeparator = InStrRev(outputPath, ":")
++#EndIf
+     lastDot = InStrRev(outputPath, ".")
+     If lastDot > lastSeparator + 1 Then _
+         outputPath = Left(outputPath, lastDot - 1)
+@@ -5459,8 +5463,14 @@
+         outputPath &= "_tiko" & targetSuffix & ".exe"
+ #Else
+         outputPath &= "_tiko" & targetSuffix
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__) Or Defined(__FB_RISCOS__)
++        ' Native volume paths are already rooted and must not gain a ./ prefix.
++        If InStr(outputPath, "/") = 0 AndAlso InStr(outputPath, ":") = 0 Then _
++            outputPath = "./" & outputPath
++#Else
+         If InStr(outputPath, "/") = 0 Then outputPath = "./" & outputPath
+ #EndIf
++#EndIf
+     End Select
+ 
+     Return outputPath
+@@ -5482,6 +5492,13 @@
+     If Len(filename) >= 2 AndAlso Mid(filename, 2, 1) = ":" Then _
+         Return ""
+     Return currentDirectory & Chr(92) & filename
++#ElseIf Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++    ' A volume-qualified AmigaDOS path is absolute without a leading slash.
++    If Left(filename, 1) = "/" OrElse InStr(filename, ":") <> 0 Then _
++        Return filename
++    If Right(currentDirectory, 1) = ":" Then _
++        Return currentDirectory & filename
++    Return currentDirectory & "/" & filename
+ #Else
+     If Left(filename, 1) = "/" Then Return filename
+     Return currentDirectory & "/" & filename
+@@ -5515,6 +5532,92 @@
+ End Function
+ #EndIf
+ 
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++Private Function tiko_QuoteAmigaConsoleArgument( _
++    ByVal argumentText As String _
++) As String
++
++    If argumentText = "" OrElse _
++       InStr(argumentText, Chr(10)) <> 0 OrElse _
++       InStr(argumentText, Chr(13)) <> 0 OrElse _
++       InStr(argumentText, Chr(34)) <> 0 Then Return ""
++
++    Return Chr(34) & argumentText & Chr(34)
++
++End Function
++
++Private Function tiko_LaunchExecutableInAmigaConsole( _
++    ByVal executablePath As String, ByVal runArguments As String, _
++    ByVal cleanupExecutable As String, ByVal cleanupSource As String _
++) As Integer
++
++    Dim As String errorText
++    Dim As String runDirectory
++    Dim As String quotedDirectory
++    Dim As String quotedExecutable
++    Dim As String quotedCleanupExecutable
++    Dim As String quotedCleanupSource
++    Dim As String scriptPath
++    Dim As String scriptText
++    Dim As String consoleWindow
++    Dim As String quotedScript
++    Dim As String quotedWindow
++    Dim As String shellCommand
++
++    executablePath = tiko_RunAbsolutePath(executablePath)
++    If executablePath = "" Then Return 0
++    runDirectory = tiko_ProjectDirectory(executablePath)
++    quotedDirectory = tiko_QuoteAmigaConsoleArgument(runDirectory)
++    quotedExecutable = tiko_QuoteAmigaConsoleArgument(executablePath)
++    If quotedDirectory = "" OrElse quotedExecutable = "" Then Return 0
++
++    If cleanupExecutable <> "" Then
++        cleanupExecutable = tiko_RunAbsolutePath(cleanupExecutable)
++        quotedCleanupExecutable = _
++            tiko_QuoteAmigaConsoleArgument(cleanupExecutable)
++        If cleanupExecutable = "" OrElse _
++           quotedCleanupExecutable = "" Then Return 0
++    End If
++    If cleanupSource <> "" Then
++        cleanupSource = tiko_RunAbsolutePath(cleanupSource)
++        quotedCleanupSource = tiko_QuoteAmigaConsoleArgument(cleanupSource)
++        If cleanupSource = "" OrElse quotedCleanupSource = "" Then Return 0
++    End If
++
++    /'
++        NewShell runs this command file in a CON: window, then leaves an
++        interactive prompt open so the program's output remains visible.
++    '/
++    scriptText = "CD " & quotedDirectory & Chr(10) & _
++        quotedExecutable & runArguments & Chr(10) & _
++        "Echo " & tiko_QuoteAmigaConsoleArgument( _
++            "Program exited with status $RC" _
++        ) & Chr(10)
++    If cleanupExecutable <> "" Then _
++        scriptText &= "Delete " & quotedCleanupExecutable & " QUIET" & Chr(10)
++    If cleanupSource <> "" Then _
++        scriptText &= "Delete " & quotedCleanupSource & " QUIET" & Chr(10)
++
++    scriptPath = tiko_MakeTemporaryPath("script")
++    If scriptPath = "" Then Return 0
++    If tiko_SaveFile(scriptPath, scriptText, errorText) = 0 Then Return 0
++
++    /'
++        The 600x200 console leaves room for Intuition borders on the 640x480
++        baseline screen while keeping a readable output area.
++    '/
++    consoleWindow = "CON:10/10/600/200/Tiko Console/CLOSE/AUTO/WAIT"
++    quotedWindow = tiko_QuoteShellArgument(consoleWindow)
++    quotedScript = tiko_QuoteShellArgument(scriptPath)
++    If quotedWindow = "" OrElse quotedScript = "" Then Return 0
++    shellCommand = "C:NewShell " & quotedWindow & " FROM " & quotedScript
++    If Len(shellCommand) > TIKO_MAX_SHELL_COMMAND_BYTES Then Return 0
++    If Shell(shellCommand) <> 0 Then Return 0
++
++    Return -1
++
++End Function
++#EndIf
+ 
+ Private Function tiko_LaunchExecutableInTerminal( _
+     ByVal executablePath As String, ByVal runArguments As String, _
+@@ -5595,6 +5698,10 @@
+         quotedDirectory, quotedExecutable & runArguments, _
+         quotedCleanupExecutable, quotedCleanupSource _
+     )
++#ElseIf Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++    Return tiko_LaunchExecutableInAmigaConsole( _
++        executablePath, runArguments, cleanupExecutable, cleanupSource _
++    )
+ #Else
+     Dim As String terminalPrefix = tiko_RunTerminalPrefix()
+     Dim As String quotedScript
+@@ -5683,6 +5790,15 @@
+        Left(executablePath, 2) <> Chr(92) & Chr(92) Then
+         executablePath = originalDirectory & Chr(92) & executablePath
+     End If
++#ElseIf Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++    If Left(executablePath, 1) <> "/" AndAlso _
++       InStr(executablePath, ":") = 0 Then
++        If Right(originalDirectory, 1) = ":" Then
++            executablePath = originalDirectory & executablePath
++        Else
++            executablePath = originalDirectory & "/" & executablePath
++        End If
++    End If
+ #Else
+     If Left(executablePath, 1) <> "/" Then _
+         executablePath = originalDirectory & "/" & executablePath
+@@ -6754,6 +6870,33 @@
+     If startupHeight < TIKO_MINIMUM_HEIGHT Then startupHeight = TIKO_MINIMUM_HEIGHT
+ End If
+ #EndIf
++#If Defined(__FB_AROS__)
++' AROS uses fixed-size Intuition windows. Leave room for the window frame so
++' the client area and modal dialogs stay inside the public display.
++' Intuition draws window borders outside WA_InnerWidth/Height, so reserve 16
++' horizontal pixels and 32 vertical pixels for those decorations.
++Const desktopMarginWidth As Integer = 16
++Const desktopMarginHeight As Integer = 32
++Dim As Integer desktopWidth, desktopHeight
++If backend_GetDesktopSize(desktopWidth, desktopHeight) <> 0 Then
++    If desktopWidth > TIKO_MINIMUM_WIDTH Then
++        If startupWidth > desktopWidth - desktopMarginWidth Then _
++            startupWidth = desktopWidth - desktopMarginWidth
++    ElseIf startupWidth > desktopWidth Then
++        startupWidth = desktopWidth
++    End If
++    If desktopHeight > TIKO_MINIMUM_HEIGHT Then
++        If startupHeight > desktopHeight - desktopMarginHeight Then _
++            startupHeight = desktopHeight - desktopMarginHeight
++    ElseIf startupHeight > desktopHeight Then
++        startupHeight = desktopHeight
++    End If
++    If startupWidth < TIKO_MINIMUM_WIDTH Then _
++        startupWidth = TIKO_MINIMUM_WIDTH
++    If startupHeight < TIKO_MINIMUM_HEIGHT Then _
++        startupHeight = TIKO_MINIMUM_HEIGHT
++End If
++#EndIf
+ backend_Init _
+     startupWidth, startupHeight, 0, _
+     BACKEND_WINDOW_RESIZABLE, BACKEND_COLOR_DEPTH_TRUE_COLOR
+--- a/src/tiko_native_project.bi
++++ b/src/tiko_native_project.bi
+@@ -255,6 +255,10 @@
+ Private Function tiko_ProjectDirectory(ByVal filename As String) As String
+ 
+     Dim As Integer lastSeparator
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++    ' A volume root is the parent when the path has no slash.
++    Dim As Integer volumeSeparator = InStr(filename, ":")
++#EndIf
+ 
+     For charPosition As Integer = 1 To Len(filename)
+         If Mid(filename, charPosition, 1) = "/" OrElse _
+@@ -262,7 +266,12 @@
+             lastSeparator = charPosition
+     Next charPosition
+ 
+-    If lastSeparator = 0 Then Return "."
++    If lastSeparator = 0 Then
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++        If volumeSeparator > 0 Then Return Left(filename, volumeSeparator)
++#EndIf
++        Return "."
++    End If
+     If lastSeparator = 1 Then Return Left(filename, 1)
+     Return Left(filename, lastSeparator - 1)
+ 
+--- a/src/tiko_native_session.bi
++++ b/src/tiko_native_session.bi
+@@ -365,7 +365,7 @@
+     tiko_CompactMenusEnabled = 0
+     tiko_CheckUpdatesEnabled = -1
+     tiko_DisableCompileBeep = 0
+-#If Defined(__FB_DARWIN__)
++#If Defined(__FB_DARWIN__) Or Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
+     tiko_RunViaTerminalEnabled = -1
+ #Else
+     tiko_RunViaTerminalEnabled = 0
+--- a/src/omaGUI-main/src/backend/backend_gfxlib.bas
++++ b/src/omaGUI-main/src/backend/backend_gfxlib.bas
+@@ -1937,6 +1937,23 @@
+         h = backend_RequestedHeight
+         Exit Sub
+     End If
++#If Defined(__FB_AROS__)
++    /'
++        ScreenInfo reports the public display on AROS. A fixed GFX window can
++        be smaller, so use the active window metrics for layout and dialogs.
++    '/
++    Dim As Integer windowWidth = 0
++    Dim As Integer windowHeight = 0
++    Dim As Integer windowDpi = 0
++    Dim As Integer windowRotation = 0
++    ScreenControl BACKEND_GET_WINDOW_METRICS, _
++        windowWidth, windowHeight, windowDpi, windowRotation
++    If windowWidth >= 2 AndAlso windowHeight >= 2 Then
++        w = windowWidth
++        h = windowHeight
++        Exit Sub
++    End If
++#EndIf
+     w = 0
+     h = 0
+     ScreenInfo w, h
+--- a/src/omaGUI-main/src/widgets/filedialog.bas
++++ b/src/omaGUI-main/src/widgets/filedialog.bas
+@@ -168,6 +168,20 @@
+         Return share_end - 1
+     End If
+ #EndIf
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++    ' AmigaDOS roots are named volumes such as RAM Disk: or Work:.
++    Dim As Integer volume_separator = InStr(pathValue, ":")
++    If volume_separator > 0 Then Return volume_separator
++#EndIf
++#If Defined(__FB_RISCOS__)
++    If Left(pathValue, 1) = "$" Then Return 1
++    Dim As Integer root_marker = InStr(pathValue, ".$")
++    If root_marker > 0 Then Return root_marker + 1
++    If InStr(pathValue, "::") = 0 Then
++        Dim As Integer volume_separator = InStr(pathValue, ":")
++        If volume_separator > 0 Then Return volume_separator
++    End If
++#EndIf
+     If Left(pathValue, 1) = FILEDIALOG_PATH_SEPARATOR Then Return 1
+     Return 0
+ End Function
+@@ -184,6 +198,9 @@
+ 
+ Private Function filedialog_JoinPath(ByVal basePath As String, ByVal childName As String) As String
+     If basePath = "" Then Return childName
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__) Or Defined(__FB_RISCOS__)
++    If Right(basePath, 1) = ":" Then Return basePath & childName
++#EndIf
+     If Right(basePath, 1) = FILEDIALOG_PATH_SEPARATOR Then Return basePath & childName
+     Return basePath & FILEDIALOG_PATH_SEPARATOR & childName
+ End Function
+@@ -1468,10 +1485,38 @@
+         If system_IsDirectory(drive_path) Then _
+             filedialog_AddPlace root, "Drive " & Chr(drive_index), drive_path
+     Next drive_index
++#If Defined(__FB_WINCE__)
++    filedialog_AddPlace root, "Storage Card", "\Storage Card"
++    filedialog_AddPlace root, "My Documents", "\My Documents"
++    filedialog_AddPlace root, "Windows", "\Windows"
++#EndIf
++#ElseIf Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++    Dim As String volume_root = Left( _
++        d->current_path, filedialog_RootLength(d->current_path) _
++    )
++    filedialog_AddPlace root, "Current volume", volume_root
++    filedialog_AddPlace root, "System volume", "SYS:"
++#If Defined(__FB_AROS__)
++    filedialog_AddPlace root, "RAM Disk", "RAM Disk:"
+ #Else
+-    filedialog_AddPlace root, "Root", Left(d->current_path, filedialog_RootLength(d->current_path))
++    filedialog_AddPlace root, "RAM disk", "RAM:"
+ #EndIf
+-#If Not Defined(__FB_WIN32__) And Not Defined(__FB_DOS__)
++    filedialog_AddPlace root, "Program directory", "PROGDIR:"
++#ElseIf Defined(__FB_RISCOS__)
++    Dim As String native_root = Left( _
++        d->current_path, filedialog_RootLength(d->current_path) _
++    )
++    If native_root <> "" Then
++        filedialog_AddPlace root, "Root", native_root
++        filedialog_AddPlace root, "Apps", filedialog_JoinPath(native_root, "Apps")
++        filedialog_AddPlace root, "!Boot", filedialog_JoinPath(native_root, "!Boot")
++        filedialog_AddPlace root, "FreeBASIC", filedialog_JoinPath(native_root, "FreeBASIC")
++        filedialog_AddPlace root, "GCC", filedialog_JoinPath(native_root, "!GCC")
++    End If
++    filedialog_AddPlace root, "Choices", "Choices:"
++    filedialog_AddPlace root, "Resources", "Resources:"
++#Else
++    filedialog_AddPlace root, "Root", Left(d->current_path, filedialog_RootLength(d->current_path))
+     filedialog_AddPlace root, "Volumes", "/Volumes"
+     filedialog_AddPlace root, "Media", "/media"
+     filedialog_AddPlace root, "Boot", "/boot"

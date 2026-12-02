@@ -20,7 +20,11 @@
 
 #include once "driver/fbc-private.bi"
 
-#ifdef __FB_WIN32__
+#ifdef __FB_WINCE__
+extern "c"
+	declare function fb_hWinCEGetProcessId( ) as uinteger
+end extern
+#elseif defined(__FB_WIN32__)
 extern "windows"
 	declare function GetCurrentProcessId( ) as ulong
 end extern
@@ -106,7 +110,9 @@ function fbcDriverGetTempFileTag( ) as string
 
 	if( len( tag ) = 0 ) then
 		dim as uinteger processid
-		#ifdef __FB_WIN32__
+		#ifdef __FB_WINCE__
+			processid = fb_hWinCEGetProcessId( )
+		#elseif defined(__FB_WIN32__)
 			processid = GetCurrentProcessId( )
 		#else
 			processid = culng( getpid( ) )

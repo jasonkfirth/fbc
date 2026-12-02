@@ -248,7 +248,7 @@ function fbSemanticLinkPrepare( byref toolpath as const string, byref arguments 
 		return FALSE
 	end if
 	link_previous_environment = environ(LINK_CALLBACK_ENV)
-	link_environment_present = getenv(strptr(LINK_CALLBACK_ENV)) <> NULL
+	link_environment_present = environ(LINK_CALLBACK_ENV) <> ""
 	if( setenviron(LINK_CALLBACK_ENV + "=" + link_journal + TABCHAR + hJournalIdentity(info)) <> 0 ) then
 		link_failed = TRUE
 		return FALSE

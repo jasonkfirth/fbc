@@ -14,7 +14,7 @@
         - convert every supported gfxlib2 pixel format to byte-order-neutral
           ARGB rows
         - submit dirty row runs through CyberGraphX WritePixelArray()
-        - report display handles and desktop geometry
+        - report display handles, desktop geometry and active client size
 
     This file intentionally does NOT contain:
 
@@ -322,6 +322,33 @@ void fb_arosGfxReadScreenInfo(ssize_t *width, ssize_t *height,
 
     if (screen != fb_aros_gfx.screen)
         UnlockPubScreen(NULL, screen);
+}
+
+/* Intuition's Window dimensions include borders; gfxlib metrics use the
+   client area where the BASIC program draws. */
+void fb_arosGfxReadWindowSize(ssize_t *width, ssize_t *height)
+{
+    struct Window *window = fb_aros_gfx.window;
+    ssize_t horizontal_borders;
+    ssize_t vertical_borders;
+
+    *width = 0;
+    *height = 0;
+    if (window == NULL)
+        return;
+
+    horizontal_borders = (ssize_t)window->BorderLeft +
+        (ssize_t)window->BorderRight;
+    vertical_borders = (ssize_t)window->BorderTop +
+        (ssize_t)window->BorderBottom;
+    if ((ssize_t)window->Width <= horizontal_borders ||
+        (ssize_t)window->Height <= vertical_borders)
+    {
+        return;
+    }
+
+    *width = (ssize_t)window->Width - horizontal_borders;
+    *height = (ssize_t)window->Height - vertical_borders;
 }
 
 /* end of gfx_display.c */

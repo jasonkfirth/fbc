@@ -32,6 +32,8 @@ SUITE( fbc_tests.file_.pipe_ )
 		const filename = "file/pipe.bas"
 	#elseif defined(__FB_WIN32__)
 		const filename = ".\file\pipe.bas"
+	#elseif defined(__FB_AROS__)
+		const filename = "file/pipe.bas"
 	#else
 		const filename = "./file/pipe.bas"
 	#endif

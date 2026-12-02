@@ -13,6 +13,7 @@
  *     - adapt missing single-precision functions to COREDLL's double API
  *     - provide the omitted time and local-time entry points
  *     - provide the omitted C99 parsing and rounding entry points
+ *     - terminate through the Windows CE process API when C code aborts
  *     - bridge MinGW's strtod helper to COREDLL's exported spelling
  *     - expose the legacy hypot spelling expected by MinGW headers
  *     - classify IEEE-754 float and double values without an FPU
@@ -41,6 +42,13 @@
 /* ------------------------------------------------------------------------- */
 /* COREDLL C runtime adapters                                                */
 /* ------------------------------------------------------------------------- */
+
+void __cdecl abort( void )
+{
+	ExitProcess( EXIT_FAILURE );
+	for( ;; )
+		;
+}
 
 #define FB_FILETIME_TICKS_PER_SECOND UINT64_C( 10000000 )
 #define FB_FILETIME_UNIX_EPOCH UINT64_C( 116444736000000000 )
@@ -506,6 +514,22 @@ double __cdecl hypot( double x, double y )
 double __cdecl rint( double x )
 {
 	return nearbyint( x );
+}
+
+double __cdecl round( double x )
+{
+	if( (x == 0.0) || (x != x) )
+		return x;
+
+	return (x < 0.0) ? ceil( x - 0.5 ) : floor( x + 0.5 );
+}
+
+double __cdecl trunc( double x )
+{
+	if( (x == 0.0) || (x != x) )
+		return x;
+
+	return (x < 0.0) ? ceil( x ) : floor( x );
 }
 
 float __cdecl rintf( float x )

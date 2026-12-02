@@ -10,6 +10,10 @@
 #include <string.h>
 static int fb_hWindowDpi(ssize_t window_handle)
 {
+	#ifdef _WIN32_WCE
+	(void)window_handle;
+	return 96;
+	#else
 	typedef UINT (WINAPI *GET_DPI_FOR_WINDOW)(HWND);
 	/* GetProcAddress returns FARPROC for every symbol; Win32 function
 	   pointers share one address representation. */
@@ -17,8 +21,13 @@ static int fb_hWindowDpi(ssize_t window_handle)
 		"Win32 function pointer size");
 	HWND window = (HWND)(intptr_t)window_handle;
 	HMODULE user = GetModuleHandleA("user32.dll");
+#ifdef _WIN32_WCE
+	FARPROC get_dpi_proc = user ?
+		GetProcAddressA(user, "GetDpiForWindow") : NULL;
+#else
 	FARPROC get_dpi_proc = user ?
 		GetProcAddress(user, "GetDpiForWindow") : NULL;
+#endif
 	GET_DPI_FOR_WINDOW get_dpi = NULL;
 	HDC display;
 	int dpi;
@@ -35,6 +44,7 @@ static int fb_hWindowDpi(ssize_t window_handle)
 	dpi = GetDeviceCaps(display, LOGPIXELSX);
 	ReleaseDC(window, display);
 	return dpi > 0 ? dpi : 96;
+	#endif
 }
 #endif
 /* end of gfx_metrics.h */

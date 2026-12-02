@@ -607,6 +607,8 @@ write_cd_startup() {
     local failure_repeats=""
     local incomplete_repeats=""
     local pass_repeats=""
+    local run_arguments="--brief-summary --hide-cases"
+    local relay_marker='" Total "'
     local serial_padding=""
     local target="$3"
 
@@ -665,6 +667,11 @@ EOF
     # The m68k serial device can lose the first byte of a debug write.  A
     # disposable prefix keeps the following automation marker intact whether
     # that byte is consumed or delivered.
+    if [ "$target" = x86_64 ] && [ "${AROS_FBCTESTS_VERBOSE:-0}" != 0 ]; then
+        run_arguments="--verbose --brief-summary"
+        relay_marker='""'
+    fi
+
     cat > "$destination" <<EOF
 FailAt 21
 
@@ -690,9 +697,9 @@ CD RAM:FreeBASIC
 # 1 MiB stack remains bounded even on the m68k test machine.
 Stack 1048576
 SYS:Tests/FreeBASIC/KEcho "${serial_padding}FBC_AROS_TEST: $target $batch_id running tests"
-RAM:FreeBASIC/fbc-tests --brief-summary --hide-cases >RAM:FreeBASIC/fbctests.log
+RAM:FreeBASIC/fbc-tests $run_arguments >RAM:FreeBASIC/fbctests.log
 Set FBCTestRC \$RC
-SYS:Tests/FreeBASIC/log-relay RAM:FreeBASIC/fbctests.log " Total "
+SYS:Tests/FreeBASIC/log-relay RAM:FreeBASIC/fbctests.log $relay_marker
 Set RelayRC \$RC
 
 If 0 EQ \$RelayRC VAL

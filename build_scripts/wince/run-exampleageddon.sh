@@ -244,6 +244,7 @@ else
 	[ -x "$MIPS_COMPILER" ] || die "Windows CE MIPS compiler wrapper not found"
 	[ -x "$MIPS_TOOLCHAIN_ROOT/bin/mips-wince-pe-ld" ] ||
 		die "Windows CE MIPS linker not found"
+	export WINCE_MIPS_TOOLCHAIN_BIN="$MIPS_TOOLCHAIN_ROOT/bin"
 	RUNTIME_ROOT="$ROOT/lib/freebasic/wince-mips32el"
 fi
 [ -f "$RUNTIME_ROOT/libfbmt.a" ] ||

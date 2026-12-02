@@ -235,6 +235,7 @@ namespace FB
 	'' GET_WINDOW_METRICS: usable width, height, layout DPI, rotation (degrees).
 	'' Browser dimensions are CSS pixels; Android uses native pixels and 160-DPI
 	'' layout density; Linux reports drawable geometry, DPI and display rotation.
+	'' AROS reports the client area of the active Intuition window.
 	'' iOS reports the usable UIKit view in points, with 160-DPI layout density.
 	'' GET_TOUCH_CAPABILITY: p1 reports -1 for touch, 0 for no touch, -2 unknown.
 	'' GET_DEVICE_CLASS: p1 returns GFX_DEVICE_CLASS_*. Linux recognizes known

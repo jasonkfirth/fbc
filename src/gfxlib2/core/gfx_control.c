@@ -151,8 +151,17 @@ FBCALL void fb_GfxControl_i( int what, ssize_t *param1, ssize_t *param2, ssize_t
 			FB_GRAPHICS_LOCK();
 			fb_hApplyPendingResize();
 			if (fb_gfx) {
+#ifdef HOST_AROS
+				/* Intuition can constrain a requested GFX window to the public screen. */
+				fb_hGetWindowSize(param1, param2);
+				if (*param1 <= 0 || *param2 <= 0) {
+					*param1 = fb_gfx->w;
+					*param2 = fb_gfx->h;
+				}
+#else
 				*param1 = fb_gfx->w;
 				*param2 = fb_gfx->h;
+#endif
 			} else {
 				fb_hScreenInfo(param1, param2, &res3, &res4);
 			}

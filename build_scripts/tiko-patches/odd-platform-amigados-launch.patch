@@ -1,0 +1,670 @@
+--- a/src/tiko.bas
++++ b/src/tiko.bas
+@@ -106,6 +106,14 @@
+ Const TIKO_MAX_PROJECT_OPTION_BYTES As Integer = 4096
+ Const TIKO_MAX_COMPILER_INCLUDE_PATHS_BYTES As Integer = 4096
+ Const TIKO_MAX_SHELL_COMMAND_BYTES As Integer = 30000
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++' The AROS package smoke uses a 1 MiB CLI stack before starting FreeBASIC.
++Const TIKO_AMIGADOS_CLI_STACK_BYTES As Integer = 1048576
++' Let compiler failures reach the build script's exit-status writer.
++Const TIKO_AMIGADOS_FAIL_LEVEL As Integer = 2147483647
++' A compiler should finish within five minutes on the supported guest systems.
++Const TIKO_NATIVE_BUILD_TIMEOUT_SECONDS As Double = 300
++#EndIf
+ Const TIKO_DEBUGGER_OUTPUT_LIMIT As Integer = 65536
+ Const TIKO_DEBUGGER_LOG_LIMIT As Integer = 4194304
+ Const TIKO_DEBUGGER_READ_CHUNK As Integer = 32768
+@@ -459,6 +467,8 @@
+ Type TikoCommandTask
+     As Integer taskKind
+     As String shellCommand
++    As String commandScriptPath
++    As String nativeStatusPath
+     As String logPath
+     As String outputPath
+     As String sourceOverride
+@@ -473,6 +483,8 @@
+     As Integer runAfterBuild
+     As Integer runAsGui
+     As Integer startDebugging
++    As Integer nativeAsync
++    As Double nativeStartTime
+ End Type
+ 
+ Dim Shared As TikoDocument tiko_Documents(0 To TIKO_MAX_DOCUMENTS - 1)
+@@ -1195,6 +1207,10 @@
+            Mid(filename, charPosition, 1) = Chr(92) Then
+             separatorPosition = charPosition
+         End If
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++        If Mid(filename, charPosition, 1) = ":" Then _
++            separatorPosition = charPosition
++#EndIf
+     Next charPosition
+ 
+     Return Mid(filename, separatorPosition + 1)
+@@ -1536,10 +1552,23 @@
+     directoryPath = Environ("TMPDIR")
+ #EndIf
+ 
+-    If directoryPath = "" Then directoryPath = CurDir
++    If directoryPath = "" Then
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++        /'
++            T: is the standard writable temporary volume on Amiga systems.
++            It also keeps compiler scripts out of user folders with spaces.
++        '/
++        directoryPath = "T:"
++#Else
++        directoryPath = CurDir
++#EndIf
++    End If
+     If Right(directoryPath, 1) <> "/" AndAlso _
+        Right(directoryPath, 1) <> Chr(92) Then
+-#If Defined(__FB_WIN32__)
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++        ' A volume colon already separates the volume from its root directory.
++        If Right(directoryPath, 1) <> ":" Then directoryPath &= "/"
++#ElseIf Defined(__FB_WIN32__)
+         directoryPath &= Chr(92)
+ #Else
+         directoryPath &= "/"
+@@ -1630,6 +1659,11 @@
+        Instr(argumentText, "%") <> 0 OrElse _
+        Instr(argumentText, "!") <> 0 Then Return ""
+     Return Chr(34) & argumentText & Chr(34)
++#ElseIf Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++    ' AmigaDOS treats single quotes as ordinary characters. Double quotes
++    ' keep spaces in volume paths and command arguments together.
++    If Instr(argumentText, Chr(34)) <> 0 Then Return ""
++    Return Chr(34) & argumentText & Chr(34)
+ #Else
+     quotedText = Chr(39)
+     For charPosition As Integer = 1 To Len(argumentText)
+@@ -4939,6 +4973,48 @@
+ End Sub
+ 
+ 
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++Private Sub tiko_DeleteCommandScript(ByVal task As TikoCommandTask Ptr)
++
++    If task = 0 OrElse task->commandScriptPath = "" Then Exit Sub
++    If tiko_NativeFileExists(task->commandScriptPath) <> 0 Then _
++        Kill task->commandScriptPath
++    task->commandScriptPath = ""
++
++End Sub
++
++
++Private Function tiko_ReadNativeCommandResult( _
++    ByVal statusPath As String, ByRef commandResult As Integer _
++) As Integer
++
++    Dim As Integer fileNumber
++    Dim As Integer parsedResult
++    Dim As Integer digitValue
++    Dim As String resultText
++
++    If statusPath = "" Then Return 0
++    fileNumber = FreeFile
++    If Open(statusPath For Input As #fileNumber) <> 0 Then Return 0
++    Line Input #fileNumber, resultText
++    Close #fileNumber
++
++    resultText = Trim(resultText)
++    If Len(resultText) = 0 OrElse Len(resultText) > 3 Then Return 0
++    For charPosition As Integer = 1 To Len(resultText)
++        digitValue = Asc(Mid(resultText, charPosition, 1)) - Asc("0")
++        If digitValue < 0 OrElse digitValue > 9 Then Return 0
++        parsedResult = parsedResult * 10 + digitValue
++    Next charPosition
++    If parsedResult > 255 Then Return 0
++
++    commandResult = parsedResult
++    Return -1
++
++End Function
++#EndIf
++
++
+ Private Sub tiko_FinishBuildTask(ByVal task As TikoCommandTask Ptr)
+ 
+     Dim As Integer ignoredLineEnding
+@@ -5072,11 +5148,63 @@
+ Private Sub tiko_ProcessCommandCompletion()
+ 
+     Dim As Integer isFinished
++    Dim As Integer nativeResult
+     Dim As Any Ptr threadHandle
+     Dim As TikoCommandTask Ptr task = tiko_ActiveCommandTask
++    Dim As Double nativeElapsed
+ 
+-    If task = 0 OrElse tiko_CommandThread = 0 OrElse _
+-       tiko_CommandStateMutex = 0 Then Exit Sub
++    If task = 0 Then Exit Sub
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++    If task->nativeAsync <> 0 Then
++        If tiko_ReadNativeCommandResult( _
++            task->nativeStatusPath, nativeResult _
++        ) = 0 Then
++            nativeElapsed = Timer - task->nativeStartTime
++            If nativeElapsed < 0 Then nativeElapsed += 86400
++            If nativeElapsed < TIKO_NATIVE_BUILD_TIMEOUT_SECONDS Then _
++                Exit Sub
++
++            ' A missing status marker means the child CLI did not finish.
++            ' Leave its script and log on T: so the failure can be inspected.
++            task->nativeAsync = 0
++            task->nativeStatusPath = ""
++            tiko_ActiveCommandTask = 0
++            tiko_SetOutput( _
++                "Native build timed out. Inspect the command and log files on T:." _
++            )
++            tiko_SetBuildResultStatus( _
++                "Native build did not report completion", _
++                TIKO_BUILD_RESULT_FAILURE _
++            )
++            Delete task
++        Else
++            task->nativeAsync = 0
++            task->commandResult = nativeResult
++            If tiko_NativeFileExists(task->nativeStatusPath) <> 0 Then _
++                Kill task->nativeStatusPath
++            task->nativeStatusPath = ""
++            tiko_DeleteCommandScript(task)
++            tiko_ActiveCommandTask = 0
++            Select Case task->taskKind
++            Case TIKO_COMMAND_BUILD
++                tiko_FinishBuildTask(task)
++            Case TIKO_COMMAND_RUN
++                tiko_FinishRunTask(task)
++            Case Else
++                Delete task
++            End Select
++        End If
++
++        If tiko_CloseAfterProcess <> 0 AndAlso _
++           tiko_ActiveCommandTask = 0 Then
++            tiko_CloseAfterProcess = 0
++            tiko_RequestExit
++        End If
++        Exit Sub
++    End If
++#EndIf
++    If tiko_CommandThread = 0 OrElse tiko_CommandStateMutex = 0 Then _
++        Exit Sub
+ 
+     MutexLock(tiko_CommandStateMutex)
+     isFinished = task->finished
+@@ -5086,6 +5214,9 @@
+     threadHandle = tiko_CommandThread
+     tiko_CommandThread = 0
+     ThreadWait(threadHandle)
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++    tiko_DeleteCommandScript(task)
++#EndIf
+     tiko_ActiveCommandTask = 0
+     Select Case task->taskKind
+     Case TIKO_COMMAND_BUILD
+@@ -5116,6 +5247,15 @@
+     tiko_ActiveCommandTask = 0
+ 
+     If task <> 0 Then
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++        If task->nativeAsync = 0 Then
++        tiko_DeleteCommandScript(task)
++#Else
++        /'
++            Run owns these files until the child CLI writes its completion
++            status. Leave them available if the editor closes mid-build.
++        '/
++#EndIf
+         If tiko_NativeFileExists(task->logPath) <> 0 Then _
+             Kill task->logPath
+         If task->taskKind = TIKO_COMMAND_RUN Then
+@@ -5131,6 +5271,9 @@
+             If tiko_NativeFileExists(task->sourceOverride) <> 0 Then _
+                 Kill task->sourceOverride
+         End If
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++        End If
++#EndIf
+         Delete task
+     End If
+ 
+@@ -5142,6 +5285,29 @@
+ End Sub
+ 
+ 
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++Private Function tiko_AmigaPathFromWorkingDirectory( _
++    ByVal filename As String, ByVal workingDirectory As String _
++) As String
++
++    Dim As Integer relativePosition
++
++    If filename = "" OrElse workingDirectory = "" Then Return filename
++    If UCase(Left(filename, Len(workingDirectory))) <> _
++       UCase(workingDirectory) Then Return filename
++
++    relativePosition = Len(workingDirectory) + 1
++    If Right(workingDirectory, 1) <> ":" AndAlso _
++       (Mid(filename, relativePosition, 1) = "/" OrElse _
++        Mid(filename, relativePosition, 1) = Chr(92)) Then _
++        relativePosition += 1
++
++    Return Mid(filename, relativePosition)
++
++End Function
++#EndIf
++
++
+ Private Sub tiko_BuildCurrentDocument( _
+     ByVal runAfterBuild As Integer, ByVal startDebugging As Integer, _
+     ByVal sourceOverride As String, ByVal sourceDocument As Integer _
+@@ -5165,6 +5331,25 @@
+     Dim As String quotedSource
+     Dim As String runArguments
+     Dim As String shellCommand
++    Dim As String commandScriptPath
++    Dim As String commandScriptText
++    Dim As String quotedCommandScriptPath
++    Dim As String commandScriptError
++    Dim As String nativeStatusPath
++    Dim As String quotedNativeStatusPath
++    Dim As String nativeConsoleWindow
++    Dim As String quotedNativeConsoleWindow
++    Dim As String nativeRunDirectory
++    Dim As String quotedNativeRunDirectory
++    Dim As String nativeSourcePath
++    Dim As String nativeOutputPath
++    Dim As String quotedNativeCleanupExecutable
++    Dim As String quotedNativeCleanupSource
++    Dim As Integer nativeLaunchResult
++    Dim As Integer nativeConsoleRun
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++    Dim As String nativeCompilerOutputRedirect
++#EndIf
+     Dim As String quotedWorkingDirectory
+     Dim As String sourcePath
+     Dim As String workingDirectory
+@@ -5294,9 +5476,14 @@
+             If includeProjectFile = 0 OrElse _
+                tiko_Documents(documentIndex).is_missing <> 0 OrElse _
+                tiko_Documents(documentIndex).path = "" Then Continue For
+-            Dim As String quotedModule = tiko_QuoteShellArgument( _
+-                tiko_Documents(documentIndex).path _
++            Dim As String modulePath = _
++                tiko_Documents(documentIndex).path
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++            modulePath = tiko_AmigaPathFromWorkingDirectory( _
++                modulePath, tiko_ProjectDirectory(tiko_ProjectPath) _
+             )
++#EndIf
++            Dim As String quotedModule = tiko_QuoteShellArgument(modulePath)
+             If quotedModule = "" Then
+                 tiko_SetStatus("A project module path contains unsupported shell characters")
+                 Return
+@@ -5308,6 +5495,14 @@
+             End If
+         Next documentIndex
+     End If
++#If Defined(__FB_AROS__)
++    If tiko_BuildOptionSpan( _
++        targetOptionText, "-target", targetSpanStart, targetSpanLength _
++    ) = 0 Then
++        ' The AROS package tests select this target explicitly as well.
++        compilerOptionArguments &= " -target aros"
++    End If
++#EndIf
+     If runAfterBuild <> 0 OrElse startDebugging <> 0 Then
+         If tiko_ProjectActive <> 0 Then
+             programArguments = tiko_ProjectCommandLine
+@@ -5343,12 +5541,133 @@
+     ' A project's relative compiler arguments and resource paths are rooted
+     ' beside its .tiko file. The shell worker changes its own directory;
+     ' the GUI process retains CurDir for file dialogs and instance requests.
+-    If tiko_ProjectActive <> 0 Then workingDirectory = tiko_ProjectDirectory(tiko_ProjectPath)
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++    If tiko_ProjectActive <> 0 Then
++        workingDirectory = tiko_ProjectDirectory(tiko_ProjectPath)
++    Else
++        ' Compile a source by its basename from its AmigaDOS volume directory.
++        workingDirectory = tiko_ProjectDirectory(sourcePath)
++    End If
++#Else
++    If tiko_ProjectActive <> 0 Then _
++        workingDirectory = tiko_ProjectDirectory(tiko_ProjectPath)
++#EndIf
+     quotedWorkingDirectory = tiko_QuoteShellArgument(workingDirectory)
+     If quotedWorkingDirectory = "" Then
+         tiko_SetStatus("Could not preserve the build working directory")
+         Return
+     End If
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++    nativeSourcePath = tiko_AmigaPathFromWorkingDirectory( _
++        sourcePath, workingDirectory _
++    )
++    nativeOutputPath = tiko_AmigaPathFromWorkingDirectory( _
++        outputPath, workingDirectory _
++    )
++    quotedSource = tiko_QuoteShellArgument(nativeSourcePath)
++    quotedOutput = tiko_QuoteShellArgument(nativeOutputPath)
++    If quotedSource = "" OrElse quotedOutput = "" Then
++        tiko_SetStatus("Could not make the source and output relative to the build folder")
++        Return
++    End If
++#EndIf
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++    /'
++        Run starts a native CLI so the compiler has DOS process state. The
++        status file carries FBC's return code back to the editor's event loop.
++    '/
++    commandScriptPath = tiko_MakeTemporaryPath("build")
++    nativeStatusPath = tiko_MakeTemporaryPath("status")
++    If commandScriptPath = "" OrElse nativeStatusPath = "" Then
++        tiko_SetStatus("Could not create temporary native build files")
++        Return
++    End If
++    quotedCommandScriptPath = tiko_QuoteShellArgument(commandScriptPath)
++    quotedNativeStatusPath = tiko_QuoteShellArgument(nativeStatusPath)
++    If quotedCommandScriptPath = "" OrElse _
++       quotedNativeStatusPath = "" Then
++        tiko_SetStatus("A native build path is invalid")
++        Return
++    End If
++    nativeConsoleRun = IIf( _
++        runAfterBuild <> 0 AndAlso startDebugging = 0, -1, 0 _
++    )
++
++#If Defined(__FB_AROS__)
++    ' The AROS Shell supports > and >>, while *> is passed to the command.
++    nativeCompilerOutputRedirect = " > "
++#Else
++    nativeCompilerOutputRedirect = " *> "
++#EndIf
++    commandScriptText = "FailAt " & _
++        LTrim(Str(TIKO_AMIGADOS_FAIL_LEVEL)) & Chr(10) & _
++        "Stack " & _
++        LTrim(Str(TIKO_AMIGADOS_CLI_STACK_BYTES)) & Chr(10)
++    commandScriptText &= "CD " & quotedWorkingDirectory & Chr(10)
++    commandScriptText &= "Echo " & Chr(34) & "Building FreeBASIC program" & _
++        Chr(34) & Chr(10) & quotedCompiler & compilerOptionArguments & " -x " & _
++        quotedOutput & " " & quotedSource & projectSourceArguments & _
++        nativeCompilerOutputRedirect & quotedLog & Chr(10) & _
++        "Set TikoBuildRC $RC" & Chr(10) & _
++        "Echo " & Chr(34) & "$TikoBuildRC" & Chr(34) & _
++        " >" & quotedNativeStatusPath & Chr(10)
++    If nativeConsoleRun <> 0 Then
++        nativeRunDirectory = tiko_ProjectDirectory(outputPath)
++        quotedNativeRunDirectory = _
++            tiko_QuoteShellArgument(nativeRunDirectory)
++        nativeConsoleWindow = _
++            "CON:10/10/600/200/Tiko Console/CLOSE/AUTO/WAIT"
++        quotedNativeConsoleWindow = _
++            tiko_QuoteShellArgument(nativeConsoleWindow)
++        If quotedNativeRunDirectory = "" OrElse _
++           quotedNativeConsoleWindow = "" Then
++            tiko_SetStatus("The native console settings are invalid")
++            Return
++        End If
++        commandScriptText &= "If 0 EQ $TikoBuildRC VAL" & Chr(10) & _
++            "Echo " & Chr(34) & "Build succeeded" & Chr(34) & Chr(10) & _
++            "CD " & quotedNativeRunDirectory & Chr(10) & _
++            quotedOutput & runArguments & Chr(10) & _
++            "Set TikoProgramRC $RC" & Chr(10) & _
++            "Echo " & Chr(34) & _
++                "Program exited with status $TikoProgramRC" & _
++            Chr(34) & Chr(10) & _
++            "Else" & Chr(10) & _
++            "Echo " & Chr(34) & _
++                "Build failed with status $TikoBuildRC" & _
++            Chr(34) & Chr(10) & _
++            "EndIf" & Chr(10)
++        If sourceOverride <> "" Then
++            commandScriptText &= "Delete " & quotedOutput & _
++                " QUIET" & Chr(10)
++            commandScriptText &= "Delete " & quotedSource & _
++                " QUIET" & Chr(10)
++        End If
++        ' Run detaches NewShell so completion comes from the status marker.
++        shellCommand = "Run <NIL: >NIL: C:NewShell " & _
++            quotedNativeConsoleWindow & " FROM " & quotedCommandScriptPath
++    Else
++        shellCommand = "Run <NIL: >NIL: C:Execute " & _
++            quotedCommandScriptPath
++    End If
++    If Len(commandScriptText) > TIKO_MAX_SHELL_COMMAND_BYTES Then
++        tiko_SetStatus("Build script exceeds the native command limit")
++        Return
++    End If
++    If tiko_SaveFile( _
++        commandScriptPath, commandScriptText, commandScriptError _
++    ) = 0 Then
++        tiko_SetStatus("Could not write the native build script: " & commandScriptError)
++        Return
++    End If
++    If Len(shellCommand) > TIKO_MAX_SHELL_COMMAND_BYTES Then
++        If commandScriptPath <> "" AndAlso _
++           tiko_NativeFileExists(commandScriptPath) <> 0 Then _
++            Kill commandScriptPath
++        tiko_SetStatus("Build command exceeds the native command limit")
++        Return
++    End If
++#Else
+ #If Defined(__FB_WIN32__)
+     shellCommand = "cd /d " & quotedWorkingDirectory & " && "
+ #Else
+@@ -5361,17 +5680,31 @@
+         tiko_SetStatus("Build command exceeds the native command limit")
+         Return
+     End If
++#EndIf
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++    If commandScriptText <> "" Then
++        tiko_SetOutput("Building " & sourcePath & Chr(10) & commandScriptText)
++    Else
++        tiko_SetOutput("Building " & sourcePath & Chr(10) & shellCommand)
++    End If
++#Else
+     tiko_SetOutput("Building " & sourcePath & Chr(10) & shellCommand)
++#EndIf
+     tiko_SetStatus("Building with " & compilerPath)
+     tiko_RunUserToolsForAction(TIKO_USER_TOOL_PRECOMPILE)
+ 
+     task = New TikoCommandTask
+     If task = 0 Then
++        If commandScriptPath <> "" AndAlso _
++           tiko_NativeFileExists(commandScriptPath) <> 0 Then _
++            Kill commandScriptPath
+         tiko_SetStatus("Could not allocate a native build task")
+         Return
+     End If
+     task->taskKind = TIKO_COMMAND_BUILD
+     task->shellCommand = shellCommand
++    task->commandScriptPath = commandScriptPath
++    task->nativeStatusPath = nativeStatusPath
+     task->logPath = logPath
+     task->outputPath = outputPath
+     task->sourceOverride = sourceOverride
+@@ -5380,13 +5713,45 @@
+     task->sourceDocument = sourceDocument
+     task->commandResult = 0
+     task->finished = 0
+-    task->runAfterBuild = runAfterBuild
++    task->runAfterBuild = IIf(nativeConsoleRun <> 0, 0, runAfterBuild)
++    task->nativeAsync = 0
++    task->nativeStartTime = 0
+ #If Defined(__FB_DARWIN__)
+     task->runAsGui = tiko_BuildUsesGuiSubsystem(targetOptionText)
+ #EndIf
+     task->startDebugging = startDebugging
+     tiko_ActiveCommandTask = task
+ 
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++    task->nativeAsync = -1
++    task->nativeStartTime = Timer
++    If nativeConsoleRun <> 0 Then
++        tiko_RunOwnsCleanup = IIf(sourceOverride <> "", -1, 0)
++    End If
++    task->commandResult = Shell(task->shellCommand)
++    If task->commandResult <> 0 Then
++        task->nativeAsync = 0
++        tiko_ActiveCommandTask = 0
++        tiko_DeleteCommandScript(task)
++        If tiko_NativeFileExists(task->nativeStatusPath) <> 0 Then _
++            Kill task->nativeStatusPath
++        task->nativeStatusPath = ""
++        tiko_RunOwnsCleanup = 0
++        tiko_BuildRequestStarted = -1
++        tiko_FinishBuildTask(task)
++        Return
++    End If
++    If nativeConsoleRun <> 0 Then
++        ' NewShell still reads FROM while the program runs. T: is temporary
++        ' storage, so leave this short command file for the next reboot.
++        task->commandScriptPath = ""
++        tiko_SetStatus("Building and running in Tiko Console")
++    Else
++        tiko_SetStatus("Building with " & compilerPath)
++    End If
++    tiko_BuildRequestStarted = -1
++    Return
++#Else
+     If tiko_CommandStateMutex <> 0 Then _
+         tiko_CommandThread = ThreadCreate(@tiko_CommandWorker, task)
+     If tiko_CommandThread <> 0 Then
+@@ -5401,6 +5766,7 @@
+     tiko_ActiveCommandTask = 0
+     tiko_BuildRequestStarted = -1
+     tiko_FinishBuildTask(task)
++#EndIf
+ 
+ End Sub
+ 
+@@ -5588,7 +5954,11 @@
+         NewShell runs this command file in a CON: window, then leaves an
+         interactive prompt open so the program's output remains visible.
+     '/
+-    scriptText = "CD " & quotedDirectory & Chr(10) & _
++    scriptText = "FailAt " & _
++        LTrim(Str(TIKO_AMIGADOS_FAIL_LEVEL)) & Chr(10) & _
++        "Stack " & _
++        LTrim(Str(TIKO_AMIGADOS_CLI_STACK_BYTES)) & Chr(10) & _
++        "CD " & quotedDirectory & Chr(10) & _
+         quotedExecutable & runArguments & Chr(10) & _
+         "Echo " & tiko_QuoteAmigaConsoleArgument( _
+             "Program exited with status $RC" _
+@@ -5609,10 +5979,20 @@
+     consoleWindow = "CON:10/10/600/200/Tiko Console/CLOSE/AUTO/WAIT"
+     quotedWindow = tiko_QuoteShellArgument(consoleWindow)
+     quotedScript = tiko_QuoteShellArgument(scriptPath)
+-    If quotedWindow = "" OrElse quotedScript = "" Then Return 0
++    If quotedWindow = "" OrElse quotedScript = "" Then
++        If tiko_NativeFileExists(scriptPath) <> 0 Then Kill scriptPath
++        Return 0
++    End If
+     shellCommand = "C:NewShell " & quotedWindow & " FROM " & quotedScript
+-    If Len(shellCommand) > TIKO_MAX_SHELL_COMMAND_BYTES Then Return 0
+-    If Shell(shellCommand) <> 0 Then Return 0
++    If Len(shellCommand) > TIKO_MAX_SHELL_COMMAND_BYTES Then
++        If tiko_NativeFileExists(scriptPath) <> 0 Then Kill scriptPath
++        Return 0
++    End If
++    If Shell(shellCommand) <> 0 Then
++        If tiko_NativeFileExists(scriptPath) <> 0 Then Kill scriptPath
++        Return 0
++    End If
++    If tiko_NativeFileExists(scriptPath) <> 0 Then Kill scriptPath
+ 
+     Return -1
+ 
+--- a/src/tiko_native_session.bi
++++ b/src/tiko_native_session.bi
+@@ -107,6 +107,25 @@
+ End Function
+ 
+ 
++Private Function tiko_JoinNativePath( _
++    ByVal baseDirectory As String, ByVal childName As String, _
++    ByVal pathSeparator As String _
++) As String
++
++    If baseDirectory = "" Then Return childName
++    If childName = "" Then Return baseDirectory
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++    ' The volume colon already marks the root; adding a slash makes paths such
++    ' as RAM Disk:/default.session invalid to the native DOS file APIs.
++    If Right(baseDirectory, 1) = ":" Then Return baseDirectory & childName
++#EndIf
++    If Right(baseDirectory, 1) = pathSeparator OrElse _
++       Right(baseDirectory, 1) = Chr(92) Then Return baseDirectory & childName
++    Return baseDirectory & pathSeparator & childName
++
++End Function
++
++
+ Private Function tiko_SettingsDirectory() As String
+ 
+     Static As String cachedDirectory
+@@ -126,9 +145,13 @@
+     If baseDirectory = "" Then
+         homeDirectory = Environ("USERPROFILE")
+         If homeDirectory <> "" Then
+-            baseDirectory = homeDirectory & pathSeparator & "AppData"
++            baseDirectory = tiko_JoinNativePath( _
++                homeDirectory, "AppData", pathSeparator _
++            )
+             tiko_EnsureSettingsDirectory(baseDirectory)
+-            baseDirectory &= pathSeparator & "Roaming"
++            baseDirectory = tiko_JoinNativePath( _
++                baseDirectory, "Roaming", pathSeparator _
++            )
+             tiko_EnsureSettingsDirectory(baseDirectory)
+         End If
+     End If
+@@ -141,7 +164,9 @@
+ #If Defined(__FB_DARWIN__)
+             baseDirectory = homeDirectory & "/Library/Application Support"
+ #Else
+-            baseDirectory = homeDirectory & pathSeparator & ".config"
++            baseDirectory = tiko_JoinNativePath( _
++                homeDirectory, ".config", pathSeparator _
++            )
+ #EndIf
+             tiko_EnsureSettingsDirectory(baseDirectory)
+         End If
+@@ -151,7 +176,9 @@
+     If baseDirectory = "" Then baseDirectory = CurDir
+     If Right(baseDirectory, 1) = pathSeparator Then _
+         baseDirectory = Left(baseDirectory, Len(baseDirectory) - 1)
+-    cachedDirectory = baseDirectory & pathSeparator & "tiko-editor"
++    cachedDirectory = tiko_JoinNativePath( _
++        baseDirectory, "tiko-editor", pathSeparator _
++    )
+     If tiko_EnsureSettingsDirectory(cachedDirectory) = 0 Then _
+         cachedDirectory = CurDir
+ 
+@@ -170,7 +197,9 @@
+     pathSeparator = "/"
+ #EndIf
+ 
+-    Return tiko_SettingsDirectory() & pathSeparator & "tiko_native.ini"
++    Return tiko_JoinNativePath( _
++        tiko_SettingsDirectory(), "tiko_native.ini", pathSeparator _
++    )
+ 
+ End Function
+ 
+@@ -198,7 +227,9 @@
+     pathSeparator = "/"
+ #EndIf
+ 
+-    Return tiko_SettingsDirectory() & pathSeparator & "default.session"
++    Return tiko_JoinNativePath( _
++        tiko_SettingsDirectory(), "default.session", pathSeparator _
++    )
+ 
+ End Function
+ 

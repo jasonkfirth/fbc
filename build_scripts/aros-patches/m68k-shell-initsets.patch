@@ -1,0 +1,137 @@
+diff --git a/workbench/c/Shell/Shell.c b/workbench/c/Shell/Shell.c
+index bf13ddcd6e..c9f96dfbcc 100644
+--- a/workbench/c/Shell/Shell.c
++++ b/workbench/c/Shell/Shell.c
+@@ -26,6 +26,11 @@
+ 
+ #include "Shell.h"
+ 
++#ifdef SHELL_USER_SEGMENT
++extern int ShellUserInitSets(struct ExecBase *sysBase);
++extern void ShellUserExitSets(struct ExecBase *sysBase);
++#endif
++
+ #if defined(DEBUG) && (DEBUG > 0)
+ #undef SysBase
+ #define SysBase ((struct ExecBase *)(ss->ss_SysBase))
+@@ -677,15 +682,31 @@ __startup AROS_CLI(ShellStart)
+     struct CommandLineInterface *cli;
+     IPTR prntArgs[2];
+ 
++#ifdef SHELL_USER_SEGMENT
++    /*
++        The standalone m68k shell segment omits the normal C startup object.
++        Run the linked library init sets explicitly before using the C runtime.
++    */
++    if (!ShellUserInitSets(SysBase))
++        return RETURN_FAIL;
++#endif
++
+     DOSBase = OpenLibrary("dos.library",36);
+-    if (!DOSBase)
++    if (!DOSBase) {
++#ifdef SHELL_USER_SEGMENT
++        ShellUserExitSets(SysBase);
++#endif
+         return RETURN_FAIL;
++    }
+ 
+     D(bug("[Shell] executing\n"));
+     ss = AllocMem(sizeof(ShellState), MEMF_CLEAR);
+     if (!ss) {
+         SetIoErr(ERROR_NO_FREE_STORE);
+         CloseLibrary(DOSBase);
++#ifdef SHELL_USER_SEGMENT
++        ShellUserExitSets(SysBase);
++#endif
+         return RETURN_FAIL;
+     }
+ 
+@@ -748,6 +769,10 @@ __startup AROS_CLI(ShellStart)
+ 
+     CloseLibrary(DOSBase);
+ 
++#ifdef SHELL_USER_SEGMENT
++    ShellUserExitSets(SysBase);
++#endif
++
+     return error ? RETURN_FAIL : RETURN_OK;
+ }
+ 
+diff --git a/workbench/c/Shell/mmakefile.src b/workbench/c/Shell/mmakefile.src
+index 91feae4a35..558023145f 100644
+--- a/workbench/c/Shell/mmakefile.src
++++ b/workbench/c/Shell/mmakefile.src
+@@ -21,6 +21,13 @@ FILES := \
+ 	redirection \
+ 	readLine
+ 
++SHELL_SEG_FILES := $(FILES)
++SHELL_SEG_CPPFLAGS := $(CPPFLAGS)
++ifeq ($(AROS_TARGET_CPU),m68k)
++SHELL_SEG_FILES += shell_user_init
++SHELL_SEG_CPPFLAGS += -DSHELL_USER_SEGMENT
++endif
++
+ USER_CPPFLAGS += -DADATE="\"$(shell date "+%d.%m.%Y")\"" \
+ 	       -D__DOS_NOLIBBASE__
+ USER_LDFLAGS := -static
+@@ -32,7 +39,8 @@ USER_LDFLAGS := -static
+ #MM  workbench-c-shell : includes linklibs workbench-libs-dos-catalogs
+ 
+ %build_prog mmake=workbench-c-shell	progname=UserShell-Seg \
+-    files=$(FILES) targetdir=$(AROS_FS)	\
++    files=$(SHELL_SEG_FILES) targetdir=$(AROS_FS)	\
++    cppflags="$(SHELL_SEG_CPPFLAGS)" \
+     usestartup="no"
+ 
+ USER_CPPFLAGS += -DUSE_EMBEDDED_COMMANDS
+diff --git a/workbench/c/Shell/shell_user_init.c b/workbench/c/Shell/shell_user_init.c
+new file mode 100644
+index 0000000000..f249bd8b22
+--- /dev/null
++++ b/workbench/c/Shell/shell_user_init.c
+@@ -0,0 +1,43 @@
++/*
++    Project: AROS Workbench Shell
++    -----------------------------
++
++    File: shell_user_init.c
++
++    Purpose:
++
++        Run standard C library initialization sets for the standalone m68k
++        UserShell segment, which is linked without the normal startup object.
++
++    Responsibilities:
++
++        - mark the INIT and EXIT symbol sets as handled by the program
++        - run initialization with the ExecBase passed to the shell entry point
++        - run exit handlers before the shell segment returns to DOS
++
++    This file intentionally does NOT contain:
++
++        - shell command parsing or process setup
++        - library open and close policy outside the init and exit sets
++        - code for non-m68k UserShell binaries
++*/
++
++#include <aros/symbolsets.h>
++#include <exec/execbase.h>
++
++THIS_PROGRAM_HANDLES_SYMBOLSET(INIT)
++THIS_PROGRAM_HANDLES_SYMBOLSET(EXIT)
++DECLARESET(INIT)
++DEFINESET(EXIT)
++
++int ShellUserInitSets(struct ExecBase *sysBase)
++{
++    return _set_call_funcs(SETNAME(INIT), 1, 1, sysBase);
++}
++
++void ShellUserExitSets(struct ExecBase *sysBase)
++{
++    _set_call_funcs(SETNAME(EXIT), -1, 0, sysBase);
++}
++
++/* end of shell_user_init.c */

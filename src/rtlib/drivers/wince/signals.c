@@ -76,8 +76,13 @@ static LONG WINAPI fb_hWinceExceptionFilter( LPEXCEPTION_POINTERS information )
 
 FBCALL void fb_InitSignals( void )
 {
+#if !defined(_WIN32_WCE)
 	fb_wince_previous_exception_filter =
 		SetUnhandledExceptionFilter( fb_hWinceExceptionFilter );
+#else
+	/* Windows CE COREDLL has no SetUnhandledExceptionFilter export. */
+	fb_wince_previous_exception_filter = NULL;
+#endif
 }
 
 /* end of drivers/wince/signals.c */

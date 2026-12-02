@@ -10,14 +10,16 @@
 #include once "crt/stdlib.bi"
 #include once "crt/errno.bi"
 
-#ifdef __FB_WIN32__
+#if defined(__FB_WIN32__) and not defined(__FB_WINCE__)
 #include once "windows.bi"
 #endif
 
 extern "c"
-#ifdef __FB_WIN32__
+#if defined(__FB_WIN32__) and not defined(__FB_WINCE__)
 declare function hFullPath alias "_fullpath" _
 	( byval result as zstring ptr, byval filename as const zstring ptr, byval bytes as uinteger ) as zstring ptr
+declare function hMakeDirectory alias "_mkdir"( byval filename as const zstring ptr ) as long
+#elseif defined(__FB_WINCE__)
 declare function hMakeDirectory alias "_mkdir"( byval filename as const zstring ptr ) as long
 #elseif defined(__FB_DOS__)
 declare sub hFixPath alias "_fixpath"( byval filename as const zstring ptr, byval result as zstring ptr )
@@ -66,7 +68,14 @@ private function hPathJoin( byref directory as const string, byref filename as c
 end function
 
 private function hCanonicalPath( byval filename as const zstring ptr ) as string
-#ifdef __FB_WIN32__
+#if defined(__FB_WINCE__)
+	dim as string path = *filename
+	if( len(path) >= 3 andalso mid(path, 2, 1) = ":" ) then return path
+	if( len(path) <> 0 andalso hPathSeparator(path[0]) ) then return path
+	dim as string current_directory = curdir( )
+	if( len(current_directory) = 0 ) then return path
+	return hPathJoin(current_directory, path)
+#elseif defined(__FB_WIN32__)
 	dim as zstring ptr resolved = hFullPath(NULL, filename, 0)
 	if( resolved = NULL ) then return ""
 	dim as string result = *resolved
@@ -129,7 +138,12 @@ private function hOrdinaryDestination( byval filename as const zstring ptr ) as 
 end function
 
 private function hReplaceFile( byval source as const zstring ptr, byval destination as const zstring ptr ) as long
-#ifdef __FB_WIN32__
+#if defined(__FB_WINCE__)
+	'' Coredll has MoveFileW but not MoveFileExW's replace-existing option.
+	'' Remove an existing destination before the runtime's MoveFileW wrapper.
+	remove(destination)
+	return rename(source, destination)
+#elseif defined(__FB_WIN32__)
 	'' The CRT rename does not replace an existing Windows destination. This
 	'' host operation replaces it without first deleting the previous model.
 	if( MoveFileExA(source, destination, MOVEFILE_REPLACE_EXISTING) ) then return 0

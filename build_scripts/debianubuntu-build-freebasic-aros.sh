@@ -398,6 +398,12 @@ prepare_aros_source() {
 
     run git -C "$AROS_SOURCE" submodule update --init --recursive
 
+    # The standalone m68k UserShell segment omits the normal C startup object,
+    # so it must explicitly handle the linked INIT and EXIT symbol sets.
+    apply_patch_once \
+        "$SCRIPT_DIR/aros-patches/m68k-shell-initsets.patch" \
+        "$AROS_SOURCE"
+
     # AROS keeps the third-party ports used for native GCC and binutils in a
     # separate official repository.  Old build trees already had this checkout,
     # which hid the dependency until the release was built in a clean workspace.

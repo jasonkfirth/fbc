@@ -11,7 +11,7 @@
     Responsibilities:
 
         - replace shared X11 driver registration for AROS
-        - provide SCREENINFO and native handle queries
+        - provide SCREENINFO, window metrics and native handle queries
         - retain the null fallback after the native driver
 
     This file intentionally does NOT contain:
@@ -36,6 +36,11 @@ void fb_hScreenInfo(ssize_t *width, ssize_t *height, ssize_t *depth,
     ssize_t *refresh)
 {
     fb_arosGfxReadScreenInfo(width, height, depth, refresh);
+}
+
+void fb_hGetWindowSize(ssize_t *width, ssize_t *height)
+{
+    fb_arosGfxReadWindowSize(width, height);
 }
 
 ssize_t fb_hGetWindowHandle(void)

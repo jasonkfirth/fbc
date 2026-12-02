@@ -119,7 +119,7 @@ TARGET_MAKE_ARGS=(
 	TARGET_TRIPLET=mipsel-wince-pe
 	BUILD_FBC="$ROOT/bin/fbc"
 	FBC="$ROOT/bin/fbc"
-	CC="clang --target=mipsel-pc-windows-msvc -D__GNUC__=4 -D__GNUC_MINOR__=2 -isystem $TOOLCHAIN_ROOT/include"
+	CC="clang --target=mipsel-pc-windows-msvc -D__GNUC__=4 -D__GNUC_MINOR__=2 -I$SCRIPT_DIR/include -isystem $TOOLCHAIN_ROOT/include"
 	AR="$TOOLCHAIN_ROOT/bin/mips-wince-pe-ar"
 	RANLIB="$TOOLCHAIN_ROOT/bin/mips-wince-pe-ranlib"
 )
@@ -139,6 +139,8 @@ done
 ##############################################################################
 # Link validation
 ##############################################################################
+
+export WINCE_MIPS_TOOLCHAIN_BIN="$TOOLCHAIN_ROOT/bin"
 
 "$ROOT/src/tools/wince/fbc-wince-mips" -O 0 -exx \
 	"$ROOT/tests/wince/basic_file.bas" \

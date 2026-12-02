@@ -11,7 +11,7 @@
     Responsibilities:
 
         - describe the Intuition window and CyberGraphX presentation state
-        - declare display, input, and diagnostic services
+        - declare display, window-size, input, and diagnostic services
         - keep AROS SDK declarations out of portable gfxlib2 sources
 
     This file intentionally does NOT contain:
@@ -60,6 +60,7 @@ void fb_arosGfxSetWindowTitle(char *title);
 int fb_arosGfxSetWindowPosition(int x, int y);
 void fb_arosGfxReadScreenInfo(ssize_t *width, ssize_t *height,
     ssize_t *depth, ssize_t *refresh);
+void fb_arosGfxReadWindowSize(ssize_t *width, ssize_t *height);
 
 void fb_arosGfxInputInit(void);
 void fb_arosGfxInputExit(void);
