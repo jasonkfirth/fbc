@@ -25,6 +25,13 @@
 
 #include "../gfx3_command.h"
 
+#ifdef HOST_DARWIN
+	#include "../drivers/darwin/gfx3_main_thread.h"
+	#define gfx3_producer_wait fb_gfx3_darwin_main_condition_wait
+#else
+	#define gfx3_producer_wait fb_CondWait
+#endif
+
 /* ------------------------------------------------------------------------- */
 /* Command allocation                                                        */
 /* ------------------------------------------------------------------------- */
@@ -163,7 +170,7 @@ int fb_gfx3_completion_wait(FB_GFX3_COMPLETION *completion,
 
 	fb_MutexLock(completion->mutex);
 	while (!completion->complete)
-		fb_CondWait(completion->condition, completion->mutex);
+		gfx3_producer_wait(completion->condition, completion->mutex);
 
 	if (sequence != NULL)
 		*sequence = completion->sequence;
@@ -319,7 +326,7 @@ void fb_gfx3_queue_fail(FB_GFX3_COMMAND_QUEUE *queue, int failure_code)
 }
 
 static int fb_gfx3_queue_submit_internal(FB_GFX3_COMMAND_QUEUE *queue,
-	FB_GFX3_COMMAND *command, uint64_t *sequence, int final)
+	FB_GFX3_COMMAND *command, uint64_t *sequence, int final, int wait)
 {
 	uint64_t assigned_sequence;
 
@@ -332,8 +339,13 @@ static int fb_gfx3_queue_submit_internal(FB_GFX3_COMMAND_QUEUE *queue,
 	fb_MutexLock(queue->mutex);
 	while (((queue->count == queue->capacity) ||
 		!fb_gfx3_queue_has_byte_capacity_locked(queue, command->size)) &&
-	       queue->accepting && !queue->failed)
-		fb_CondWait(queue->can_write, queue->mutex);
+	       queue->accepting && !queue->failed) {
+		if (!wait) {
+			fb_MutexUnlock(queue->mutex);
+			return FB_GFX3_EXHAUSTED;
+		}
+		gfx3_producer_wait(queue->can_write, queue->mutex);
+	}
 
 	if (queue->failed) {
 		fb_MutexUnlock(queue->mutex);
@@ -378,7 +390,14 @@ static int fb_gfx3_queue_submit_internal(FB_GFX3_COMMAND_QUEUE *queue,
 int fb_gfx3_queue_submit(FB_GFX3_COMMAND_QUEUE *queue,
 	FB_GFX3_COMMAND *command, uint64_t *sequence)
 {
-	return fb_gfx3_queue_submit_internal(queue, command, sequence, FALSE);
+	return fb_gfx3_queue_submit_internal(queue, command, sequence, FALSE,
+		TRUE);
+}
+
+int fb_gfx3_queue_try_submit(FB_GFX3_COMMAND_QUEUE *queue,
+	FB_GFX3_COMMAND *command)
+{
+	return fb_gfx3_queue_submit_internal(queue, command, NULL, FALSE, FALSE);
 }
 
 int fb_gfx3_queue_submit_many(FB_GFX3_COMMAND_QUEUE *queue,
@@ -420,7 +439,7 @@ int fb_gfx3_queue_submit_many(FB_GFX3_COMMAND_QUEUE *queue,
 	while (((queue->count > queue->capacity - count) ||
 		!fb_gfx3_queue_has_byte_capacity_locked(queue, command_bytes)) &&
 	       queue->accepting && !queue->failed)
-		fb_CondWait(queue->can_write, queue->mutex);
+		gfx3_producer_wait(queue->can_write, queue->mutex);
 	if (queue->failed) {
 		fb_MutexUnlock(queue->mutex);
 		return FB_GFX3_FAILED;
@@ -456,7 +475,7 @@ int fb_gfx3_queue_submit_many(FB_GFX3_COMMAND_QUEUE *queue,
 int fb_gfx3_queue_submit_final(FB_GFX3_COMMAND_QUEUE *queue,
 	FB_GFX3_COMMAND *command, uint64_t *sequence)
 {
-	return fb_gfx3_queue_submit_internal(queue, command, sequence, TRUE);
+	return fb_gfx3_queue_submit_internal(queue, command, sequence, TRUE, TRUE);
 }
 
 int fb_gfx3_queue_pop(FB_GFX3_COMMAND_QUEUE *queue,

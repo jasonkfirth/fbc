@@ -1,5 +1,9 @@
 /*
-    Basic CoreAudio playback driver for macOS.
+    Project: FreeBASIC sound runtime
+    File: sfx_driver_coreaudio.c
+    Purpose: Play PCM through Darwin's AudioQueue API.
+    Responsibilities: Queue lifetime, playback buffering, and output routing.
+    This file does not implement file decoding or audio capture.
 */
 
 #ifndef DISABLE_DARWIN
@@ -11,7 +15,10 @@
 #include "fb_sfx_darwin.h"
 
 #include <AudioToolbox/AudioToolbox.h>
+#include <TargetConditionals.h>
+#if !TARGET_OS_IOS
 #include <CoreAudio/CoreAudio.h>
+#endif
 #include <CoreFoundation/CoreFoundation.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -47,7 +54,9 @@ static int g_write_debug_count = 0;
 static int g_done_debug_count = 0;
 static int g_darwin_debug_initialized = 0;
 static int g_darwin_debug_enabled = 0;
+#if !TARGET_OS_IOS
 static int g_selected_output_device = -1;
+#endif
 
 #if FB_SFX_MT_ENABLED
 static pthread_t g_audio_thread;
@@ -90,6 +99,7 @@ static void fb_sfxDarwinLogStatus(const char *where, OSStatus status)
     DARWIN_DBG("%s failed (status=%ld)\n", where, (long)status);
 }
 
+#if !TARGET_OS_IOS
 static int fb_sfxDarwinGetDeviceList(AudioDeviceID **devices, int *count)
 {
     AudioObjectPropertyAddress addr;
@@ -312,6 +322,24 @@ static int fb_sfxDarwinHasOutputDevice(void)
     DARWIN_DBG("default output device id=%u\n", (unsigned)device);
     return 1;
 }
+#else
+/* iOS AudioQueue uses the system-selected route. The desktop HAL device
+   enumeration and selection interfaces are absent from the iOS SDK. */
+static int fb_sfxDarwinOutputDeviceCount(void)
+{
+    return 1;
+}
+
+static int fb_sfxDarwinApplySelectedOutputDevice(void)
+{
+    return 0;
+}
+
+static int fb_sfxDarwinHasOutputDevice(void)
+{
+    return 1;
+}
+#endif
 
 static void fb_sfxDarwinSleepMs(unsigned long milliseconds)
 {
@@ -694,6 +722,9 @@ static int darwin_device_list(void)
 
 static int darwin_device_select(int device)
 {
+#if TARGET_OS_IOS
+    return device == 0 ? 0 : -1;
+#else
     AudioDeviceID device_id;
     int was_running;
     int result;
@@ -718,6 +749,7 @@ static int darwin_device_select(int device)
         : fb_sfxDarwinInit();
 
     return result;
+#endif
 }
 
 const FB_SFX_DRIVER fb_sfxDriverCoreAudio =

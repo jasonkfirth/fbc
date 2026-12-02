@@ -1526,11 +1526,31 @@ void fb_hDarwinLock(void)
 
 void fb_hDarwinUnlock(void)
 {
+	int y;
+
 	if (fb_darwin.lock_count > 0)
 		fb_darwin.lock_count--;
 
-	if (fb_darwin.lock_count == 0)
+	if (fb_darwin.lock_count != 0 || !fb_darwin.initialized)
+		return;
+
+	if (fb_darwin.flags & DRIVER_OPENGL) {
 		fb_hDarwinUpdate();
+		return;
+	}
+
+	/* Offscreen drawing and framebuffer reads leave the visible dirty
+	   rows clear. Invalidating the Cocoa view anyway can make AppKit
+	   flush a backing store for every individual operation. Page copies
+	   and explicit updates still go through fb_hDarwinUpdate(). */
+	if (!fb_gfx || !fb_gfx->dirty)
+		return;
+	for (y = 0; y < fb_gfx->h; y++) {
+		if (fb_gfx->dirty[y]) {
+			fb_hDarwinUpdate();
+			break;
+		}
+	}
 }
 
 void fb_hDarwinSetPalette(int index, int r, int g, int b)

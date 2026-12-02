@@ -166,6 +166,8 @@ void fb_gfx3_queue_close(FB_GFX3_COMMAND_QUEUE *queue);
 void fb_gfx3_queue_fail(FB_GFX3_COMMAND_QUEUE *queue, int failure_code);
 int fb_gfx3_queue_submit(FB_GFX3_COMMAND_QUEUE *queue,
 	FB_GFX3_COMMAND *command, uint64_t *sequence);
+int fb_gfx3_queue_try_submit(FB_GFX3_COMMAND_QUEUE *queue,
+	FB_GFX3_COMMAND *command);
 int fb_gfx3_queue_submit_many(FB_GFX3_COMMAND_QUEUE *queue,
 	FB_GFX3_COMMAND *const *commands, size_t count, uint64_t *sequence);
 int fb_gfx3_queue_submit_final(FB_GFX3_COMMAND_QUEUE *queue,

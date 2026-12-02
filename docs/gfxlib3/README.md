@@ -349,6 +349,8 @@ The currently implemented windowed targets are:
 - Windows using automatic Vulkan to OpenGL 4.3 fallback.
 - Linux/X11 using automatic Vulkan to OpenGL 4.3 fallback.
 - Android NativeActivity using automatic Vulkan to OpenGL ES 3.0 fallback.
+- iOS devices and Simulator using UIKit and Vulkan through MoltenVK.
+- macOS using Vulkan through MoltenVK and a Cocoa window with a Metal layer.
 - The null backend on any target where gfxlib3 itself can be built.
 
 Android Vulkan window-system presentation is implemented through the dynamic
@@ -357,9 +359,56 @@ connected API 24 AGM A8 exposes only a stub Vulkan HAL, so automatic selection
 correctly falls through to the tested GLES path there. Android surface creation,
 swapchain presentation, resize, and the Vulkan KB compositor still require a
 Vulkan-capable physical device before they can be marked hardware-verified.
-Darwin is a later OpenGL and optional MoltenVK target. DOS, Haiku, JavaScript,
-NuttX, Wii, and Xbox stay on gfxlib2 unless a gfxlib3 platform adapter is added
-deliberately.
+The macOS build script installs MoltenVK. AppKit window calls run on the
+process main thread, so standalone FreeBASIC programs should open and close
+their graphics mode there. A Cocoa host can service those calls from its main
+run loop. The render thread owns Vulkan commands and GPU resources.
+
+DOS, Haiku, JavaScript, NuttX, Wii, and Xbox stay on gfxlib2 unless a gfxlib3
+platform adapter is added deliberately.
+
+## iOS
+
+The macOS `fbc-ios` package includes FreeBASIC, runtime libraries, and MoltenVK
+for both iOS targets. Run `fbc-ios --setup` after installing Xcode to check the
+Simulator SDK and runtime. Run `fbc-ios --target device --setup` to check the
+iPhoneOS SDK.
+
+```bash
+fbc-ios --package org.example.game --assets data -x Game.app game.bas
+fbc-ios --run-on-simulator booted hello.bas
+fbc-ios --target device --package org.example.game --assets data -x iPhoneGame.app game.bas
+```
+
+Install a device build using an Apple signing identity and provisioning profile.
+See the [fbc-ios readme](../../src/tools/ios/readme.txt) for signing and install commands.
+
+To build the package from source, run `build_scripts/macos-build-fbc-ios.sh`
+with a native macOS FreeBASIC compiler available. It writes the macOS installer,
+relocatable archive, and install script to `out/macOS/<arch>/`.
+
+### Building from a checkout
+
+Use a Mac with full Xcode, an installed iOS Simulator runtime, GNU Make, and
+a native FreeBASIC compiler built from this checkout. The host compiler
+defaults to `bin/fbc`. Set `FBC_IOS_HOST_COMPILER` to override it.
+
+```bash
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+export IOS_SIMULATOR_MOLTENVK_FRAMEWORK
+IOS_SIMULATOR_MOLTENVK_FRAMEWORK=$(build_scripts/ios-simulator-moltenvk.sh build/ios-moltenvk)
+build_scripts/ios-simulator-toolchain.sh build
+build_scripts/ios-simulator-app.sh org.example.game build/Game.app path/to/game.bas
+xcrun simctl list devices booted
+xcrun simctl install SIMULATOR_UUID build/Game.app
+xcrun simctl launch SIMULATOR_UUID org.example.game
+```
+
+Set `IOS_SIMULATOR_RESOURCES` to the directory of graphics, audio, and other
+assets needed by the program. The launcher copies missing assets into the
+app's writable Documents directory, which is also the BASIC `EXEPATH` and
+working directory. The iOS and Android graphics backends expose the same
+touch, gamepad, window metrics, and soft keyboard calls in `fbgfx.bi`.
 
 ## Compatibility policy
 

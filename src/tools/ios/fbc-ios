@@ -1,0 +1,175 @@
+#!/bin/bash
+# Project: FreeBASIC iOS package
+# File: fbc-ios
+# Purpose: Build a Simulator or device app with the installed toolchain.
+# The command delegates SDK setup and app linking to the packaged tools.
+
+set -euo pipefail
+
+usage()
+{
+    cat <<'EOF'
+FreeBASIC for iOS
+
+Usage:
+  fbc-ios [--target simulator|device] [--package ID] [--assets DIR] [-x APP] MAIN.bas [fbc options]
+  fbc-ios [--target simulator|device] --compile [fbc options]
+  fbc-ios --run UDID EXECUTABLE [arguments]
+  fbc-ios [--target simulator|device] --setup [--download-runtime]
+  fbc-ios --version
+
+The default target is simulator and the default output is MAIN.app.
+Use --run-on-simulator UDID to install and launch a Simulator build.
+For device signing, supply --sign IDENTITY --profile FILE, optionally
+with --entitlements FILE. Device apps can also be built for later signing.
+EOF
+}
+
+die()
+{
+    printf 'fbc-ios: %s\n' "$*" >&2
+    exit 1
+}
+
+entry=$0
+while [[ -L "$entry" ]]; do
+    directory=$(CDPATH= cd -- "$(dirname -- "$entry")" && pwd -P)
+    entry=$(readlink "$entry")
+    [[ "$entry" = /* ]] || entry="$directory/$entry"
+done
+root=$(CDPATH= cd -- "$(dirname -- "$entry")/.." && pwd -P)
+
+case "${1:-}" in
+    -h|--help|'') usage; exit 0 ;;
+esac
+
+[[ "$(uname -s)" = Darwin ]] || die "Use this package on macOS."
+read -r arch deployment device_deployment < "$root/package-target"
+[[ "$(uname -m)" = "$arch" ]] || die "This package requires a $arch Mac."
+export IOS_SIMULATOR_ARCH="$arch" IOS_SIMULATOR_DEPLOYMENT_TARGET="$deployment"
+export IOS_DEVICE_DEPLOYMENT_TARGET="${device_deployment:-15.0}"
+export FBC_IOS_HOST_COMPILER="$root/bin/fbc-host"
+
+if [[ "$1" = --version ]]; then
+    exec "$FBC_IOS_HOST_COMPILER" -version
+fi
+
+if [[ "$1" = --target ]]; then
+    [[ $# -ge 3 ]] || die "Use --target simulator or --target device followed by a command or BASIC source."
+    export FBC_IOS_TARGET="$2"
+    shift 2
+fi
+
+. "$root/build_scripts/ios-simulator-xcode.sh"
+fb_ios_select_xcode
+case "$1" in
+    --setup)
+        case "${2:-}" in
+            '') [[ $# -eq 1 ]] || die "Use fbc-ios --setup [--download-runtime]." ;;
+            --download-runtime)
+                [[ $# -eq 2 ]] || die "Use fbc-ios --setup [--download-runtime]."
+                [[ "$fb_ios_build" = ios-simulator ]] || die "--download-runtime requires the Simulator target."
+                if ! /usr/bin/xcrun xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1; then
+                    /usr/bin/xcrun xcodebuild -runFirstLaunch ||
+                        die "Open Xcode to complete its initial setup, then retry this command."
+                fi
+                if ! fb_ios_has_runtime; then
+                    /usr/bin/xcrun xcodebuild -downloadPlatform iOS
+                fi
+                ;;
+            *) die "Use fbc-ios --setup [--download-runtime]." ;;
+        esac
+        if [[ "$fb_ios_build" = ios-device ]]; then
+            printf 'iPhoneOS SDK is ready at %s\n' "$fb_ios_sdk"
+            exit 0
+        fi
+        printf 'iOS Simulator SDK is ready at %s\n' "$fb_ios_sdk"
+        if ! fb_ios_has_runtime; then
+            die "Running apps requires an iOS Simulator runtime. Run fbc-ios --setup --download-runtime, or install it in Xcode."
+        fi
+        printf 'iOS Simulator runtime is installed.\n'
+        exit 0
+        ;;
+    --compile)
+        shift
+        exec "$root/build_scripts/ios-simulator-toolchain.sh" fbc "$@"
+        ;;
+    --run)
+        shift
+        [[ $# -ge 2 ]] || die "Use fbc-ios --run UDID EXECUTABLE [arguments]."
+        exec "$root/build_scripts/ios-simulator-toolchain.sh" run "$@"
+        ;;
+esac
+
+identifier=
+output=
+simulator_udid=
+source=
+compiler_options=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --package|--assets|-x|--run-on-simulator|--sign|--profile|--entitlements)
+            [[ $# -ge 2 && -n "$2" ]] || die "Missing value for $1."
+            case "$1" in
+                --package) identifier=$2 ;;
+                --assets) export IOS_SIMULATOR_RESOURCES="$2" ;;
+                -x) output=$2 ;;
+                --run-on-simulator) simulator_udid=$2 ;;
+                --sign) export IOS_DEVICE_SIGN_IDENTITY="$2" ;;
+                --profile) export IOS_DEVICE_PROVISIONING_PROFILE="$2" ;;
+                --entitlements) export IOS_DEVICE_ENTITLEMENTS="$2" ;;
+            esac
+            shift 2
+            ;;
+        --)
+            shift
+            if [[ -z "$source" && $# -gt 0 ]]; then
+                source=$1
+                shift
+            fi
+            compiler_options+=("$@")
+            break
+            ;;
+        *)
+            if [[ -z "$source" ]]; then
+                [[ "$1" != -* ]] || die "Supply the main BASIC source before compiler options."
+                source=$1
+            else
+                compiler_options+=("$1")
+            fi
+            shift
+            ;;
+    esac
+done
+
+[[ -f "$source" && "$source" = *.bas ]] || die "Supply the main BASIC source file (.bas)."
+if [[ "$source" != /* ]]; then source="$PWD/$source"; fi
+name=${source##*/}
+name=${name%.bas}
+if [[ -z "$output" ]]; then output="$name.app"; fi
+if [[ "$output" != /* ]]; then output="$PWD/$output"; fi
+if [[ -z "$identifier" ]]; then
+    label=$(printf '%s' "$name" | LC_ALL=C tr -cd 'a-zA-Z0-9')
+    identifier="org.freebasic.program.${label:-app}"
+fi
+if [[ -n "${IOS_SIMULATOR_RESOURCES:-}" && ! -d "$IOS_SIMULATOR_RESOURCES" ]]; then
+    die "The asset directory does not exist: $IOS_SIMULATOR_RESOURCES"
+fi
+if [[ "$fb_ios_build" = ios-device ]]; then
+    [[ -z "$simulator_udid" ]] || die "--run-on-simulator requires the Simulator target."
+    export IOS_DEVICE_MOLTENVK_FRAMEWORK="${IOS_DEVICE_MOLTENVK_FRAMEWORK:-$root/frameworks/device/MoltenVK.framework}"
+else
+    export IOS_SIMULATOR_MOLTENVK_FRAMEWORK="${IOS_SIMULATOR_MOLTENVK_FRAMEWORK:-$root/frameworks/MoltenVK.framework}"
+fi
+
+if [[ -n "$simulator_udid" ]] && ! fb_ios_has_runtime; then
+    die "Run fbc-ios --setup --download-runtime before launching an app."
+fi
+"$root/build_scripts/ios-simulator-app.sh" "$identifier" "$output" "$source" \
+    ${compiler_options[@]+"${compiler_options[@]}"}
+if [[ -n "$simulator_udid" ]]; then
+    /usr/bin/xcrun simctl install "$simulator_udid" "$output"
+    /usr/bin/xcrun simctl launch "$simulator_udid" "$identifier"
+fi
+
+# end of fbc-ios

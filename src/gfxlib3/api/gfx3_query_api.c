@@ -38,6 +38,12 @@
 #ifdef HOST_WIN32
 #include "../../gfxlib2/drivers/win32/gfx_metrics.h"
 #endif
+#ifdef HOST_DARWIN
+#include <TargetConditionals.h>
+#if TARGET_OS_IOS
+#include "../drivers/ios/gfx3_ios.h"
+#endif
+#endif
 
 static ssize_t query_u32_to_ssize(uint32_t value)
 {
@@ -1131,6 +1137,9 @@ FBCALL void fb_GfxControl_i(int what, ssize_t *parameter1,
 #endif
 #if defined(HOST_ANDROID)
 		fb_hMobileControl(what, parameter1, parameter2, parameter3, parameter4);
+#elif defined(HOST_DARWIN) && TARGET_OS_IOS
+		fb_gfx3_ios_mobile_control(what, parameter1, parameter2,
+			parameter3, parameter4);
 #elif defined(HOST_LINUX)
 		if (what == GET_WINDOW_METRICS) {
 			FB_GFX3_DRAW_STATE *mobile_state;

@@ -233,6 +233,14 @@ ifneq ($(filter $(SOURCE_OS),$(GFXLIB3_PLATFORM_OS)),)
 GFX3_SRC_TARGET := $(wildcard $(srcdir)/gfxlib3/drivers/$(SOURCE_OS)/*.c)
 endif
 
+ifneq ($(filter 1,$(FB_IOS) $(FB_IOS_SIMULATOR)),)
+  # UIKit replaces AppKit. Both platforms use the same Metal surface
+  # protocol and the Core Foundation main-thread bridge.
+  GFX3_SRC_TARGET := $(srcdir)/gfxlib3/drivers/ios/gfx3_platform.m \
+    $(srcdir)/gfxlib3/drivers/darwin/gfx3_main_thread.c \
+    $(srcdir)/gfxlib3/drivers/darwin/gfx3_vulkan_platform.c
+endif
+
 ifeq ($(SOURCE_OS),linux)
 # gfxlib3's mobile control queries share the dynamic Wayland output, framebuffer
 # display metrics and Linux device-profile helpers with gfxlib2. Keep them local
@@ -247,7 +255,7 @@ GFX3_SRC_TARGET += \
 	$(wildcard $(srcdir)/gfxlib2/drivers/linux/protocols/*.c)
 endif
 
-GFX3_BASE_TARGET := $(notdir $(GFX3_SRC_TARGET))
+GFX3_BASE_TARGET := $(patsubst %.m,%.c,$(notdir $(GFX3_SRC_TARGET)))
 GFX3_SRC_GENERIC := $(filter-out \
 $(foreach filename,$(GFX3_BASE_TARGET),%/$(filename)), \
 $(GFX3_SRC_GENERIC))
@@ -413,6 +421,8 @@ $(patsubst $(srcdir)/gfxlib2/%.s,$(libfbgfxobjdir)/%.o,$(GFX_SRC_ASM))
 GFX3_OBJ := \
 $(patsubst $(srcdir)/gfxlib3/%.c,$(libfbgfx3objdir)/%.o,\
 	$(filter $(srcdir)/gfxlib3/%.c,$(GFX3_SRC))) \
+$(patsubst $(srcdir)/gfxlib3/%.m,$(libfbgfx3objdir)/%.o,\
+	$(filter $(srcdir)/gfxlib3/%.m,$(GFX3_SRC))) \
 $(patsubst $(srcdir)/gfxlib2/%.c,$(libfbgfx3objdir)/shared/%.o,\
 	$(GFX3_SRC_SHARED))
 SFX_SRC_C := $(filter %.c,$(SFX_SRC))

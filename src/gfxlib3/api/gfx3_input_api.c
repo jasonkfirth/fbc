@@ -29,12 +29,21 @@
 #include "../gfx3_console.h"
 #include "../gfx3_input.h"
 
+#ifdef HOST_DARWIN
+	#include "../drivers/darwin/gfx3_main_thread.h"
+#endif
+
 /* ------------------------------------------------------------------------- */
 /* Active mode and key queue helpers                                         */
 /* ------------------------------------------------------------------------- */
 
 static FB_GFX3_INPUT_STATE *input_active_locked(void)
 {
+#ifdef HOST_DARWIN
+	/* A title or menu can wait for input without submitting more graphics.
+	   Let AppKit publish pending events before reading the input snapshot. */
+	fb_gfx3_darwin_main_poll();
+#endif
 	return fb_gfx3_api_get_input_state_locked();
 }
 

@@ -749,6 +749,9 @@ int fb_gfx3_vulkan_runtime_tag_submission(FB_GFX3_VULKAN_RUNTIME *runtime,
 		return FB_GFX3_INVALID;
 	implementation = (FB_GFX3_VULKAN_IMPLEMENTATION *)
 		runtime->implementation;
+	/* An initial platform poll can arrive before the first GPU command. */
+	if (implementation->latest_submission_serial == 0)
+		return FB_GFX3_OK;
 	if (implementation->latest_submission_slot >=
 	    FB_GFX3_VK_SUBMISSION_SLOT_COUNT)
 		return FB_GFX3_FAILED;

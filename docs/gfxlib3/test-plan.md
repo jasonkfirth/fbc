@@ -143,11 +143,12 @@ all non-custom built-in PUT modes, out-of-range reads, logical depth masks, and
 ordered surface destruction.
 
 `tests/gfx3/vulkan-bootstrap.c` compiles without Vulkan headers, an import
-library, or the common threaded command module. On Win32 and Linux it opens the
-real loader twice, creates and tears down an instance and logical device each
-time, verifies compute queue selection, reuses a fenced command buffer, checks
-GPU fill and storage-buffer compute output, then checks exact device-local
-surface clear and pitched transfer pixels including untouched row padding.
+library, or the common threaded command module. Run it with
+`FBGFX3_VULKAN_BATCH_SIZE=3` to exercise the targeted fence waits with two
+batches. On Win32, Linux, and macOS it opens the real loader twice, verifies
+compute queue selection, checks GPU fill and storage-buffer compute output,
+then checks device-local clear and pitched transfer pixels including row
+padding.
 `tests/gfx3/vulkan-adapter-ranking.c` is the hardware-independent companion
 for the physical-device policy. It checks the deterministic score ordering;
 `vulkan_runtime_open_internal()` then attempts actual logical-device creation

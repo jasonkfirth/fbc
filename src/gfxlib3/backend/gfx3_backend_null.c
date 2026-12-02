@@ -25,6 +25,7 @@
 */
 
 #include "../gfx3_backend_null.h"
+#include "../gfx3_ellipse.h"
 #include "../gfx3_protocol.h"
 #include "../gfx3_resource.h"
 #include <limits.h>
@@ -952,51 +953,30 @@ static int null_glyphs(FB_GFX3_NULL_STATE *state, FB_GFX3_COMMAND *command)
 	return FB_GFX3_OK;
 }
 
-static void null_draw_ellipse_scanline(FB_GFX3_NULL_SURFACE *surface,
-	const FB_GFX3_RECT *clip, int y, int x1, int x2, uint32_t color,
-	int filled, uint32_t flags)
+typedef struct FB_GFX3_NULL_ELLIPSE {
+	FB_GFX3_NULL_SURFACE *surface;
+	uint32_t color;
+	uint32_t flags;
+} FB_GFX3_NULL_ELLIPSE;
+
+static int null_draw_ellipse_span(void *context, int32_t y,
+	int32_t first, int32_t last)
 {
-	int x;
+	FB_GFX3_NULL_ELLIPSE *ellipse = (FB_GFX3_NULL_ELLIPSE *)context;
+	int32_t x;
 
-	if ((y < clip->y1) || (y > clip->y2))
-		return;
-	if (filled) {
-		if ((x2 < clip->x1) || (x1 > clip->x2))
-			return;
-		if (x1 < clip->x1)
-			x1 = clip->x1;
-		if (x2 > clip->x2)
-			x2 = clip->x2;
-		for (x = x1; x <= x2; x++)
-			null_put_primitive_pixel(surface, x, y, color, flags);
-		return;
-	}
-
-	if ((x1 >= clip->x1) && (x1 <= clip->x2))
-		null_put_primitive_pixel(surface, x1, y, color, flags);
-	if ((x2 >= clip->x1) && (x2 <= clip->x2))
-		null_put_primitive_pixel(surface, x2, y, color, flags);
+	for (x = first; x <= last; x++)
+		null_put_primitive_pixel(ellipse->surface, x, y, ellipse->color,
+			ellipse->flags);
+	return FB_GFX3_OK;
 }
 
-/* This is gfxlib2's midpoint ellipse rasterizer with wider intermediates. */
 static int null_ellipse(FB_GFX3_NULL_STATE *state,
 	FB_GFX3_COMMAND *command)
 {
 	const FB_GFX3_ELLIPSE_COMMAND *payload;
-	FB_GFX3_NULL_SURFACE *surface;
+	FB_GFX3_NULL_ELLIPSE ellipse;
 	FB_GFX3_RECT clip;
-	int d;
-	int x1;
-	int x2;
-	int y1;
-	int y2;
-	int64_t aq;
-	int64_t bq;
-	int64_t dx;
-	int64_t dy;
-	int64_t r;
-	int64_t rx;
-	int64_t ry;
 	int result;
 
 	if (fb_gfx3_command_payload_size(command) != sizeof(*payload))
@@ -1007,58 +987,19 @@ static int null_ellipse(FB_GFX3_NULL_STATE *state,
 	    !(payload->radius_y >= 0.0f) ||
 	    !(payload->radius_y <= 32767.0f))
 		return FB_GFX3_INVALID;
-	result = null_surface_retain(state, command, &surface);
+	result = null_surface_retain(state, command, &ellipse.surface);
 	if (result != FB_GFX3_OK)
 		return result;
-	if (!null_clip_rect(surface, &payload->clip, &clip)) {
-		fb_gfx3_resource_release(state->resources, command->target);
-		return FB_GFX3_OK;
-	}
-
-	x1 = (int)((float)payload->center_x - payload->radius_x);
-	x2 = (int)((float)payload->center_x + payload->radius_x);
-	y1 = payload->center_y;
-	y2 = payload->center_y;
-	if (fpclassify(payload->radius_y) == FP_ZERO) {
-		null_draw_ellipse_scanline(surface, &clip, y1, x1, x2,
-			payload->color, TRUE, payload->flags);
-		fb_gfx3_resource_release(state->resources, command->target);
-		return FB_GFX3_OK;
-	}
-
-	null_draw_ellipse_scanline(surface, &clip, y1, x1, x2,
-		payload->color, payload->filled != 0, payload->flags);
-	aq = (int64_t)(payload->radius_x * payload->radius_x);
-	bq = (int64_t)(payload->radius_y * payload->radius_y);
-	dx = aq * 2;
-	dy = bq * 2;
-	r = (int64_t)(payload->radius_x * (float)bq);
-	rx = r * 2;
-	ry = 0;
-	d = (int)payload->radius_x;
-
-	while (d > 0) {
-		if (r > 0) {
-			y1++;
-			y2--;
-			ry += dx;
-			r -= ry;
-		}
-		if (r <= 0) {
-			d--;
-			x1++;
-			x2--;
-			rx -= dy;
-			r += rx;
-		}
-		null_draw_ellipse_scanline(surface, &clip, y1, x1, x2,
-			payload->color, payload->filled != 0, payload->flags);
-		null_draw_ellipse_scanline(surface, &clip, y2, x1, x2,
-			payload->color, payload->filled != 0, payload->flags);
+	if (null_clip_rect(ellipse.surface, &payload->clip, &clip)) {
+		ellipse.color = payload->color;
+		ellipse.flags = payload->flags;
+		result = fb_gfx3_ellipse_walk(&clip, payload->center_x,
+			payload->center_y, payload->radius_x, payload->radius_y,
+			payload->filled != 0, null_draw_ellipse_span, &ellipse);
 	}
 
 	fb_gfx3_resource_release(state->resources, command->target);
-	return FB_GFX3_OK;
+	return result;
 }
 
 /* ------------------------------------------------------------------------- */

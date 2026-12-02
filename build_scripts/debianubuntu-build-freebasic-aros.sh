@@ -490,6 +490,12 @@ prepare_native_prerequisites() {
     apply_patch_once \
         "$SCRIPT_DIR/aros-patches/native-posixc-vfork-child-id.patch" \
         "$AROS_SOURCE"
+    # POSIX ftruncate() uses SetFileSize() on AROS's FAT handler.  Refresh
+    # every open lock's cached size and cluster chain so later reads, writes,
+    # and FileCopy truncation continue against the directory entry just saved.
+    apply_patch_once \
+        "$SCRIPT_DIR/aros-patches/arm-fat-setfilesize-lock-cache.patch" \
+        "$AROS_SOURCE"
     apply_patch_once \
         "$SCRIPT_DIR/aros-patches/m68k-libcall-register-volatility.patch" \
         "$AROS_SOURCE"
@@ -508,6 +514,9 @@ prepare_native_prerequisites() {
         "$AROS_SOURCE"
     apply_patch_once \
         "$SCRIPT_DIR/aros-patches/native-collect-aros-m68k-temp-path.patch" \
+        "$AROS_SOURCE"
+    apply_patch_once \
+        "$SCRIPT_DIR/aros-patches/native-collect-aros-ignore-weak-undefined.patch" \
         "$AROS_SOURCE"
     apply_patch_once \
         "$SCRIPT_DIR/aros-patches/native-gcc-gc-cmake-policy.patch" \
@@ -625,6 +634,8 @@ build_native_toolchain_target() {
     local native_elf2hunk
     local native_collect_aros
     local native_collect_aros_description
+    local host_collect_aros
+    local cross_collect_aros
     local patches_applied=0
     local sdk_root
     local stripped_elf2hunk
@@ -778,6 +789,14 @@ build_native_toolchain_target() {
     # Skipping the target merely because its installed m68k copy is already
     # Hunk loadable hides newer source or patch changes from incremental runs.
     run make -C "$build_dir" -j"$JOBS" development-collect-aros
+    host_collect_aros="$build_dir/bin/linux-x86_64/tools/collect-aros"
+    cross_collect_aros="$AROS_ROOT/toolchain-$MAP_AROS_TARGET/$MAP_TOOL_PREFIX/bin/collect-aros"
+    [ -x "$host_collect_aros" ] ||
+        die "host AROS collect-aros is unavailable: $host_collect_aros"
+    [ -d "$(dirname "$cross_collect_aros")" ] ||
+        die "AROS cross compiler directory is unavailable: $(dirname "$cross_collect_aros")"
+    run cp "$host_collect_aros" "$cross_collect_aros"
+    run chmod 755 "$cross_collect_aros"
 
     if [ "$target" = "m68k" ]; then
         # AROS builds this utility as a target ELF program.  Convert the

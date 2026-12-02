@@ -29,7 +29,10 @@
 #include "fb_sfx_darwin.h"
 
 #include <AudioToolbox/AudioToolbox.h>
+#include <TargetConditionals.h>
+#if !TARGET_OS_IOS
 #include <CoreAudio/CoreAudio.h>
+#endif
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -75,6 +78,10 @@ static void fb_sfxDarwinCaptureLogStatus(const char *where, OSStatus status)
 
 static int fb_sfxDarwinHasInputDevice(void)
 {
+#if TARGET_OS_IOS
+    /* Microphone capture needs an app usage description and permission flow. */
+    return 0;
+#else
     AudioObjectPropertyAddress addr;
     AudioDeviceID device = kAudioObjectUnknown;
     UInt32 size = (UInt32)sizeof(device);
@@ -97,6 +104,7 @@ static int fb_sfxDarwinHasInputDevice(void)
     }
 
     return (device != kAudioObjectUnknown);
+#endif
 }
 
 static int fb_sfxDarwinCaptureBufferFrames(void)

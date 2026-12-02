@@ -28,6 +28,10 @@
 #include "../gfx3_debug.h"
 #include "../gfx3_protocol.h"
 
+#ifdef HOST_DARWIN
+	#include "../drivers/darwin/gfx3_main_thread.h"
+#endif
+
 #if !FB_GFX3_NATIVE_TLS
 	#include <pthread.h>
 #endif
@@ -568,17 +572,19 @@ static void FBCALL fb_gfx3_idle_pump_thread(void *parameter)
 		command = fb_gfx3_command_create(FB_GFX3_COMMAND_PLATFORM_POLL, 0);
 		if (command == NULL)
 			continue;
-		result = fb_gfx3_queue_submit(&renderer->queue, command, NULL);
+		/* A full queue already has work to wake the renderer. A periodic
+		   poll must never block the shutdown caller while it joins us. */
+		result = fb_gfx3_queue_try_submit(&renderer->queue, command);
 		if (result != FB_GFX3_OK) {
 			fb_gfx3_command_destroy(command);
-			break;
+			if (result != FB_GFX3_EXHAUSTED)
+				break;
 		}
 	}
 }
 
-static void FBCALL fb_gfx3_render_thread(void *parameter)
+static void fb_gfx3_render_loop(FB_GFX3_RENDERER *renderer)
 {
-	FB_GFX3_RENDERER *renderer = (FB_GFX3_RENDERER *)parameter;
 	FB_GFX3_RENDER_PROFILE profile;
 	FB_GFX3_COMMAND *commands[FB_GFX3_RENDERER_BATCH_LIMIT];
 	FB_GFX3_COMMAND *command = NULL;
@@ -747,6 +753,17 @@ static void FBCALL fb_gfx3_render_thread(void *parameter)
 	}
 }
 
+static void FBCALL fb_gfx3_render_thread(void *parameter)
+{
+	FB_GFX3_RENDERER *renderer = (FB_GFX3_RENDERER *)parameter;
+
+	fb_gfx3_render_loop(renderer);
+#ifdef HOST_DARWIN
+	atomic_store_explicit(&renderer->thread_finished, TRUE,
+		memory_order_release);
+#endif
+}
+
 /* ------------------------------------------------------------------------- */
 /* Renderer lifecycle                                                        */
 /* ------------------------------------------------------------------------- */
@@ -761,14 +778,26 @@ static void fb_gfx3_renderer_stop_idle_pump(FB_GFX3_RENDERER *renderer)
 	renderer->idle_pump_thread = NULL;
 }
 
+static void fb_gfx3_renderer_join(FB_GFX3_RENDERER *renderer)
+{
+	if (renderer->thread == NULL)
+		return;
+#ifdef HOST_DARWIN
+	/* Even a failed renderer may still be handing its window back to AppKit. */
+	while (!atomic_load_explicit(&renderer->thread_finished,
+	       memory_order_acquire)) {
+		if (!fb_gfx3_darwin_main_wait())
+			break;
+	}
+#endif
+	fb_ThreadWait(renderer->thread);
+	renderer->thread = NULL;
+}
+
 static int fb_gfx3_renderer_cleanup(FB_GFX3_RENDERER *renderer, int status)
 {
 	fb_gfx3_renderer_stop_idle_pump(renderer);
-	if (renderer->thread != NULL) {
-		fb_ThreadWait(renderer->thread);
-		renderer->thread = NULL;
-	}
-
+	fb_gfx3_renderer_join(renderer);
 	fb_gfx3_queue_discard(&renderer->queue, status);
 	fb_gfx3_resources_destroy(&renderer->resources);
 	fb_gfx3_queue_destroy(&renderer->queue);
@@ -796,6 +825,9 @@ int fb_gfx3_renderer_init(FB_GFX3_RENDERER *renderer,
 	memset(renderer, 0, sizeof(*renderer));
 	atomic_init(&renderer->idle_pump_stop, FALSE);
 	atomic_init(&renderer->activity_epoch, 0u);
+#ifdef HOST_DARWIN
+	atomic_init(&renderer->thread_finished, FALSE);
+#endif
 	renderer->idle_poll_milliseconds = config->idle_poll_milliseconds;
 	queue_capacity = config->queue_capacity;
 	if (queue_capacity == 0)
@@ -832,8 +864,7 @@ int fb_gfx3_renderer_init(FB_GFX3_RENDERER *renderer,
 
 	result = fb_gfx3_completion_wait(&renderer->startup, NULL);
 	if (result != FB_GFX3_OK) {
-		fb_ThreadWait(renderer->thread);
-		renderer->thread = NULL;
+		fb_gfx3_renderer_join(renderer);
 		goto fail_completion;
 	}
 
@@ -861,6 +892,9 @@ fail_queue:
 int fb_gfx3_renderer_submit(FB_GFX3_RENDERER *renderer,
 	FB_GFX3_COMMAND *command, uint64_t *sequence)
 {
+#ifdef HOST_DARWIN
+	fb_gfx3_darwin_main_poll();
+#endif
 	if ((renderer == NULL) || (renderer->thread == NULL))
 		return FB_GFX3_INVALID;
 
@@ -871,6 +905,9 @@ int fb_gfx3_renderer_submit(FB_GFX3_RENDERER *renderer,
 int fb_gfx3_renderer_submit_many(FB_GFX3_RENDERER *renderer,
 	FB_GFX3_COMMAND *const *commands, size_t count, uint64_t *sequence)
 {
+#ifdef HOST_DARWIN
+	fb_gfx3_darwin_main_poll();
+#endif
 	if ((renderer == NULL) || (renderer->thread == NULL))
 		return FB_GFX3_INVALID;
 

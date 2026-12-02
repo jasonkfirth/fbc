@@ -46,7 +46,7 @@ int fb_gfx3_platform_client_to_logical(
 
 	if ((layout == NULL) || (logical_width == 0u) ||
 	    (logical_height == 0u) || (layout->width == 0u) ||
-	    (layout->height == 0u) || (layout->scale == 0u) ||
+	    (layout->height == 0u) ||
 	    (logical_width > INT_MAX) || (logical_height > INT_MAX))
 		return FB_GFX3_INVALID;
 	relative_x = (int64_t)client_x - layout->x;
@@ -59,8 +59,10 @@ int fb_gfx3_platform_client_to_logical(
 		relative_y = 0;
 	else if (relative_y >= layout->height)
 		relative_y = (int64_t)layout->height - 1;
-	mapped_x = (int)(relative_x / layout->scale);
-	mapped_y = (int)(relative_y / layout->scale);
+	/* Match the present shader's nearest-neighbor source coordinates.
+	   The rectangle also represents fractional scales on iOS. */
+	mapped_x = (int)(relative_x * logical_width / layout->width);
+	mapped_y = (int)(relative_y * logical_height / layout->height);
 	if (mapped_x >= (int)logical_width)
 		mapped_x = (int)logical_width - 1;
 	if (mapped_y >= (int)logical_height)
@@ -82,7 +84,8 @@ int fb_gfx3_platform_logical_to_client(
 
 	if ((layout == NULL) || (logical_width == 0u) ||
 	    (logical_height == 0u) || (layout->width == 0u) ||
-	    (layout->height == 0u) || (layout->scale == 0u) ||
+	    (layout->height == 0u) ||
+	    (layout->width > INT_MAX) || (layout->height > INT_MAX) ||
 	    (logical_width > INT_MAX) || (logical_height > INT_MAX))
 		return FB_GFX3_INVALID;
 	if (logical_x < 0)
@@ -94,9 +97,9 @@ int fb_gfx3_platform_logical_to_client(
 	else if (logical_y >= (int)logical_height)
 		logical_y = (int)logical_height - 1;
 	mapped_x = (int64_t)layout->x +
-		((int64_t)logical_x * layout->scale) + (layout->scale / 2u);
+		((2 * (int64_t)logical_x + 1) * layout->width) / (2 * (int64_t)logical_width);
 	mapped_y = (int64_t)layout->y +
-		((int64_t)logical_y * layout->scale) + (layout->scale / 2u);
+		((2 * (int64_t)logical_y + 1) * layout->height) / (2 * (int64_t)logical_height);
 	if ((mapped_x < INT_MIN) || (mapped_x > INT_MAX) ||
 	    (mapped_y < INT_MIN) || (mapped_y > INT_MAX))
 		return FB_GFX3_INVALID;

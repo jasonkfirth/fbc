@@ -435,6 +435,18 @@ $(libfbgfxmtpicobjdir)/%.o: $(srcdir)/gfxlib2/%.s $(LIBFBGFX_H) | $(libfbgfxmtpi
 # gfxlib3 common core (C sources)
 ##############################################################################
 
+ifneq ($(filter 1,$(FB_IOS) $(FB_IOS_SIMULATOR)),)
+define gfx3_ios_compile_rule
+$1/drivers/ios/%.o: $(srcdir)/gfxlib3/drivers/ios/%.m $(LIBFBGFX3_H) | $1
+	@mkdir -p "$$(dir $$@)"
+	$(RUN_DARWIN_CLANG) $(CPPFLAGS) $(ALLCFLAGS) $2 $(DARWIN_BLOCKS_CFLAGS) -fobjc-arc -MMD -MP -c $$< -o $$@
+endef
+$(eval $(call gfx3_ios_compile_rule,$(libfbgfx3objdir),))
+$(eval $(call gfx3_ios_compile_rule,$(libfbgfx3picobjdir),$(PIC_CFLAGS)))
+$(eval $(call gfx3_ios_compile_rule,$(libfbgfx3mtobjdir),$(MT_CFLAGS)))
+$(eval $(call gfx3_ios_compile_rule,$(libfbgfx3mtpicobjdir),$(MTPIC_CFLAGS)))
+endif
+
 # libdrm keeps its development headers in a pkg-config include directory on
 # distributions such as Debian. Treat those vendor headers as system headers
 # so the project warning policy applies to FreeBASIC sources, not libdrm internals.

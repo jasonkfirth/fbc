@@ -74,6 +74,11 @@ typedef struct FB_GFX3_RENDERER {
 	_Atomic uint64_t activity_epoch;
 	uint32_t idle_poll_milliseconds;
 	int backend_initialized;
+#ifdef HOST_DARWIN
+	_Atomic int thread_finished;
+	/* Keep the renderer struct's tail aligned for its 64-bit members. */
+	uint32_t thread_finished_padding;
+#endif
 } FB_GFX3_RENDERER;
 
 int fb_gfx3_renderer_init(FB_GFX3_RENDERER *renderer,

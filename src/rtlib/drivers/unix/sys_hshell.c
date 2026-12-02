@@ -8,9 +8,18 @@
 #include "../../fb.h"
 #include "fb_private_console.h"
 #include <sys/wait.h>
+#if defined(HOST_DARWIN)
+#include <TargetConditionals.h>
+#endif
 
 int fb_hShell( char *program )
 {
+#if defined(HOST_DARWIN) && defined(TARGET_OS_IOS) && TARGET_OS_IOS
+	/* The iOS SDK marks system() unavailable, including in Simulator.
+	   Keep the same failure result as an unavailable command interpreter. */
+	(void)program;
+	return -1;
+#else
 	int errcode;
 
 	FB_LOCK( );
@@ -35,6 +44,7 @@ int fb_hShell( char *program )
 	FB_UNLOCK( );
 
 	return errcode;
+#endif
 }
 
 /* end of drivers/unix/sys_hshell.c */

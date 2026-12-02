@@ -48,6 +48,9 @@ SUITE( fbc_tests.file_.pipe_ )
 			'' command interpreter.  DIR /B is accepted by both COMMAND.COM on
 			'' Windows 95/98/ME and CMD.EXE on the NT family.
 			dim as string pipe_command = "dir /b " + filename
+		#elseif defined(__FB_IOS_SIMULATOR__)
+			'' The Simulator runtime has a shell but does not ship ls.
+			dim as string pipe_command = "test -f " + filename + " && printf '%s\n' " + filename
 		#else
 			dim as string pipe_command = "ls " + filename
 		#endif

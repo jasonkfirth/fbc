@@ -55,10 +55,9 @@ cd "$ROOT"
 
 # macOS archive metadata
 #
-# The package bundles the Command Line Tools SDK. Some SDK headers can deny
-# unprivileged reads of extended attributes even though the file contents are
-# readable. Apple tar attempts to save that metadata by default and aborts the
-# archive with "Failed to get metadata(xattr): Permission denied".
+# Native packages bundle the Command Line Tools SDK. Some SDK headers deny
+# unprivileged reads of extended attributes even though the file contents
+# are readable. Apple tar otherwise aborts when trying to save that metadata.
 #
 # FreeBASIC only needs the file contents, modes, and symlink layout from the
 # SDK. Disabling AppleDouble/copyfile metadata and telling tar not to archive
@@ -101,6 +100,7 @@ explain_sudo_before_first_use() {
     echo "macOS itself requires to be administrator-controlled, such as:"
     echo "  - installing Apple Command Line Tools with softwareupdate"
     echo "  - switching xcode-select to /Library/Developer/CommandLineTools"
+    echo "  - authorizing the Homebrew installer on a fresh Mac"
     echo ""
     echo "The FreeBASIC build, staging tree, tarball creation, and pkgbuild"
     echo "packaging steps run as your normal user."
@@ -182,12 +182,13 @@ Environment:
   JOBS                          Parallel make job count (default: sysctl hw.ncpu)
   DARWIN_CROSS_PREFIX           Optional GCC cross prefix for opposite-arch Darwin builds
                                 Example: aarch64-apple-darwin or arm64-apple-darwin
+  BOOTSTRAP_ARCHIVE             Optional local FreeBASIC source bootstrap archive
 
 Artifacts:
-  out/macos/x86_64/freebasic-<version>-<rev>-macos-x86_64.tar.xz
-  out/macos/arm64/freebasic-<version>-<rev>-macos-arm64.tar.xz
-  out/macos/<arch>/freebasic-<version>-<rev>-macos-<arch>.tar.xz
-  out/macos/<arch>/freebasic-<version>-<rev>-macos-<arch>.pkg  (when pkgbuild exists)
+  out/macOS/x86_64/freebasic-<version>-<rev>-macos-x86_64.tar.xz
+  out/macOS/arm64/freebasic-<version>-<rev>-macos-arm64.tar.xz
+  out/macOS/<arch>/freebasic-<version>-<rev>-macos-<arch>.tar.xz
+  out/macOS/<arch>/freebasic-<version>-<rev>-macos-<arch>.pkg  (when pkgbuild exists)
 EOF
 }
 
@@ -248,7 +249,7 @@ run_arch_matrix() {
     fi
 
     matrix_buildroot="${BUILDROOT:-$ROOT/.build-macos}"
-    matrix_outbase="${OUTBASE:-$ROOT/out/macos}"
+    matrix_outbase="${OUTBASE:-$ROOT/out/macOS}"
     host_cache="${matrix_buildroot}/host-tools/${HOST_ARCH}/fbc"
 
     # macOS still ships Bash 3.2.  With nounset enabled, expanding a declared
@@ -354,19 +355,13 @@ BUILDROOT="${BUILDROOT:-$ROOT/.build-macos/$TARGET_ARCH}"
 STAGE="${BUILDROOT}/stage"
 PKGROOT="${BUILDROOT}/pkgroot"
 PKGSCRIPTS="${BUILDROOT}/pkgscripts"
-OUTBASE="${OUTBASE:-$ROOT/out/macos/$TARGET_ARCH}"
+OUTBASE="${OUTBASE:-$ROOT/out/macOS/$TARGET_ARCH}"
 PREFIX="${PREFIX:-/usr/local}"
 HOST_FBC_CACHE="${HOST_FBC_CACHE:-$ROOT/.build-macos/host-tools/$HOST_ARCH/fbc}"
 CROSS_TOOL_ROOT="${CROSS_TOOL_ROOT:-$ROOT/.build-macos/cross-tools/${HOST_ARCH}-to-${TARGET_ARCH}}"
 RESTORE_HOST_FBC=0
 
 mkdir -p "$BUILDROOT" "$OUTBASE"
-
-if command -v gmake >/dev/null 2>&1; then
-    MAKE_CMD="gmake"
-else
-    MAKE_CMD="make"
-fi
 
 if command -v sysctl >/dev/null 2>&1; then
     JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 1)}"
@@ -641,6 +636,9 @@ refresh_make_vars() {
     else
         MAKE_VARS+=(
             "TARGET_TRIPLET=${TARGET_TRIPLET}"
+            # Make fbc's default deployment version match the object files
+            # produced by the cross clang wrappers.
+            "DARWIN_DEPLOYMENT_TARGET=${CLANG_TARGET##*macos}"
             "AS=${TOOL_AS}"
             "AR=${TOOL_AR}"
             "RANLIB=${TOOL_RANLIB}"
@@ -690,6 +688,12 @@ ensure_homebrew() {
     fi
 
     msg "installing Homebrew"
+    # The noninteractive installer cannot ask for a sudo password. On a
+    # fresh Mac with the Apple tools already installed, there may be no
+    # cached credentials from the Command Line Tools setup above.
+    if [ -t 0 ] && [ "$(id -u)" -ne 0 ] && ! sudo -n -v 2>/dev/null; then
+        run_root -v
+    fi
     NONINTERACTIVE=1 /bin/bash -c \
         "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 
@@ -713,13 +717,8 @@ install_deps() {
 
     msg "installing macOS build dependencies"
     run brew update
-    run brew install make pkg-config xz dos2unix gnu-sed coreutils rsync gcc libffi ncurses
-
-    if command -v gmake >/dev/null 2>&1; then
-        MAKE_CMD="gmake"
-    fi
-
-    activate_homebrew || die "Homebrew was installed but is not available on PATH"
+    # gfxlib3 loads MoltenVK at runtime to present Vulkan frames through Metal.
+    run brew install make pkg-config xz dos2unix gnu-sed coreutils rsync gcc libffi ncurses molten-vk
 }
 
 ##############################################################################
@@ -803,14 +802,12 @@ bootstrap_if_needed() {
         return 0
     fi
 
-    msg "no runnable fbc found, seeding Darwin bootstrap from peer sources"
-    run "$MAKE_CMD" -f GNUmakefile "${MAKE_VARS[@]}" \
-        "BOOT_FBC=$ROOT/bootstrap/fbc" \
-        "BUILD_FBC=$ROOT/bootstrap/fbc" \
-        bootstrap-seed-peer
-
-    boot_fbc="$(detect_boot_fbc)" || die "bootstrap compiler still unavailable after peer seeding"
-    BOOT_FBC_RESULT="$boot_fbc"
+    # A clean checkout has no generated compiler sources. Use the same
+    # portable C seed as the macOS package job. The native build below
+    # compiles it locally, then re-emits the bootstrap for Darwin.
+    msg "seeding Darwin bootstrap from the upstream source archive"
+    run bash "$ROOT/build_scripts/ci-seed-source-bootstrap.sh" "$FBC_TARGET" linux-x86_64
+    BOOT_FBC_RESULT="$ROOT/bootstrap/fbc"
 }
 
 ##############################################################################
@@ -826,7 +823,6 @@ bundle_toolchain_into_stage() {
     bundle_root="${stage_prefix}/lib/freebasic/toolchain"
 
     [ -x "${stage_prefix}/bin/fbc" ] || die "staged compiler missing before toolchain bundling"
-    sdk_root="$(find_macos_sdkroot)" || die "macOS SDK not found through xcrun"
 
     msg "bundling macOS toolchain into staged package"
     run rm -rf "$bundle_root"
@@ -839,15 +835,17 @@ bundle_toolchain_into_stage() {
     # xcrun.  The package installer already checks for Command Line Tools.
     if [ "$TARGET_ARCH" = "$HOST_ARCH" ]; then
         [ -n "$NCURSES_PREFIX" ] || die "ncurses prefix unavailable for native macOS packaging"
+        sdk_root="$(find_macos_sdkroot)" || die "macOS SDK not found through xcrun"
 
         ncurses_root="$(cd "$NCURSES_PREFIX" && pwd -P)"
 
         copy_tree_preserve "$ncurses_root" "${bundle_root}/ncurses"
+        copy_tree_preserve "$sdk_root" "${bundle_root}/sdk/MacOSX.sdk"
     else
+        # The receiving Mac may have an older CLT that cannot read this
+        # host SDK's stubs. Its linker and SDK come from the same CLT install.
         echo "Cross-architecture package will use the target Mac's Apple clang and system libraries."
     fi
-
-    copy_tree_preserve "$sdk_root" "${bundle_root}/sdk/MacOSX.sdk"
 
     real_fbc="${stage_libexec}/fbc-real"
     wrapper_fbc="${stage_prefix}/bin/fbc"
@@ -1012,6 +1010,11 @@ if [ "$DO_BUILD" -eq 1 ]; then
 
     install_deps
     ensure_clt
+    # The matrix builds its second slice with --skip-deps. Homebrew can be
+    # installed by the first slice without entering the parent's PATH.
+    activate_homebrew || die "Homebrew is required to build FreeBASIC on macOS"
+    command -v gmake >/dev/null 2>&1 || die "GNU Make is required; install it with brew install make"
+    MAKE_CMD="gmake"
     select_build_toolchain
     refresh_make_vars
     if [ -n "$BASE_PKG_CONFIG_PATH" ]; then
@@ -1107,7 +1110,8 @@ if [ "$DO_PACKAGE" -eq 1 ]; then
 
     if [ ! -x "$STAGE$PREFIX/lib/freebasic/libexec/fbc-real" ] || \
         [ ! -d "$STAGE$PREFIX/lib/freebasic/toolchain" ] || \
-        [ ! -d "$STAGE$PREFIX/lib/freebasic/toolchain/sdk/MacOSX.sdk/usr/lib" ]; then
+        { [ "$TARGET_ARCH" = "$HOST_ARCH" ] && \
+          [ ! -d "$STAGE$PREFIX/lib/freebasic/toolchain/sdk/MacOSX.sdk/usr/lib" ]; }; then
         bundle_toolchain_into_stage
     fi
 

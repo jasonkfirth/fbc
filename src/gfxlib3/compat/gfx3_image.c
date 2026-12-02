@@ -147,6 +147,12 @@ static void image_fill_span(FB_GFX3_IMAGE_VIEW *view,
 
 int fb_gfx3_image_parse(void *image, FB_GFX3_IMAGE_VIEW *view)
 {
+	return fb_gfx3_image_parse_legacy_depth(image, view, 0);
+}
+
+int fb_gfx3_image_parse_legacy_depth(void *image, FB_GFX3_IMAGE_VIEW *view,
+	uint32_t default_bytes_per_pixel)
+{
 	unsigned char *header = (unsigned char *)image;
 	uint32_t first_word;
 	uint32_t row_bytes;
@@ -165,6 +171,9 @@ int fb_gfx3_image_parse(void *image, FB_GFX3_IMAGE_VIEW *view)
 		view->header_size = FB_GFX3_IMAGE_NEW_HEADER_SIZE;
 	} else {
 		view->bytes_per_pixel = first_word & 7u;
+		/* QB font buffers may omit depth and inherit their draw target. */
+		if (view->bytes_per_pixel == 0)
+			view->bytes_per_pixel = default_bytes_per_pixel;
 		view->width = (first_word >> 3) & 0x1FFFu;
 		view->height = (first_word >> 16) & 0xFFFFu;
 		if (image_multiply_u32(view->width, view->bytes_per_pixel,

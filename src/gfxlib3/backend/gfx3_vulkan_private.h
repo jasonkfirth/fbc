@@ -119,6 +119,12 @@ typedef struct FB_GFX3_VK_INSTANCE_CREATE_INFO {
 	const char *const *enabled_extension_names;
 } FB_GFX3_VK_INSTANCE_CREATE_INFO;
 
+/* VkExtensionProperties stores a 256-byte name followed by its version. */
+typedef struct FB_GFX3_VK_EXTENSION_PROPERTIES {
+	char name[256];
+	uint32_t spec_version;
+} FB_GFX3_VK_EXTENSION_PROPERTIES;
+
 typedef struct FB_GFX3_VK_EXTENT_2D {
 	uint32_t width;
 	uint32_t height;
@@ -635,6 +641,9 @@ typedef struct FB_GFX3_VK_BUFFER_COPY {
 
 typedef FB_GFX3_VK_RESULT (FB_GFX3_VK_CALL
 	*FB_GFX3_VK_ENUMERATE_INSTANCE_VERSION)(uint32_t *api_version);
+typedef FB_GFX3_VK_RESULT (FB_GFX3_VK_CALL
+	*FB_GFX3_VK_ENUMERATE_INSTANCE_EXTENSION_PROPERTIES)(const char *layer,
+	uint32_t *count, FB_GFX3_VK_EXTENSION_PROPERTIES *properties);
 typedef FB_GFX3_VK_RESULT (FB_GFX3_VK_CALL *FB_GFX3_VK_CREATE_INSTANCE)(
 	const FB_GFX3_VK_INSTANCE_CREATE_INFO *create_info,
 	const void *allocator, FB_GFX3_VK_INSTANCE *instance);

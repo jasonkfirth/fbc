@@ -21,11 +21,13 @@
 */
 
 #include "../../../fb.h"
+#include <errno.h>
 
 int fb_DevFileSeek( FB_FILE *handle, fb_off_t offset, int whence )
 {
 	FILE *fp;
 	int result;
+	int saved_errno;
 
 	FB_LOCK();
 
@@ -37,7 +39,22 @@ int fb_DevFileSeek( FB_FILE *handle, fb_off_t offset, int whence )
 	}
 
 	/* Keep ARM's POSIXC stream and its native handle paired internally. */
+	ftello( fp );
 	result = fseeko( fp, offset, whence );
+	saved_errno = errno;
+	if( result != 0 && saved_errno == EINVAL &&
+	    (handle->mode == FB_FILE_MODE_OUTPUT ||
+	     handle->mode == FB_FILE_MODE_APPEND ||
+	     handle->access != FB_FILE_ACCESS_READ) )
+	{
+		/*
+		    The ARM FAT handler rejects POSIXC seeks beyond EOF.  Use the
+		    shared DOS handle helper for writable streams; it extends the
+		    file with zeroes and restores the requested logical position.
+		*/
+		clearerr( fp );
+		result = fb_hArosSetFilePosition( fp, offset, whence );
+	}
 	if( result == 0 )
 	{
 		fb_off_t position = ftello( fp );

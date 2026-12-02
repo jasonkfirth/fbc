@@ -13,6 +13,9 @@ int fb_GfxMultikey(int scancode)
 {
 	int result = FB_FALSE;
 
+	if ((scancode < 0) || (scancode >= 128))
+		return FB_FALSE;
+
 	FB_GRAPHICS_LOCK( );
 
 	/* Some drivers receive events on the calling thread. Match GETMOUSE and
@@ -21,7 +24,7 @@ int fb_GfxMultikey(int scancode)
 	if ((fb_gfx) && (fb_gfx->driver->poll_events))
 		fb_gfx->driver->poll_events();
 
-	if ((fb_gfx) && (scancode >= 0) && (scancode < 128)) {
+	if (fb_gfx) {
 		DRIVER_LOCK();
 		result = (fb_gfx->key[scancode]? FB_TRUE : FB_FALSE);
 		DRIVER_UNLOCK();

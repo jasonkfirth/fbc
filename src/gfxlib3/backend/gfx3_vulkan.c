@@ -154,6 +154,50 @@ static FB_GFX3_VK_GET_INSTANCE_PROC_ADDR vulkan_load_entry(
 /* Checked enumeration and selection                                         */
 /* ------------------------------------------------------------------------- */
 
+static int vulkan_has_instance_extension(
+	FB_GFX3_VULKAN_IMPLEMENTATION *implementation, const char *name)
+{
+	FB_GFX3_VK_ENUMERATE_INSTANCE_EXTENSION_PROPERTIES enumerate;
+	FB_GFX3_VK_EXTENSION_PROPERTIES *properties;
+	FB_GFX3_VK_RESULT result;
+	uint32_t count, written, index;
+	size_t allocation_size;
+	int attempt;
+	int found;
+
+	FB_GFX3_VK_RESOLVE(enumerate, implementation, NULL,
+		FB_GFX3_VK_ENUMERATE_INSTANCE_EXTENSION_PROPERTIES,
+		vkEnumerateInstanceExtensionProperties);
+	if (enumerate == NULL)
+		return FALSE;
+	for (attempt = 0; attempt < FB_GFX3_VK_ENUMERATION_ATTEMPTS; attempt++) {
+		count = 0;
+		if ((enumerate(NULL, &count, NULL) != FB_GFX3_VK_SUCCESS) ||
+		    (count == 0) || (fb_gfx3_vk_size_multiply(count,
+		    sizeof(properties[0]), &allocation_size) != FB_GFX3_OK))
+			return FALSE;
+		properties = (FB_GFX3_VK_EXTENSION_PROPERTIES *)malloc(allocation_size);
+		if (properties == NULL)
+			return FALSE;
+		written = count;
+		result = enumerate(NULL, &written, properties);
+		found = FALSE;
+		if ((result == FB_GFX3_VK_SUCCESS) && (written <= count)) {
+			for (index = 0; index < written; index++) {
+				if (strncmp(properties[index].name, name,
+				    sizeof(properties[index].name)) == 0) {
+					found = TRUE;
+					break;
+				}
+			}
+		}
+		free(properties);
+		if (result != FB_GFX3_VK_INCOMPLETE)
+			return found;
+	}
+	return FALSE;
+}
+
 static int vulkan_enumerate_physical_devices(
 	FB_GFX3_VK_ENUMERATE_PHYSICAL_DEVICES enumerate,
 	FB_GFX3_VK_INSTANCE instance, FB_GFX3_VK_PHYSICAL_DEVICE **devices,
@@ -1375,8 +1419,6 @@ static int vulkan_runtime_open_internal(FB_GFX3_VULKAN_RUNTIME *runtime,
 	instance_create_info.structure_type =
 		FB_GFX3_VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
 	instance_create_info.application_info = &application_info;
-	instance_create_info.flags =
-		fb_gfx3_vulkan_platform_instance_create_flags();
 	if (windowed) {
 		instance_extensions[instance_extension_count++] = "VK_KHR_surface";
 		instance_extensions[instance_extension_count++] =
@@ -1385,9 +1427,19 @@ static int vulkan_runtime_open_internal(FB_GFX3_VULKAN_RUNTIME *runtime,
 	}
 	portability_instance_extension =
 		fb_gfx3_vulkan_platform_portability_instance_extension();
-	if (portability_instance_extension != NULL)
+	/*
+		The Vulkan loader needs portability enumeration to expose MoltenVK
+		devices. A directly loaded MoltenVK exposes its devices without that
+		loader extension and rejects it if requested at instance creation.
+	*/
+	if ((portability_instance_extension != NULL) &&
+	    vulkan_has_instance_extension(implementation,
+	    portability_instance_extension)) {
 		instance_extensions[instance_extension_count++] =
 			portability_instance_extension;
+		instance_create_info.flags =
+			fb_gfx3_vulkan_platform_instance_create_flags();
+	}
 	portability_device_extension =
 		fb_gfx3_vulkan_platform_portability_device_extension();
 	if (portability_device_extension != NULL)

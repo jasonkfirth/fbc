@@ -13,7 +13,7 @@
         - create a native AppKit window with a Metal-compatible backing layer
         - expose that layer to MoltenVK's VK_EXT_metal_surface entry point
         - translate Cocoa keyboard, mouse, focus, close, move, and resize events
-        - apply synchronized cursor and window requests on the owning thread
+        - apply cursor and window requests on the process main thread
 
     This file intentionally does NOT contain:
 
@@ -24,7 +24,9 @@
 
 #include "../../gfx3_platform.h"
 #include "../../gfx3_input.h"
+#include "gfx3_main_thread.h"
 
+#include <CoreFoundation/CFRunLoop.h>
 #include <CoreGraphics/CGDirectDisplay.h>
 #include <CoreGraphics/CGEvent.h>
 #include <CoreGraphics/CGGeometry.h>
@@ -67,12 +69,10 @@
 #define FB_GFX3_DARWIN_MOD_COMMAND  (1UL << 20)
 
 typedef struct FB_GFX3_PLATFORM_DARWIN {
-	id pool;
 	id app;
 	id window;
 	id view;
 	id layer;
-	id run_loop_mode;
 	FB_GFX3_INPUT_STATE *input;
 	uint32_t flags;
 	uint32_t logical_width;
@@ -128,9 +128,9 @@ static id platform_darwin_id_rect_ulong_ulong_bool(id object,
 }
 
 static id platform_darwin_next_event(id object, unsigned long mask,
-	id date, id mode, BOOL dequeue)
+	id date, CFStringRef mode, BOOL dequeue)
 {
-	return ((id (*)(id, SEL, unsigned long, id, id, BOOL))objc_msgSend)(
+	return ((id (*)(id, SEL, unsigned long, id, CFStringRef, BOOL))objc_msgSend)(
 		object, platform_darwin_selector(
 		"nextEventMatchingMask:untilDate:inMode:dequeue:"), mask, date,
 		mode, dequeue);
@@ -745,11 +745,10 @@ static void platform_darwin_publish_window_info(
 		(int)desktop_height);
 }
 
-static void platform_darwin_pump_events(void *state)
+static void platform_darwin_pump_events_main(void *state)
 {
 	FB_GFX3_PLATFORM_DARWIN *platform =
 		(FB_GFX3_PLATFORM_DARWIN *)state;
-	id event_pool;
 	id event;
 	uint32_t old_width;
 	uint32_t old_height;
@@ -757,17 +756,9 @@ static void platform_darwin_pump_events(void *state)
 
 	if (platform == NULL)
 		return;
-	/*
-		Cocoa event delivery creates autoreleased wrapper objects. A nested pool
-		keeps a long-running graphics program from retaining one allocation for
-		every input event until the window finally closes.
-	*/
-	event_pool = platform_darwin_id(
-		(id)objc_getClass("NSAutoreleasePool"), "alloc");
-	event_pool = platform_darwin_id(event_pool, "init");
 	platform_darwin_apply_requests(platform);
 	while ((event = platform_darwin_next_event(platform->app, ULONG_MAX,
-	    nil, platform->run_loop_mode, YES)) != nil) {
+	    nil, kCFRunLoopDefaultMode, YES)) != nil) {
 		platform_darwin_handle_event(platform, event);
 		platform_darwin_void_id(platform->app, "sendEvent:", event);
 	}
@@ -790,20 +781,17 @@ static void platform_darwin_pump_events(void *state)
 		platform->close_requested = TRUE;
 		fb_gfx3_input_platform_close(platform->input);
 	}
-	if (event_pool != nil)
-		platform_darwin_void(event_pool, "release");
 }
 
 /* ------------------------------------------------------------------------- */
 /* Window lifecycle and platform vtable                                      */
 /* ------------------------------------------------------------------------- */
 
-static int platform_darwin_create_window(void **destination,
+static int platform_darwin_create_window_main(void **destination,
 	const FB_GFX3_PLATFORM_WINDOW_CONFIG *config)
 {
 	FB_GFX3_PLATFORM_DARWIN *platform;
 	Class application_class;
-	Class pool_class;
 	Class window_class;
 	Class layer_class;
 	CGRect frame;
@@ -817,26 +805,19 @@ static int platform_darwin_create_window(void **destination,
 		return FB_GFX3_INVALID;
 	*destination = NULL;
 	application_class = objc_getClass("NSApplication");
-	pool_class = objc_getClass("NSAutoreleasePool");
 	window_class = objc_getClass("NSWindow");
 	layer_class = objc_getClass("CAMetalLayer");
-	if ((application_class == Nil) || (pool_class == Nil) ||
+	if ((application_class == Nil) ||
 	    (window_class == Nil) || (layer_class == Nil) ||
 	    !platform_darwin_ensure_view_class())
 		return FB_GFX3_UNSUPPORTED;
 	platform = (FB_GFX3_PLATFORM_DARWIN *)calloc(1, sizeof(*platform));
 	if (platform == NULL)
 		return FB_GFX3_OUT_OF_MEMORY;
-	platform->pool = platform_darwin_id((id)pool_class, "alloc");
-	platform->pool = platform_darwin_id(platform->pool, "init");
-	if (platform->pool == nil)
-		goto fail;
 	platform->app = platform_darwin_id((id)application_class,
 		"sharedApplication");
 	if (platform->app == nil)
 		goto fail;
-	platform->run_loop_mode = platform_darwin_string(
-		"kCFRunLoopDefaultMode");
 	platform->input = (FB_GFX3_INPUT_STATE *)config->input;
 	platform->flags = config->flags;
 	platform->logical_width = config->width;
@@ -914,13 +895,11 @@ fail:
 		platform_darwin_void(platform->window, "close");
 		platform_darwin_void(platform->window, "release");
 	}
-	if (platform->pool != nil)
-		platform_darwin_void(platform->pool, "release");
 	free(platform);
 	return FB_GFX3_FAILED;
 }
 
-static void platform_darwin_destroy(void *state)
+static void platform_darwin_destroy_main(void *state)
 {
 	FB_GFX3_PLATFORM_DARWIN *platform =
 		(FB_GFX3_PLATFORM_DARWIN *)state;
@@ -938,8 +917,6 @@ static void platform_darwin_destroy(void *state)
 		platform_darwin_void(platform->view, "release");
 	if (platform->window != nil)
 		platform_darwin_void(platform->window, "release");
-	if (platform->pool != nil)
-		platform_darwin_void(platform->pool, "release");
 	free(platform);
 }
 
@@ -965,7 +942,8 @@ static int platform_darwin_client_size(void *state, uint32_t *width,
 
 	if ((platform == NULL) || (width == NULL) || (height == NULL))
 		return FB_GFX3_INVALID;
-	platform_darwin_refresh_geometry(platform);
+	/* The renderer polls before querying the size. The synchronous AppKit
+	   handoff publishes the geometry before the renderer reads it here. */
 	if ((platform->view_width == 0u) || (platform->view_height == 0u))
 		return FB_GFX3_FAILED;
 	*width = platform->view_width;
@@ -1005,7 +983,7 @@ static int platform_darwin_desktop_info(ssize_t *width, ssize_t *height,
 	return FB_GFX3_OK;
 }
 
-static int platform_darwin_show_window(void *state)
+static int platform_darwin_show_window_main(void *state)
 {
 	FB_GFX3_PLATFORM_DARWIN *platform =
 		(FB_GFX3_PLATFORM_DARWIN *)state;
@@ -1018,12 +996,12 @@ static int platform_darwin_show_window(void *state)
 		platform_darwin_void_bool(platform->app,
 			"activateIgnoringOtherApps:", YES);
 		platform->shown = TRUE;
-		platform_darwin_pump_events(platform);
+		platform_darwin_pump_events_main(platform);
 	}
 	return FB_GFX3_OK;
 }
 
-static int platform_darwin_set_window_title(void *state, const char *title)
+static int platform_darwin_set_window_title_main(void *state, const char *title)
 {
 	FB_GFX3_PLATFORM_DARWIN *platform =
 		(FB_GFX3_PLATFORM_DARWIN *)state;
@@ -1033,6 +1011,91 @@ static int platform_darwin_set_window_title(void *state, const char *title)
 	platform_darwin_void_id(platform->window, "setTitle:",
 		platform_darwin_string(title));
 	return FB_GFX3_OK;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Renderer to AppKit handoff                                                 */
+/* ------------------------------------------------------------------------- */
+
+/* AppKit owns the window and view on the process main thread. The render
+   thread borrows the immutable window and layer handles until shutdown. */
+typedef struct FB_GFX3_DARWIN_CREATE_REQUEST {
+	void **destination;
+	const FB_GFX3_PLATFORM_WINDOW_CONFIG *config;
+	int result;
+	uint32_t padding;
+} FB_GFX3_DARWIN_CREATE_REQUEST;
+
+static void platform_darwin_create_request(void *context)
+{
+	FB_GFX3_DARWIN_CREATE_REQUEST *request = context;
+
+	request->result = platform_darwin_create_window_main(request->destination,
+		request->config);
+}
+
+static int platform_darwin_create_window(void **destination,
+	const FB_GFX3_PLATFORM_WINDOW_CONFIG *config)
+{
+	FB_GFX3_DARWIN_CREATE_REQUEST request = {destination, config, FB_GFX3_FAILED, 0};
+
+	(void)fb_gfx3_darwin_main_call(platform_darwin_create_request, &request);
+	return request.result;
+}
+
+static void platform_darwin_destroy(void *state)
+{
+	if (state != NULL)
+		(void)fb_gfx3_darwin_main_call(platform_darwin_destroy_main, state);
+}
+
+static void platform_darwin_pump_events(void *state)
+{
+	if (state != NULL)
+		(void)fb_gfx3_darwin_main_call(platform_darwin_pump_events_main, state);
+}
+
+typedef struct FB_GFX3_DARWIN_WINDOW_REQUEST {
+	void *state;
+	const char *title;
+	int result;
+	uint32_t padding;
+} FB_GFX3_DARWIN_WINDOW_REQUEST;
+
+static void platform_darwin_show_request(void *context)
+{
+	FB_GFX3_DARWIN_WINDOW_REQUEST *request = context;
+
+	request->result = platform_darwin_show_window_main(request->state);
+}
+
+static int platform_darwin_show_window(void *state)
+{
+	FB_GFX3_PLATFORM_DARWIN *platform = state;
+	FB_GFX3_DARWIN_WINDOW_REQUEST request = {state, NULL, FB_GFX3_FAILED, 0};
+
+	/* Only this renderer calls show_window. Its first synchronous handoff
+	   publishes the result, so later frames need no AppKit request here. */
+	if (platform != NULL && platform->shown)
+		return FB_GFX3_OK;
+	(void)fb_gfx3_darwin_main_call(platform_darwin_show_request, &request);
+	return request.result;
+}
+
+static void platform_darwin_title_request(void *context)
+{
+	FB_GFX3_DARWIN_WINDOW_REQUEST *request = context;
+
+	request->result = platform_darwin_set_window_title_main(request->state,
+		request->title);
+}
+
+static int platform_darwin_set_window_title(void *state, const char *title)
+{
+	FB_GFX3_DARWIN_WINDOW_REQUEST request = {state, title, FB_GFX3_FAILED, 0};
+
+	(void)fb_gfx3_darwin_main_call(platform_darwin_title_request, &request);
+	return request.result;
 }
 
 static int platform_darwin_probe_opengl(void)

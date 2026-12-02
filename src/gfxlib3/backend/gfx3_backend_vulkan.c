@@ -2161,9 +2161,10 @@ static int vulkan_backend_execute_one(
 		return (fb_gfx3_command_payload_size(command) == 0) ?
 			FB_GFX3_OK : FB_GFX3_INVALID;
 	case FB_GFX3_COMMAND_PLATFORM_POLL:
-		if (fb_gfx3_command_payload_size(command) != 0)
-			return FB_GFX3_INVALID;
-		return vulkan_backend_poll_platform(state);
+		/* The batch has already polled before executing its first command.
+		   An idle wakeup only needs to trigger that poll once per drain. */
+		return (fb_gfx3_command_payload_size(command) == 0) ?
+			FB_GFX3_OK : FB_GFX3_INVALID;
 	default:
 		return FB_GFX3_UNSUPPORTED;
 	}
@@ -2184,15 +2185,17 @@ static int vulkan_backend_probe(FB_GFX3_BACKEND_CAPS *caps)
 	result = fb_gfx3_vulkan_runtime_open(&runtime);
 	if (result != FB_GFX3_OK)
 		return result;
+#ifndef HOST_DARWIN
 	/*
-		The compatibility ellipse path relies on the exact Float64 midpoint
-		shader. Do not select a partial Vulkan adapter and fail later when a
-		circle is first drawn; ordinary selection can continue to desktop GL.
+		Prefer the existing OpenGL or GLES fallback on platforms that offer
+		it when Vulkan cannot run the Float64 midpoint shader. Darwin uses
+		exact midpoint spans with Vulkan because it has no such GPU fallback.
 	*/
 	if (!fb_gfx3_vulkan_runtime_supports_float64(&runtime)) {
 		fb_gfx3_vulkan_runtime_close(&runtime);
 		return FB_GFX3_UNSUPPORTED;
 	}
+#endif
 	fb_gfx3_vulkan_runtime_close(&runtime);
 	memset(caps, 0, sizeof(*caps));
 	caps->abi_version = FB_GFX3_BACKEND_ABI_VERSION;

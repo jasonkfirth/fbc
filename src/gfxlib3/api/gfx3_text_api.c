@@ -797,12 +797,13 @@ FBCALL int fb_GfxDrawString(void *target, float x, float y, int flags,
 		}
 		goto done_locked;
 	}
-	if (fb_gfx3_image_parse(font_image, &font_view) != FB_GFX3_OK) {
+	bytes_per_pixel = text_target_bytes_per_pixel(state, target_pointer,
+		gpu_target);
+	if (fb_gfx3_image_parse_legacy_depth(font_image, &font_view,
+	    bytes_per_pixel) != FB_GFX3_OK) {
 		result = FB_GFX3_INVALID;
 		goto done_locked;
 	}
-	bytes_per_pixel = text_target_bytes_per_pixel(state, target_pointer,
-		gpu_target);
 	result = text_parse_custom_font(&font_view, bytes_per_pixel,
 		&custom_font);
 	if (result != FB_GFX3_OK)

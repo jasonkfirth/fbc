@@ -7,11 +7,12 @@
     Purpose:
 
         Define the graphics-API-independent layout of a fixed logical screen
-        inside a larger native presentation area.
+        inside a native presentation area.
 
     Responsibilities:
 
         - select the largest whole-number scale that fits the client area
+        - fit fixed screens inside undersized iOS viewports
         - center the scaled logical page
         - preserve the one-to-one layout when scaling is disabled at build time
         - reject dimensions which cannot be represented by backend coordinates
@@ -29,13 +30,16 @@
 #include "fb_gfx3.h"
 
 #include <limits.h>
+#ifdef HOST_DARWIN
+#include <TargetConditionals.h>
+#endif
 
 typedef struct FB_GFX3_PRESENTATION_LAYOUT {
 	int32_t x;
 	int32_t y;
 	uint32_t width;
 	uint32_t height;
-	uint32_t scale;
+	uint32_t scale; /* Zero for a fractional fit. */
 } FB_GFX3_PRESENTATION_LAYOUT;
 
 static __inline int fb_gfx3_presentation_layout_calculate(
@@ -66,6 +70,26 @@ static __inline int fb_gfx3_presentation_layout_calculate(
 #endif
 	scaled_width = (uint64_t)logical_width * scale;
 	scaled_height = (uint64_t)logical_height * scale;
+#if defined(HOST_DARWIN) && TARGET_OS_IOS && !defined(GFXLIB_NEVERSCALE)
+	/* A phone can be narrower than a fixed game canvas. Fit the entire
+	   canvas so the same rectangle contains both the image and its controls. */
+	if (client_width > 0u && client_height > 0u &&
+	    (client_width < logical_width || client_height < logical_height)) {
+		if ((uint64_t)client_width * logical_height <=
+		    (uint64_t)client_height * logical_width) {
+			scaled_width = client_width;
+			scaled_height = (uint64_t)client_width * logical_height / logical_width;
+			if (scaled_height == 0u)
+				scaled_height = 1u;
+		} else {
+			scaled_width = (uint64_t)client_height * logical_width / logical_height;
+			scaled_height = client_height;
+			if (scaled_width == 0u)
+				scaled_width = 1u;
+		}
+		scale = 0u;
+	}
+#endif
 	if ((scaled_width > INT_MAX) || (scaled_height > INT_MAX))
 		return FB_GFX3_INVALID;
 	offset_x = ((int64_t)client_width - (int64_t)scaled_width) / 2;

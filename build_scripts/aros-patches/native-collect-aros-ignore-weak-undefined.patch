@@ -1,0 +1,112 @@
+diff --git a/tools/collect-aros/backend-bfd.c b/tools/collect-aros/backend-bfd.c
+index 2ae0cbda3a..1e5cea709c 100644
+--- a/tools/collect-aros/backend-bfd.c
++++ b/tools/collect-aros/backend-bfd.c
+@@ -243,7 +243,7 @@ int check_and_print_undefined_symbols(const char *file)
+         if (sym == NULL)
+             bfd_fatal(bfd_get_filename (abfd));
+ 
+-        if (bfd_is_und_section (sym->section))
++        if (bfd_is_und_section (sym->section) && !(sym->flags & BSF_WEAK))
+         {
+             if (!undefined_syms)
+             {
+@@ -306,7 +306,7 @@ int has_undefined_symbols(const char *file)
+         if (sym == NULL)
+             bfd_fatal(bfd_get_filename (abfd));
+ 
+-        if (bfd_is_und_section (sym->section))
++        if (bfd_is_und_section (sym->section) && !(sym->flags & BSF_WEAK))
+         {
+             result = 1;
+             break;
+diff --git a/tools/collect-aros/backend-generic.c b/tools/collect-aros/backend-generic.c
+index 12579245c0..ed24d235dc 100644
+--- a/tools/collect-aros/backend-generic.c
++++ b/tools/collect-aros/backend-generic.c
+@@ -40,6 +40,25 @@ static FILE *my_popen(const char *command, const char *file)
+     return pipe;
+ }
+ 
++/*
++    Undefined weak references are optional ELF hooks.  The loader resolves
++    them to NULL when no definition is present, so they must not make an
++    otherwise usable AROS executable fail the collector's link check.
++*/
++static int is_strong_undefined_symbol(const char *line)
++{
++    unsigned long offset;
++    char type;
++    char secname[201];
++
++    if (sscanf(line, "%lx %c %200s", &offset, &type, secname) == 3 ||
++        sscanf(line, " %c %200s", &type, secname) == 2)
++        return type == 'U';
++
++    /* Keep malformed nm output visible instead of silently accepting it. */
++    return 1;
++}
++
+ /*
+     The following routines are slow, but do the work and are the simplest to write down.
+     All this will get integrated into the linker anyway, so there's no point
+@@ -174,9 +193,8 @@ void collect_extra(const char *file, setnode **liblist_ptr)
+ 
+ int check_and_print_undefined_symbols(const char *file)
+ {
+-    char buf[200];
++    char buf[1024];
+     int undefined_syms = 0;
+-    size_t cnt;
+ 
+     strcpy(buf, NM_NAME);
+     if (!strstr(buf, "--demangle"))
+@@ -188,15 +206,18 @@ int check_and_print_undefined_symbols(const char *file)
+ 
+     FILE *pipe = my_popen(buf, file);
+ 
+-    while ((cnt = fread(buf, 1, sizeof(buf), pipe)) != 0)
++    while (fgets(buf, sizeof(buf), pipe) != NULL)
+     {
++        if (!is_strong_undefined_symbol(buf))
++            continue;
++
+         if (!undefined_syms)
+         {
+             undefined_syms = 1;
+             fprintf(stderr, "There are undefined symbols in '%s':\n", file);
+         }
+ 
+-        fwrite(buf, cnt, 1, stderr);
++        fputs(buf, stderr);
+     }
+ 
+     pclose(pipe);
+@@ -209,9 +230,8 @@ int check_and_print_undefined_symbols(const char *file)
+    library re-supply fixup is needed for the final link. */
+ int has_undefined_symbols(const char *file)
+ {
+-    char buf[200];
++    char buf[1024];
+     int result = 0;
+-    size_t cnt;
+ 
+     strcpy(buf, NM_NAME);
+     if (!strstr(buf, "--undefined-only"))
+@@ -219,10 +239,13 @@ int has_undefined_symbols(const char *file)
+ 
+     FILE *pipe = my_popen(buf, file);
+ 
+-    while ((cnt = fread(buf, 1, sizeof(buf), pipe)) != 0)
++    while (fgets(buf, sizeof(buf), pipe) != NULL)
+     {
+-        result = 1;
+-        break;
++        if (is_strong_undefined_symbol(buf))
++        {
++            result = 1;
++            break;
++        }
+     }
+ 
+     pclose(pipe);

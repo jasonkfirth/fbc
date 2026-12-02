@@ -51,6 +51,8 @@ typedef struct FB_GFX3_IMAGE_VIEW {
 } FB_GFX3_IMAGE_VIEW;
 
 int fb_gfx3_image_parse(void *image, FB_GFX3_IMAGE_VIEW *view);
+int fb_gfx3_image_parse_legacy_depth(void *image, FB_GFX3_IMAGE_VIEW *view,
+	uint32_t default_bytes_per_pixel);
 int fb_gfx3_image_initialize_header(void *image, int use_new_header,
 	uint32_t width, uint32_t height, uint32_t bytes_per_pixel,
 	uint32_t pitch);

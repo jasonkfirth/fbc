@@ -42,6 +42,7 @@ int main(void)
 	FB_GFX3_RECT descriptor_clip;
 	uint32_t fill_value;
 	uint32_t compute_addend;
+	uint64_t oversized_width;
 	int iteration;
 	int submission;
 	size_t value_index;
@@ -70,6 +71,13 @@ int main(void)
 			runtime.selected_physical_device_index,
 			runtime.selected_vendor_id, runtime.selected_device_id,
 			runtime.queue_family_index);
+		/* The idle event pump can handle its first command before GPU work. */
+		result = fb_gfx3_vulkan_runtime_tag_submission(&runtime, 1);
+		if ((result != FB_GFX3_OK) || (runtime.queue_submit_count != 0u) ||
+		    (fb_gfx3_vulkan_runtime_completed_sequence(&runtime) != 0u)) {
+			fprintf(stderr, "Initial Vulkan state command failed: %d\n", result);
+			return 23;
+		}
 		for (submission = 0; submission < 4; submission++) {
 			result = fb_gfx3_vulkan_runtime_submit_empty(&runtime);
 			if (result != FB_GFX3_OK) {
@@ -167,14 +175,20 @@ int main(void)
 		}
 
 		memset(&surface, 0, sizeof(surface));
-		result = fb_gfx3_vulkan_surface_create(&runtime, &surface,
-			4097, 1, 32, 0);
-		if ((result != FB_GFX3_UNSUPPORTED) ||
-		    (surface.implementation != NULL)) {
-			fprintf(stderr,
-				"Vulkan conservative surface limit failed: %d\n",
-				result);
-			return 8;
+		/* Surfaces use one uint32_t per pixel in a linear storage buffer.
+		   Exceed this adapter's byte limit without allocating a large image. */
+		oversized_width = runtime.maximum_storage_buffer_range /
+			sizeof(uint32_t) + 1u;
+		if ((oversized_width <= UINT32_MAX) &&
+		    (oversized_width <= SIZE_MAX / sizeof(uint32_t))) {
+			result = fb_gfx3_vulkan_surface_create(&runtime, &surface,
+				(uint32_t)oversized_width, 1, 32, 0);
+			if ((result != FB_GFX3_UNSUPPORTED) ||
+			    (surface.implementation != NULL)) {
+				fprintf(stderr,
+					"Vulkan storage buffer limit failed: %d\n", result);
+				return 8;
+			}
 		}
 		for (y = 0; y < 13; y++) {
 			for (x = 0; x < 19; x++)

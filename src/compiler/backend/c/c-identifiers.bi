@@ -154,6 +154,14 @@ private function hCSymbolNeedsEncoding( byval sym as FBSYMBOL ptr ) as integer
 	'' FILE is the C stdio type name. Ordinary object/procedure identifiers
 	'' share its namespace; record fields and tags have separate namespaces.
 	if( *rawname = "FILE" andalso (symbIsVar(sym) or symbIsProc(sym)) ) then return TRUE
+	if( symbIsProc(sym) andalso irUsesClangCCompiler() ) then
+		'' Clang warns when these libc builtins are redeclared without stdio.h.
+		'' Mark them here so the prototype also keeps the original linker name.
+		select case *rawname
+		case "fopen", "fread", "fwrite"
+			return TRUE
+		end select
+	end if
 	if( hCNameNeedsEncoding(rawname) ) then return TRUE
 	if( len(*rawname) = 0 orelse (*rawname)[0] <> asc("_") ) then return FALSE
 	if( symbIsProc(sym) andalso symbGetIsRTL(sym) andalso *rawname = "_setjmp" ) then return TRUE
@@ -188,14 +196,6 @@ private function hGetCId( byval sym as FBSYMBOL ptr ) as string
 	var rawname = symbGetMangledName( sym )
 	if( rawname = NULL ) then return ""
 	if( hCUseEmulatedTlsName(sym, rawname) ) then return *rawname
-	if( symbIsProc(sym) andalso irUsesClangCCompiler() ) then
-		'' Clang warns when these libc builtins are redeclared without stdio.h.
-		'' Keep the target ABI name as an asm alias and use a private C identifier.
-		select case *rawname
-		case "fopen", "fread", "fwrite"
-			return hEncodeCName(rawname, "fb_c_stdio_builtin_")
-		end select
-	end if
 	if( hCSymbolNeedsEncoding(sym) = FALSE ) then return *rawname
 	return hEncodeCName( rawname, "fb_c_sym_" )
 end function

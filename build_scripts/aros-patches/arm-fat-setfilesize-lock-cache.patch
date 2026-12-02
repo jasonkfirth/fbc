@@ -1,0 +1,34 @@
+diff --git a/rom/filesys/fat/ops.c b/rom/filesys/fat/ops.c
+index 979dca67fb..8490a17c68 100644
+--- a/rom/filesys/fat/ops.c
++++ b/rom/filesys/fat/ops.c
+@@ -905,6 +905,8 @@ LONG OpSetFileSize(struct ExtFileLock *lock, LONG offset, LONG whence,
+ {
+     LONG err;
+     LONG size;
++    ULONG cached_first_cluster;
++    struct MinNode *lock_node;
+     struct DirHandle dh;
+     struct DirEntry de;
+     ULONG want, count;
+@@ -1065,6 +1067,20 @@ LONG OpSetFileSize(struct ExtFileLock *lock, LONG offset, LONG whence,
+     de.e.entry.file_size = size;
+     de.e.entry.attr |= ATTR_ARCHIVE;
+     UpdateDirEntry(&de, glob);
++    ReleaseDirHandle(&dh, glob);
++
++    /* Keep open locks coherent with the directory entry just written. */
++    cached_first_cluster = (size == 0) ? 0xffffffff : first;
++    lock->gl->first_cluster = cached_first_cluster;
++    lock->gl->size = size;
++    lock->gl->attr = de.e.entry.attr;
++    ForeachNode(&lock->gl->locks, lock_node)
++    {
++        struct ExtFileLock *open_lock = LOCKFROMNODE(lock_node);
++        open_lock->ioh.first_cluster = cached_first_cluster;
++        RESET_HANDLE(&open_lock->ioh);
++    }
++    lock->do_notify = TRUE;
+ 
+     D(bug("[fat] set file size to %ld, first cluster is %ld\n", size,
+         first));

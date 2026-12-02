@@ -6,6 +6,7 @@
  */
 
 #include "gfx3_vulkan_private.h"
+#include "../gfx3_ellipse.h"
 
 #if defined(HOST_WIN32) || defined(HOST_LINUX) || defined(HOST_ANDROID) || defined(HOST_DARWIN)
 
@@ -1536,6 +1537,25 @@ int fb_gfx3_vulkan_surface_rectangle_batch(
 /* Ellipses and ordered mixed primitives                                    */
 /* ------------------------------------------------------------------------- */
 
+typedef struct FB_GFX3_VULKAN_ELLIPSE_SPANS {
+	FB_GFX3_VULKAN_RUNTIME *runtime;
+	FB_GFX3_VULKAN_SURFACE *surface;
+	const FB_GFX3_RECT *clip;
+	uint32_t color;
+	uint32_t flags;
+} FB_GFX3_VULKAN_ELLIPSE_SPANS;
+
+static int vulkan_draw_ellipse_span(void *context, int32_t y,
+	int32_t first, int32_t last)
+{
+	FB_GFX3_VULKAN_ELLIPSE_SPANS *spans =
+		(FB_GFX3_VULKAN_ELLIPSE_SPANS *)context;
+
+	return fb_gfx3_vulkan_surface_rectangle(spans->runtime, spans->surface,
+		spans->clip, first, y, last, y, spans->color, 0xFFFFu, TRUE,
+		spans->flags);
+}
+
 int fb_gfx3_vulkan_surface_ellipse(FB_GFX3_VULKAN_RUNTIME *runtime,
 	FB_GFX3_VULKAN_SURFACE *surface, const FB_GFX3_RECT *clip,
 	int32_t center_x, int32_t center_y, float radius_x, float radius_y,
@@ -1553,8 +1573,6 @@ int fb_gfx3_vulkan_surface_ellipse(FB_GFX3_VULKAN_RUNTIME *runtime,
 	    !(radius_x >= 0.0f) || !(radius_x <= 32767.0f) ||
 	    !(radius_y >= 0.0f) || !(radius_y <= 32767.0f))
 		return FB_GFX3_INVALID;
-	if (implementation->ellipse_pipeline == 0)
-		return FB_GFX3_UNSUPPORTED;
 	clipped = *clip;
 	if (clipped.x1 < 0)
 		clipped.x1 = 0;
@@ -1566,6 +1584,16 @@ int fb_gfx3_vulkan_surface_ellipse(FB_GFX3_VULKAN_RUNTIME *runtime,
 		clipped.y2 = (int32_t)surface->height - 1;
 	if ((clipped.x1 > clipped.x2) || (clipped.y1 > clipped.y2))
 		return FB_GFX3_OK;
+	if (implementation->ellipse_pipeline == 0) {
+		FB_GFX3_VULKAN_ELLIPSE_SPANS spans = {
+			runtime, surface, &clipped, color, flags
+		};
+
+		/* MoltenVK cannot run the Float64 midpoint shader on Apple GPUs.
+		   Generate the exact spans here and keep every pixel write on Vulkan. */
+		return fb_gfx3_ellipse_walk(&clipped, center_x, center_y,
+			radius_x, radius_y, filled, vulkan_draw_ellipse_span, &spans);
+	}
 	memset(&ellipse_command, 0, sizeof(ellipse_command));
 	ellipse_command.center[0] = center_x;
 	ellipse_command.center[1] = center_y;
@@ -2544,8 +2572,6 @@ int fb_gfx3_vulkan_surface_ellipse_batch(FB_GFX3_VULKAN_RUNTIME *runtime,
 		&storage);
 	if (result != FB_GFX3_OK)
 		return result;
-	if (implementation->ellipse_pipeline == 0)
-		return FB_GFX3_UNSUPPORTED;
 	for (index = 0u; index < ellipse_count; ++index) {
 		const FB_GFX3_VULKAN_ELLIPSE *ellipse = &ellipses[index];
 		FB_GFX3_RECT clipped = ellipse->clip;
@@ -2569,6 +2595,19 @@ int fb_gfx3_vulkan_surface_ellipse_batch(FB_GFX3_VULKAN_RUNTIME *runtime,
 	}
 	if (operation_count == 0u)
 		return FB_GFX3_OK;
+	if (implementation->ellipse_pipeline == 0) {
+		for (index = 0u; index < ellipse_count; ++index) {
+			const FB_GFX3_VULKAN_ELLIPSE *ellipse = &ellipses[index];
+
+			result = fb_gfx3_vulkan_surface_ellipse(runtime, surface,
+				&ellipse->clip, ellipse->center_x, ellipse->center_y,
+				ellipse->radius_x, ellipse->radius_y, ellipse->color,
+				ellipse->filled != 0u, ellipse->flags);
+			if (result != FB_GFX3_OK)
+				return result;
+		}
+		return FB_GFX3_OK;
+	}
 	if (fb_gfx3_vk_size_multiply(operation_count, sizeof(*commands),
 		&command_size) != FB_GFX3_OK)
 		return FB_GFX3_UNSUPPORTED;

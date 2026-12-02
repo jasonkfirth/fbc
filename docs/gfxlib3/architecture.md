@@ -727,13 +727,12 @@ Full ellipses use one serial compute invocation for the midpoint state machine
 while keeping every scanline write in device memory. The Vulkan runtime queries
 `shaderFloat64` before device creation, prefers a compute device that supports
 it, and enables only that reported feature. Float64 holds the integer-valued
-intermediates exactly across the accepted radius range. A device without
-Float64 still provides every other Vulkan operation and reports the ellipse
-command as unsupported. Arc filtering remains a compatibility-level point
-batch: the CPU currently generates the filtered arc points, while Vulkan owns
-the pixel writes and optional radial lines. Moving arc coverage generation into
-a shader remains a performance optimization and is tracked separately from API
-parity.
+intermediates exactly across the accepted radius range. Without Float64, the
+renderer walks the same integer midpoint sequence as the null backend and
+submits its spans to Vulkan in order, including duplicate writes for alpha
+blending. Arc filtering remains a compatibility-level point batch: the CPU
+generates the filtered arc points, while Vulkan owns the pixel writes and
+optional radial lines.
 
 Built-in PUT modes use a storage-buffer compute pipeline with destination,
 source, and command descriptors. TRANS, PSET, PRESET, AND, OR, XOR, ALPHA, ADD,
@@ -1121,11 +1120,11 @@ selection is:
    a single non-windowed attempt.
 9. Initialization fails after both GPU passes are exhausted.
 
-The exact Vulkan midpoint-ellipse shader requires `shaderFloat64`. Vulkan
-probing rejects adapters without that feature before opening a mode, so an
-ordinary desktop request can continue to OpenGL instead of accepting Vulkan
-and failing later when the program draws a circle. An explicit
-`FB.GFX_VULKAN` request reports mode-open failure on such an adapter.
+The exact Vulkan midpoint-ellipse shader requires `shaderFloat64`. On Windows,
+Linux, and Android, the existing Vulkan probe rejects adapters without it, so
+automatic selection can move on to OpenGL or OpenGL ES. On macOS the probe
+allows MoltenVK to use the midpoint span path. Apple's OpenGL cannot run the
+gfxlib3 compute shaders.
 
 This follows gfxlib2's driver-list policy: a request changes priority, while
 the platform list still supplies fallbacks. Selection is capability and
