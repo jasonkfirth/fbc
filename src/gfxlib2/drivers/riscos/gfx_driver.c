@@ -43,7 +43,10 @@ static int riscos_driver_init(char *title, int width, int height, int depth,
 {
     (void)depth;
 
-    if (flags & (DRIVER_OPENGL | DRIVER_SHAPED_WINDOW | DRIVER_RESIZABLE))
+    if (flags & (DRIVER_OPENGL | DRIVER_SHAPED_WINDOW))
+        return -1;
+    if ((flags & DRIVER_RESIZABLE) &&
+        (flags & (DRIVER_FULLSCREEN | DRIVER_NO_FRAME)))
         return -1;
 
     if (fb_riscosGfxDisplayInit(title, width, height, refresh_rate,
@@ -83,6 +86,11 @@ static void riscos_driver_set_palette(int index, int red, int green, int blue)
         gfx_palette.c already maintains device_palette.  Presentation reads
         that canonical table, so no hardware palette mutation is required.
     */
+}
+
+static int riscos_driver_resize(int width, int height)
+{
+    return fb_riscosGfxWindowResize(width, height);
 }
 
 static int *riscos_driver_fetch_modes(int depth, int *size)
@@ -131,13 +139,13 @@ const GFXDRIVER fb_gfxDriverRiscos =
     NULL,
     NULL,
     fb_riscosGfxSetMouse,
-    NULL,
+    fb_riscosGfxWindowSetTitle,
     NULL,
     riscos_driver_fetch_modes,
     NULL,
     fb_riscosGfxPollEvents,
     fb_riscosGfxPresent,
-    NULL
+    riscos_driver_resize
 };
 
 /* end of gfx_driver.c */

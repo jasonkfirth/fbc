@@ -1,0 +1,24 @@
+--- a/_compile.sh
++++ b/_compile.sh
+@@ -9,7 +9,20 @@
+ cd "$script_dir" || exit 1
+ mkdir -p bin || exit 1
+ # Optimize the widget, font and source-scanning loops on every target.
+-fbc -O 2 -i src/omaGUI-main src/tiko.bas -x bin/tiko -gfx3
++FBC=${FBC:-fbc}
++FBC_TARGET=$("$FBC" -print target) || exit "$?"
++case "$FBC_TARGET" in
++    aros-*|amiga-*|riscos-*)
++        GFXLIB_OPTION=
++        ;;
++    wince-*)
++        GFXLIB_OPTION=
++        ;;
++    *)
++        GFXLIB_OPTION=-gfx3
++        ;;
++esac
++"$FBC" -O 2 -i src/omaGUI-main src/tiko.bas -x bin/tiko $GFXLIB_OPTION
+ result=$?
+ if [ "$result" -ne 0 ]; then exit "$result"; fi
+ 

@@ -435,7 +435,7 @@ int fb_riscosGfxDisplayInit(const char *title, int width, int height,
     fb_riscos_gfx.wimp_window_handle = -1;
 
     if ((flags & DRIVER_FULLSCREEN) == 0)
-        return fb_riscosGfxWindowInit(title, width, height);
+        return fb_riscosGfxWindowInit(title, width, height, flags);
 
     fb_riscosGfxDebug("initializing fullscreen %dx%d at %d Hz", width,
         height, refresh_rate);

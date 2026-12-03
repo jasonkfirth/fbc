@@ -56,6 +56,7 @@ extern const unsigned char fb_keytable[][3] FB_C_SYMBOL("__fb_keytable");
 
 int fb_winceGfxDisplayInit(const char *title, int width, int height,
     int refresh_rate, int flags);
+int fb_winceGfxResize(int width, int height);
 void fb_winceGfxDisplayExit(void);
 void fb_winceGfxPresent(void);
 void fb_winceGfxPresentToDevice(HDC device);
@@ -64,6 +65,7 @@ void fb_winceGfxSetWindowTitle(char *title);
 int fb_winceGfxSetWindowPosition(int x, int y);
 void fb_winceGfxReadScreenInfo(ssize_t *width, ssize_t *height,
     ssize_t *depth, ssize_t *refresh);
+void fb_winceGfxReadWindowSize(ssize_t *width, ssize_t *height);
 
 void fb_winceGfxInputInit(void);
 void fb_winceGfxInputExit(void);

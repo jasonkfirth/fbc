@@ -15,8 +15,11 @@
 
 #pragma once
 
+'' Windows CE resolves these GDI imports through COREDLL.
+#ifndef __FB_WINCE__
 #inclib "gdi32"
 #inclib "msimg32"
+#endif
 
 #include once "winapifamily.bi"
 #include once "_mingw_unicode.bi"

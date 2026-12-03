@@ -31,6 +31,9 @@ AMIGA_ROOT="${AMIGA_ROOT:-$ROOT/out/amiga}"
 FBC_PREFIX="${AMIGA_FBC_PREFIX:-$ROOT}"
 OUTPUT_DIR="${AMIGA_PACKAGE_DIR:-$AMIGA_ROOT/packages}"
 NATIVE_FBC="${AMIGA_NATIVE_FBC:-$AMIGA_ROOT/native-fbc}"
+GCC_PACK_ARCHIVE="${AMIGA_GCC_PACK_ARCHIVE:-$AMIGA_ROOT/toolchains/GCC-Pack-1.0.lha}"
+GCC_PACK_URL="https://rastport.com/techblog/gcc-pack/gcc-pack-1.0.lha"
+GCC_PACK_SHA256="1eed7da4f641456c87a0472634a6a7d98081759268464c962c5034bc67992683"
 PACKAGE_NAME="FreeBASIC-1.20.6-1-AmigaOS-m68k"
 
 die() {
@@ -41,11 +44,26 @@ die() {
 command -v lha >/dev/null 2>&1 || die "lha is required to create the AmigaOS archive"
 command -v zip >/dev/null 2>&1 || die "zip is required to create the transfer archive"
 command -v unzip >/dev/null 2>&1 || die "unzip is required to verify the transfer archive"
+command -v sha256sum >/dev/null 2>&1 || die "sha256sum is required to verify the toolchain archive"
 
 [ -f "$NATIVE_FBC" ] || die "native AmigaOS compiler not found: $NATIVE_FBC"
 [ -d "$FBC_PREFIX/inc" ] || die "FreeBASIC include tree not found below: $FBC_PREFIX"
 [ -d "$FBC_PREFIX/lib/freebasic/amiga-m68k" ] || \
     die "AmigaOS runtime libraries not found below: $FBC_PREFIX"
+
+if [ ! -f "$GCC_PACK_ARCHIVE" ]; then
+    mkdir -p "$(dirname "$GCC_PACK_ARCHIVE")"
+    command -v curl >/dev/null 2>&1 || die "curl is required to fetch GCC-Pack 1.0"
+    GCC_PACK_DOWNLOAD="$GCC_PACK_ARCHIVE.download"
+    curl -fL --retry 2 --connect-timeout 20 --max-time 180 \
+        "$GCC_PACK_URL" -o "$GCC_PACK_DOWNLOAD"
+    printf '%s  %s\n' "$GCC_PACK_SHA256" "$GCC_PACK_DOWNLOAD" | \
+        sha256sum -c - >/dev/null || die "downloaded GCC-Pack 1.0 checksum does not match"
+    mv -f "$GCC_PACK_DOWNLOAD" "$GCC_PACK_ARCHIVE"
+fi
+printf '%s  %s\n' "$GCC_PACK_SHA256" "$GCC_PACK_ARCHIVE" | sha256sum -c - >/dev/null || \
+    die "GCC-Pack 1.0 checksum does not match"
+lha t "$GCC_PACK_ARCHIVE" >/dev/null || die "GCC-Pack 1.0 LHA archive is invalid"
 
 mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
@@ -64,28 +82,43 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$PACKAGE_ROOT/C" "$PACKAGE_ROOT/inc" \
-    "$PACKAGE_ROOT/lib/freebasic" "$PACKAGE_ROOT/doc"
+    "$PACKAGE_ROOT/lib/freebasic" "$PACKAGE_ROOT/doc" \
+    "$PACKAGE_ROOT/toolchains"
 install -m 755 "$NATIVE_FBC" "$PACKAGE_ROOT/C/fbc"
 cp -a "$FBC_PREFIX/inc/." "$PACKAGE_ROOT/inc/"
 cp -a "$FBC_PREFIX/lib/freebasic/amiga-m68k" "$PACKAGE_ROOT/lib/freebasic/"
 install -m 644 "$ROOT/doc/gpl.txt" "$PACKAGE_ROOT/LICENSE.txt"
 install -m 644 "$ROOT/doc/fbc.1" "$PACKAGE_ROOT/doc/fbc.1"
 install -m 644 "$ROOT/changelog.txt" "$PACKAGE_ROOT/doc/changelog.txt"
+install -m 644 "$GCC_PACK_ARCHIVE" \
+    "$PACKAGE_ROOT/toolchains/GCC-Pack-1.0.lha"
 
 cat > "$PACKAGE_ROOT/README-AmigaOS.txt" <<'EOF'
 FreeBASIC 1.20.6-1 for AmigaOS m68k
 ==================================
 
 This distribution contains the native AmigaOS compiler, FreeBASIC include
-files, and the matching amiga-m68k runtime libraries.
+files, the matching amiga-m68k runtime libraries, and the native GCC-Pack 1.0
+installer archive under toolchains/.
 
-Install the archive under SYS:FreeBASIC and copy C/fbc to C:fbc. Keep the
-include and lib directories together. From an AmigaDOS shell, compile with:
+Install GCC-Pack 1.0 first and select its C standard library includes and
+static Libnix support. GCC-Pack requires the separately supplied Amiga NDK
+3.2R4 archive. Its installer creates the GG: assign used by this FreeBASIC
+compiler. Reboot after installation, or run the GCC-Pack startup commands
+before launching Tiko. Select the 68020 soft-float ixemul.library when asked;
+GCC-Pack's native gcc process uses that library even when FreeBASIC links
+programs with static Libnix. The AmigaOS LIBS: directory must also contain
+the Workbench mathieeedoubbas.library used by ixemul.
+
+Install the FreeBASIC archive under SYS:FreeBASIC and copy C/fbc to C:fbc.
+Keep the include and lib directories together. From an AmigaDOS shell,
+compile with:
 
     fbc -prefix SYS:FreeBASIC -target amiga-m68k hello.bas
 
-The bundled runtime is built for the AmigaOS m68k target with the 68020
-instruction set and software floating point.
+The native compiler uses GCC-Pack's GG:bin/gcc and static Libnix. The bundled
+runtime is built for the AmigaOS m68k target with the 68020 instruction set
+and software floating point.
 EOF
 
 (
@@ -97,6 +130,8 @@ EOF
 lha t "$TMP_LHA" >/dev/null
 grep -q "$PACKAGE_NAME/C/fbc" < <(lha l "$TMP_LHA") || \
     die "LHA archive is missing the native compiler"
+grep -q "$PACKAGE_NAME/toolchains/GCC-Pack-1.0.lha" < <(lha l "$TMP_LHA") || \
+    die "LHA archive is missing the native GCC toolchain"
 unzip -tq "$TMP_ZIP"
 
 (

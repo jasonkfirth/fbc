@@ -1,0 +1,23 @@
+--- a/src/omaGUI-main/src/backend/backend_gfxlib.bas
++++ b/src/omaGUI-main/src/backend/backend_gfxlib.bas
+@@ -795,15 +795,14 @@
+     If (windowFlags And BACKEND_WINDOW_RESIZABLE) <> 0 Then
+ #If __FB_VERSION__ >= "1.20.0"
+-#If Not Defined(__FB_ANDROID__) And Not Defined(__FB_AROS__) And _
+-    Not Defined(__FB_RISCOS__) And Not Defined(__FB_DOS__) And _
++#If Not Defined(__FB_ANDROID__) And Not Defined(__FB_DOS__) And _
+     Not Defined(__FB_JS__) And Not Defined(__FB_XBOX__)
+         /'
+-            The stable 1.10 gfxlib header has no resizable-window flag. Leave
+-            that mode fixed-size. Android owns surface resizing, while AROS
+-            and RISC OS expose fixed gfxlib windows. DOS uses fixed BIOS modes
+-            and its drivers do not provide the resize callback gfxlib requires.
++            The stable 1.10 gfxlib header has no resizable-window flag. Leave
++            that older mode fixed-size. AmigaOS, AROS, RISC OS, and Windows CE
++            have gfxlib resize callbacks. Android owns surface resizing; DOS
++            uses BIOS modes, and JS and Xbox have no window resize callback.
+         '/
+         gfxFlags Or= FB.GFX_RESIZABLE
+ #EndIf
+ #EndIf
+     End If

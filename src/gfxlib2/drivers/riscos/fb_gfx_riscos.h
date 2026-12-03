@@ -77,6 +77,14 @@ typedef struct FB_RISCOS_GFX_STATE
     int wimp_window_handle;
     int wimp_window_open;
     int wimp_has_input_focus;
+    int wimp_pointer_inside;
+    int wimp_pointer_hidden_requested;
+    int wimp_pointer_hidden_active;
+    int window_resizable;
+    int window_client_width;
+    int window_client_height;
+    /* Wimp borrows this stable indirect-text buffer for the title bar. */
+    char window_title[WINDOW_TITLE_SIZE];
     int wimp_visible_x0;
     int wimp_visible_y1;
     int wimp_scroll_x;
@@ -107,7 +115,25 @@ int fb_riscosGfxReadVduVariables(void);
 unsigned int fb_riscosGfxSourceRgb(int x, const unsigned char *source);
 unsigned int fb_riscosGfxReadSourcePixel(int x, int y);
 
-int fb_riscosGfxWindowInit(const char *title, int width, int height);
+int fb_riscosGfxWindowInit(const char *title, int width, int height,
+    int flags);
+/*
+    Native resize requests require SCREENLOCK so SCREENUNLOCK applies the
+    queued framebuffer change after Wimp and gfxlib2 state agree.
+*/
+typedef enum FB_RISCOS_WINDOW_RESIZE_STATUS
+{
+    FB_RISCOS_WINDOW_RESIZE_OK = 0,
+    FB_RISCOS_WINDOW_RESIZE_INVALID_STATE = 1,
+    FB_RISCOS_WINDOW_RESIZE_GET_STATE_FAILED = 2,
+    FB_RISCOS_WINDOW_RESIZE_BOUNDS_OVERFLOW = 3,
+    FB_RISCOS_WINDOW_RESIZE_OPEN_FAILED = 4,
+    FB_RISCOS_WINDOW_RESIZE_SIZE_MISMATCH = 5
+} FB_RISCOS_WINDOW_RESIZE_STATUS;
+
+int fb_riscosGfxWindowRequestResize(int width, int height);
+int fb_riscosGfxWindowResize(int width, int height);
+void fb_riscosGfxWindowSetTitle(char *title);
 void fb_riscosGfxWindowExit(void);
 void fb_riscosGfxWindowPresent(void);
 void fb_riscosGfxWindowPollEvents(void);
@@ -117,6 +143,7 @@ void fb_riscosGfxWindowSetMouse(int x, int y, int cursor, int clip);
 unsigned int fb_riscosGfxWindowReadPresentedPixel(int x, int y);
 int fb_riscosGfxWindowHasInputFocus(void);
 ssize_t fb_riscosGfxWindowHandle(void);
+void fb_riscosGfxWindowReadSize(ssize_t *width, ssize_t *height);
 
 void fb_riscosGfxInputInit(void);
 void fb_riscosGfxInputExit(void);

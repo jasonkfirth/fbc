@@ -39,6 +39,7 @@
 
 #include <kernel.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <swis.h>
@@ -55,6 +56,7 @@
 #define FB_RISCOS_WIMP_CLOSE               3
 #define FB_RISCOS_WIMP_MOUSE_CLICK         6
 #define FB_RISCOS_WIMP_KEY                 8
+#define FB_RISCOS_WIMP_SCROLL_REQUEST      10
 #define FB_RISCOS_WIMP_LOSE_CARET          11
 #define FB_RISCOS_WIMP_GAIN_CARET          12
 #define FB_RISCOS_WIMP_USER_MESSAGE        17
@@ -62,6 +64,9 @@
 
 #define FB_RISCOS_WIMP_WINDOW_FLAG_CLOSE   (1U << 25)
 #define FB_RISCOS_WIMP_WINDOW_FLAG_TITLE   (1U << 26)
+#define FB_RISCOS_WIMP_WINDOW_FLAG_VSCROLL (1U << 28)
+#define FB_RISCOS_WIMP_WINDOW_FLAG_SIZE    (1U << 29)
+#define FB_RISCOS_WIMP_WINDOW_FLAG_HSCROLL (1U << 30)
 #define FB_RISCOS_WIMP_WINDOW_FLAG_NEW     (1U << 31)
 #define FB_RISCOS_WIMP_WINDOW_FLAGS \
     (FB_RISCOS_WIMP_WINDOW_FLAG_CLOSE | \
@@ -71,12 +76,15 @@
 #define FB_RISCOS_WIMP_TITLE_TEXT          (1U << 0)
 #define FB_RISCOS_WIMP_TITLE_CENTRE_X      (1U << 3)
 #define FB_RISCOS_WIMP_TITLE_CENTRE_Y      (1U << 4)
+#define FB_RISCOS_WIMP_TITLE_INDIRECTED    (1U << 8)
 #define FB_RISCOS_WIMP_TITLE_FLAGS \
     (FB_RISCOS_WIMP_TITLE_TEXT | FB_RISCOS_WIMP_TITLE_CENTRE_X | \
         FB_RISCOS_WIMP_TITLE_CENTRE_Y)
+#define FB_RISCOS_WIMP_TITLE_ICON          (-4)
 
 #define FB_RISCOS_WIMP_WINDOW_FLAG_MOVEABLE (1U << 1)
 #define FB_RISCOS_WIMP_WORK_BUTTON_FOCUS   (15U << 12)
+#define FB_RISCOS_WIMP_EXT_SCROLL_REQUEST  (1U << 1)
 #define FB_RISCOS_WIMP_POLL_MASK           ((1U << 4) | (1U << 5))
 #define FB_RISCOS_WIMP_INVISIBLE_CARET     (1U << 25)
 
@@ -109,6 +117,8 @@ typedef union FB_RISCOS_WIMP_BLOCK
     int words[64];
     unsigned char bytes[256];
 } FB_RISCOS_WIMP_BLOCK;
+
+static void riscos_window_poll_mouse(void);
 
 /* ------------------------------------------------------------------------- */
 /* SWI helpers                                                               */
@@ -163,10 +173,35 @@ static int riscos_window_read_time(void)
 
 static void riscos_window_store_state(const FB_RISCOS_WIMP_BLOCK *block)
 {
+    int visible_width_units;
+    int visible_height_units;
+
     fb_riscos_gfx.wimp_visible_x0 = block->words[1];
     fb_riscos_gfx.wimp_visible_y1 = block->words[4];
     fb_riscos_gfx.wimp_scroll_x = block->words[5];
     fb_riscos_gfx.wimp_scroll_y = block->words[6];
+
+    visible_width_units = block->words[3] - block->words[1];
+    visible_height_units = block->words[4] - block->words[2];
+    if (visible_width_units <= 0 || visible_height_units <= 0 ||
+        fb_riscos_gfx.x_eigen < 0 || fb_riscos_gfx.x_eigen > 30 ||
+        fb_riscos_gfx.y_eigen < 0 || fb_riscos_gfx.y_eigen > 30)
+    {
+        return;
+    }
+
+    fb_riscos_gfx.window_client_width =
+        visible_width_units >> fb_riscos_gfx.x_eigen;
+    fb_riscos_gfx.window_client_height =
+        visible_height_units >> fb_riscos_gfx.y_eigen;
+
+    if (fb_riscos_gfx.window_resizable && fb_gfx != NULL &&
+        fb_riscos_gfx.window_client_width > 0 &&
+        fb_riscos_gfx.window_client_height > 0)
+    {
+        fb_hRequestResize(fb_riscos_gfx.window_client_width,
+            fb_riscos_gfx.window_client_height);
+    }
 }
 
 static int riscos_window_open(FB_RISCOS_WIMP_BLOCK *block)
@@ -185,6 +220,48 @@ static int riscos_window_open(FB_RISCOS_WIMP_BLOCK *block)
     riscos_window_store_state(block);
     fb_riscos_gfx.wimp_window_open = 1;
     return 0;
+}
+
+static void riscos_window_store_title(const char *title)
+{
+    size_t length;
+
+    if (title == NULL)
+        title = "";
+
+    length = strlen(title);
+    if (length >= sizeof(fb_riscos_gfx.window_title))
+        length = sizeof(fb_riscos_gfx.window_title) - 1;
+
+    memcpy(fb_riscos_gfx.window_title, title, length);
+    fb_riscos_gfx.window_title[length] = '\0';
+}
+
+void fb_riscosGfxWindowSetTitle(char *title)
+{
+    FB_RISCOS_WIMP_BLOCK block;
+    _kernel_swi_regs registers;
+
+    if (!fb_riscos_gfx.windowed ||
+        fb_riscos_gfx.wimp_window_handle < 0)
+    {
+        return;
+    }
+
+    riscos_window_store_title(title);
+
+    /*
+        The title bar is an indirect text icon.  Keep its storage in the
+        driver state, update that buffer, and ask the Wimp to redraw icon -4.
+        Wimp_SetIconState redraws the icon even when its flags do not change.
+    */
+    memset(&block, 0, sizeof(block));
+    block.words[0] = fb_riscos_gfx.wimp_window_handle;
+    block.words[1] = FB_RISCOS_WIMP_TITLE_ICON;
+    memset(&registers, 0, sizeof(registers));
+    registers.r[1] = (int)&block;
+    (void)riscos_window_swi(Wimp_SetIconState, &registers,
+        "Wimp_SetIconState title");
 }
 
 static void riscos_window_close(void)
@@ -248,6 +325,53 @@ static void riscos_window_post_focus(int focused)
     memset(&event, 0, sizeof(event));
     event.type = focused ? EVENT_WINDOW_GOT_FOCUS : EVENT_WINDOW_LOST_FOCUS;
     fb_hPostEvent(&event);
+}
+
+static void riscos_window_set_pointer_hidden(int hidden)
+{
+    _kernel_swi_regs registers;
+    static const char default_pointer_sprite[] = "ptr_default";
+
+    hidden = (hidden != 0);
+    if (!fb_riscos_gfx.windowed ||
+        (hidden && !fb_riscos_gfx.wimp_pointer_inside) ||
+        fb_riscos_gfx.wimp_pointer_hidden_active == hidden)
+    {
+        return;
+    }
+
+    memset(&registers, 0, sizeof(registers));
+    if (hidden)
+    {
+        /* Wimp_SetPointerShape's shape-zero value disables the pointer. */
+        registers.r[0] = 0;
+        registers.r[1] = -1;
+        registers.r[2] = 0;
+        registers.r[3] = 0;
+        registers.r[4] = 0;
+        registers.r[5] = 0;
+        if (riscos_window_swi(Wimp_SetPointerShape, &registers,
+            "Wimp_SetPointerShape hide") == 0)
+        {
+            fb_riscos_gfx.wimp_pointer_hidden_active = TRUE;
+        }
+    }
+    else
+    {
+        /*
+            Re-select Wimp's ROM arrow through the supported sprite API.
+            Shape and palette data remain intact because the pointer was only
+            disabled; the Wimp poll events bound the change to our work area.
+        */
+        registers.r[0] = 36;
+        registers.r[2] = (int)default_pointer_sprite;
+        registers.r[3] = 1 | (1U << 4) | (1U << 5);
+        if (riscos_window_swi(Wimp_SpriteOp, &registers,
+            "Wimp_SpriteOp restore default pointer") == 0)
+        {
+            fb_riscos_gfx.wimp_pointer_hidden_active = FALSE;
+        }
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -679,6 +803,37 @@ static void riscos_window_handle_event(int event_code,
                 riscos_window_set_focus();
             break;
 
+        case FB_RISCOS_WIMP_SCROLL_REQUEST:
+            if (block->words[0] == fb_riscos_gfx.wimp_window_handle &&
+                block->words[9] != 0 && (block->words[9] % 4) == 0)
+            {
+                EVENT event;
+                int wheel_delta = block->words[9] / 4;
+
+                if (wheel_delta > 0 &&
+                    fb_riscos_gfx.mouse_z > INT_MAX - wheel_delta)
+                {
+                    fb_riscos_gfx.mouse_z = INT_MAX;
+                }
+                else if (wheel_delta < 0 &&
+                    fb_riscos_gfx.mouse_z < INT_MIN - wheel_delta)
+                {
+                    fb_riscos_gfx.mouse_z = INT_MIN;
+                }
+                else
+                {
+                    fb_riscos_gfx.mouse_z += wheel_delta;
+                }
+
+                memset(&event, 0, sizeof(event));
+                event.type = EVENT_MOUSE_WHEEL;
+                event.x = fb_riscos_gfx.mouse_x;
+                event.y = fb_riscos_gfx.mouse_y;
+                event.z = fb_riscos_gfx.mouse_z;
+                fb_hPostEvent(&event);
+            }
+            break;
+
         case FB_RISCOS_WIMP_KEY:
             key = fb_riscosGfxTranslateCharacter(block->words[6]);
             if (key != 0)
@@ -714,7 +869,8 @@ static void riscos_window_handle_event(int event_code,
 /* Public window lifecycle                                                   */
 /* ------------------------------------------------------------------------- */
 
-int fb_riscosGfxWindowInit(const char *title, int width, int height)
+int fb_riscosGfxWindowInit(const char *title, int width, int height,
+    int flags)
 {
     FB_RISCOS_WIMP_BLOCK block;
     FB_RISCOS_WIMP_BLOCK open_block;
@@ -723,6 +879,9 @@ int fb_riscosGfxWindowInit(const char *title, int width, int height)
     int screen_width_units;
     int work_height_units;
     int work_width_units;
+    int minimum_height_units;
+    int minimum_width_units;
+    uint32_t window_flags;
     static const char task_name[] = "FreeBASIC";
 
     if (width <= 0 || height <= 0)
@@ -748,8 +907,14 @@ int fb_riscosGfxWindowInit(const char *title, int width, int height)
     fb_riscos_gfx.wimp_task_handle = registers.r[1];
 
     if (fb_riscosGfxReadVduVariables() != 0 ||
+        fb_riscos_gfx.x_eigen < 0 || fb_riscos_gfx.x_eigen > 30 ||
+        fb_riscos_gfx.y_eigen < 0 || fb_riscos_gfx.y_eigen > 30 ||
         width > (INT_MAX >> fb_riscos_gfx.x_eigen) ||
-        height > (INT_MAX >> fb_riscos_gfx.y_eigen))
+        height > (INT_MAX >> fb_riscos_gfx.y_eigen) ||
+        fb_riscos_gfx.screen_width >
+            (INT_MAX >> fb_riscos_gfx.x_eigen) ||
+        fb_riscos_gfx.screen_height >
+            (INT_MAX >> fb_riscos_gfx.y_eigen))
     {
         fb_riscosGfxWindowExit();
         return -1;
@@ -761,6 +926,16 @@ int fb_riscosGfxWindowInit(const char *title, int width, int height)
         fb_riscos_gfx.x_eigen;
     screen_height_units = fb_riscos_gfx.screen_height <<
         fb_riscos_gfx.y_eigen;
+    fb_riscos_gfx.window_resizable =
+        (flags & DRIVER_RESIZABLE) != 0;
+    minimum_width_units = ((width < 320) ? width : 320) <<
+        fb_riscos_gfx.x_eigen;
+    minimum_height_units = ((height < 240) ? height : 240) <<
+        fb_riscos_gfx.y_eigen;
+    if (minimum_width_units > 0xFFFF)
+        minimum_width_units = 0xFFFF;
+    if (minimum_height_units > 0xFFFF)
+        minimum_height_units = 0xFFFF;
 
     if (work_width_units > screen_width_units ||
         work_height_units > screen_height_units ||
@@ -784,8 +959,15 @@ int fb_riscosGfxWindowInit(const char *title, int width, int height)
         layout.  Moveability remains the low Wimp window-attribute bit, so
         it must be set independently or the title bar cannot be dragged.
     */
-    block.words[7] = (int)(FB_RISCOS_WIMP_WINDOW_FLAGS |
-        FB_RISCOS_WIMP_WINDOW_FLAG_MOVEABLE);
+    window_flags = FB_RISCOS_WIMP_WINDOW_FLAGS |
+        FB_RISCOS_WIMP_WINDOW_FLAG_MOVEABLE;
+    if (fb_riscos_gfx.window_resizable)
+    {
+        window_flags |= FB_RISCOS_WIMP_WINDOW_FLAG_VSCROLL |
+            FB_RISCOS_WIMP_WINDOW_FLAG_SIZE |
+            FB_RISCOS_WIMP_WINDOW_FLAG_HSCROLL;
+    }
+    block.words[7] = (int)window_flags;
     block.bytes[32] = 7;
     block.bytes[33] = 1;
     block.bytes[34] = 7;
@@ -793,19 +975,33 @@ int fb_riscosGfxWindowInit(const char *title, int width, int height)
     block.bytes[36] = 1;
     block.bytes[37] = 2;
     block.bytes[38] = 12;
+    /* Request WindowScroll's extended wheel events when that module is loaded. */
+    block.bytes[39] = (unsigned char)FB_RISCOS_WIMP_EXT_SCROLL_REQUEST;
     block.words[10] = 0;
-    block.words[11] = -work_height_units;
-    block.words[12] = work_width_units;
+    /* The screen-sized work area lets the Wimp size the window to the
+       desktop while keeping the viewport bounded by the active mode. */
+    block.words[11] = fb_riscos_gfx.window_resizable
+        ? -screen_height_units : -work_height_units;
+    block.words[12] = fb_riscos_gfx.window_resizable
+        ? screen_width_units : work_width_units;
     block.words[13] = 0;
-    block.words[14] = (int)FB_RISCOS_WIMP_TITLE_FLAGS;
+    block.words[14] = (int)(FB_RISCOS_WIMP_TITLE_FLAGS |
+        FB_RISCOS_WIMP_TITLE_INDIRECTED);
     block.words[15] = (int)FB_RISCOS_WIMP_WORK_BUTTON_FOCUS;
     block.words[16] = 0;
-    block.words[17] = (work_width_units & 0xFFFF) |
-        ((work_height_units & 0xFFFF) << 16);
+    if (!fb_riscos_gfx.window_resizable)
+    {
+        minimum_width_units = work_width_units;
+        minimum_height_units = work_height_units;
+    }
+    block.words[17] = (int)(((uint32_t)minimum_width_units & 0xFFFFU) |
+        (((uint32_t)minimum_height_units & 0xFFFFU) << 16));
     if (title == NULL || title[0] == '\0')
         title = "FreeBASIC";
-    strncpy((char *)&block.bytes[72], title, 11);
-    block.bytes[83] = '\0';
+    riscos_window_store_title(title);
+    block.words[18] = (int)(uintptr_t)fb_riscos_gfx.window_title;
+    block.words[19] = -1;
+    block.words[20] = WINDOW_TITLE_SIZE;
 
     memset(&registers, 0, sizeof(registers));
     registers.r[1] = (int)&block;
@@ -836,6 +1032,10 @@ int fb_riscosGfxWindowInit(const char *title, int width, int height)
     fb_riscos_gfx.viewport_y = 0;
     fb_riscos_gfx.viewport_width = width;
     fb_riscos_gfx.viewport_height = height;
+    if (fb_riscos_gfx.window_client_width <= 0)
+        fb_riscos_gfx.window_client_width = width;
+    if (fb_riscos_gfx.window_client_height <= 0)
+        fb_riscos_gfx.window_client_height = height;
     fb_riscos_gfx.windowed = 1;
     fb_riscos_gfx.active = 1;
     fb_riscos_gfx.mouse_clip = FALSE;
@@ -846,11 +1046,147 @@ int fb_riscosGfxWindowInit(const char *title, int width, int height)
     return 0;
 }
 
+int fb_riscosGfxWindowRequestResize(int width, int height)
+{
+    FB_RISCOS_WIMP_BLOCK block;
+    _kernel_swi_regs registers;
+    long long requested_x1;
+    long long requested_y1;
+    int width_units;
+    int height_units;
+
+    /* Apply the pending framebuffer change from SCREENUNLOCK, not mid-frame. */
+    if (fb_gfx == NULL || fb_gfx->lock_count == 0 ||
+        !fb_riscos_gfx.windowed || !fb_riscos_gfx.window_resizable ||
+        !fb_riscos_gfx.wimp_window_open ||
+        fb_riscos_gfx.wimp_window_handle < 0 || width <= 0 || height <= 0 ||
+        width > fb_riscos_gfx.screen_width ||
+        height > fb_riscos_gfx.screen_height ||
+        fb_riscos_gfx.x_eigen < 0 || fb_riscos_gfx.x_eigen > 30 ||
+        fb_riscos_gfx.y_eigen < 0 || fb_riscos_gfx.y_eigen > 30 ||
+        width > (INT_MAX >> fb_riscos_gfx.x_eigen) ||
+        height > (INT_MAX >> fb_riscos_gfx.y_eigen))
+    {
+        fb_riscosGfxDebug(
+            "window resize request rejected: gfx=%p lock=%d windowed=%d "
+            "resizable=%d open=%d handle=%d size=%dx%d desktop=%dx%d "
+            "eigen=%d,%d",
+            (void *)fb_gfx, fb_gfx ? fb_gfx->lock_count : 0,
+            fb_riscos_gfx.windowed, fb_riscos_gfx.window_resizable,
+            fb_riscos_gfx.wimp_window_open,
+            fb_riscos_gfx.wimp_window_handle, width, height,
+            fb_riscos_gfx.screen_width, fb_riscos_gfx.screen_height,
+            fb_riscos_gfx.x_eigen, fb_riscos_gfx.y_eigen);
+        return FB_RISCOS_WINDOW_RESIZE_INVALID_STATE;
+    }
+
+    width_units = width << fb_riscos_gfx.x_eigen;
+    height_units = height << fb_riscos_gfx.y_eigen;
+    memset(&block, 0, sizeof(block));
+    block.words[0] = fb_riscos_gfx.wimp_window_handle;
+    memset(&registers, 0, sizeof(registers));
+    registers.r[1] = (int)&block;
+    if (riscos_window_swi(Wimp_GetWindowState, &registers,
+        "Wimp_GetWindowState resize") != 0)
+    {
+        return FB_RISCOS_WINDOW_RESIZE_GET_STATE_FAILED;
+    }
+
+    requested_x1 = (long long)block.words[1] + width_units;
+    requested_y1 = (long long)block.words[2] + height_units;
+    if (requested_x1 < INT_MIN || requested_x1 > INT_MAX ||
+        requested_y1 < INT_MIN || requested_y1 > INT_MAX)
+    {
+        fb_riscosGfxDebug("window resize bounds overflow for %dx%d",
+            width, height);
+        return FB_RISCOS_WINDOW_RESIZE_BOUNDS_OVERFLOW;
+    }
+
+    block.words[3] = (int)requested_x1;
+    block.words[4] = (int)requested_y1;
+    if (riscos_window_open(&block) != 0)
+        return FB_RISCOS_WINDOW_RESIZE_OPEN_FAILED;
+
+    if (fb_riscos_gfx.window_client_width != width ||
+        fb_riscos_gfx.window_client_height != height)
+    {
+        fb_riscosGfxDebug(
+            "Wimp accepted window resize as %dx%d, requested %dx%d",
+            fb_riscos_gfx.window_client_width,
+            fb_riscos_gfx.window_client_height, width, height);
+        return FB_RISCOS_WINDOW_RESIZE_SIZE_MISMATCH;
+    }
+
+    return FB_RISCOS_WINDOW_RESIZE_OK;
+}
+
+int fb_riscosGfxWindowResize(int width, int height)
+{
+    unsigned char *old_area;
+    unsigned char *old_pixels;
+    unsigned char *old_translation;
+    unsigned char *new_area;
+    unsigned char *new_translation;
+    int old_area_size;
+    int old_pitch;
+
+    if (!fb_riscos_gfx.windowed || !fb_riscos_gfx.window_resizable ||
+        width <= 0 || height <= 0 ||
+        width > fb_riscos_gfx.screen_width ||
+        height > fb_riscos_gfx.screen_height)
+    {
+        return -1;
+    }
+
+    old_area = fb_riscos_gfx.sprite_area;
+    old_pixels = fb_riscos_gfx.sprite_pixels;
+    old_translation = fb_riscos_gfx.sprite_translation;
+    old_area_size = fb_riscos_gfx.sprite_area_size;
+    old_pitch = fb_riscos_gfx.sprite_pitch;
+    fb_riscos_gfx.sprite_area = NULL;
+    fb_riscos_gfx.sprite_pixels = NULL;
+    fb_riscos_gfx.sprite_translation = NULL;
+    fb_riscos_gfx.sprite_area_size = 0;
+    fb_riscos_gfx.sprite_pitch = 0;
+
+    if (riscos_window_create_sprite(width, height) != 0 ||
+        riscos_window_create_sprite_translation() != 0)
+    {
+        free(fb_riscos_gfx.sprite_translation);
+        free(fb_riscos_gfx.sprite_area);
+        fb_riscos_gfx.sprite_area = old_area;
+        fb_riscos_gfx.sprite_pixels = old_pixels;
+        fb_riscos_gfx.sprite_translation = old_translation;
+        fb_riscos_gfx.sprite_area_size = old_area_size;
+        fb_riscos_gfx.sprite_pitch = old_pitch;
+        return -1;
+    }
+
+    new_area = fb_riscos_gfx.sprite_area;
+    new_translation = fb_riscos_gfx.sprite_translation;
+    fb_riscos_gfx.viewport_width = width;
+    fb_riscos_gfx.viewport_height = height;
+    fb_riscos_gfx.window_client_width = width;
+    fb_riscos_gfx.window_client_height = height;
+    memset(fb_riscos_gfx.window_colour_cache_valid, 0,
+        sizeof(fb_riscos_gfx.window_colour_cache_valid));
+    free(old_area);
+    free(old_translation);
+    fb_riscos_gfx.sprite_area = new_area;
+    fb_riscos_gfx.sprite_pixels = new_area +
+        FB_RISCOS_SPRITE_PIXEL_OFFSET;
+    fb_riscos_gfx.sprite_translation = new_translation;
+    return 0;
+}
+
 void fb_riscosGfxWindowExit(void)
 {
     FB_RISCOS_WIMP_BLOCK block;
     _kernel_swi_regs registers;
 
+    fb_riscos_gfx.wimp_pointer_inside = FALSE;
+    riscos_window_set_pointer_hidden(FALSE);
+    fb_riscos_gfx.wimp_pointer_hidden_requested = FALSE;
     riscos_window_close();
 
     if (fb_riscos_gfx.wimp_window_handle >= 0)
@@ -904,6 +1240,13 @@ void fb_riscosGfxWindowPresent(void)
     fb_riscosGfxWindowPollEvents();
     if (!fb_riscos_gfx.active || !fb_riscos_gfx.wimp_window_open)
         return;
+
+    /*
+        Wimp_GetPointerInfo supplies the topmost window under the pointer.
+        Keep cursor visibility synchronized during frame-driven applications
+        while leaving the high-frequency enter/leave events masked.
+    */
+    riscos_window_poll_mouse();
 
     riscos_window_copy_dirty_lines();
 
@@ -987,6 +1330,19 @@ static void riscos_window_poll_mouse(void)
         "Wimp_GetPointerInfo") != 0)
     {
         return;
+    }
+
+    {
+        int pointer_inside =
+            (block.words[3] == fb_riscos_gfx.wimp_window_handle);
+
+        if (pointer_inside != fb_riscos_gfx.wimp_pointer_inside)
+        {
+            fb_riscos_gfx.wimp_pointer_inside = pointer_inside;
+            riscos_window_set_pointer_hidden(
+                pointer_inside &&
+                fb_riscos_gfx.wimp_pointer_hidden_requested);
+        }
     }
 
     work_x = block.words[0] + fb_riscos_gfx.wimp_scroll_x -
@@ -1078,13 +1434,12 @@ void fb_riscosGfxWindowSetMouse(int x, int y, int cursor, int clip)
     if (clip >= 0)
         fb_riscos_gfx.mouse_clip = (clip != 0);
 
-    /*
-        Hiding the system pointer inside a Wimp window would leave no cursor
-        above the game while other tasks own the screen.  Keep it Wimp-owned;
-        the cursor argument is retained for source compatibility.
-    */
-
-    (void)cursor;
+    if (cursor >= 0)
+    {
+        fb_riscos_gfx.wimp_pointer_hidden_requested = (cursor == 0);
+        riscos_window_set_pointer_hidden(
+            fb_riscos_gfx.wimp_pointer_hidden_requested);
+    }
 
     if (x < 0 || y < 0)
         return;
@@ -1202,6 +1557,17 @@ ssize_t fb_riscosGfxWindowHandle(void)
         return 0;
 
     return fb_riscos_gfx.wimp_window_handle;
+}
+
+void fb_riscosGfxWindowReadSize(ssize_t *width, ssize_t *height)
+{
+    *width = 0;
+    *height = 0;
+    if (!fb_riscos_gfx.windowed)
+        return;
+
+    *width = fb_riscos_gfx.window_client_width;
+    *height = fb_riscos_gfx.window_client_height;
 }
 
 /* end of gfx_wimp.c */

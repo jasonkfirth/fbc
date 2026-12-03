@@ -15,7 +15,7 @@
 #     - create a clean RPCEmu HostFS from the pinned HardDisc4 archive
 #     - install only the RiscPkg archive payloads in out/riscos/packages
 #     - run GCC4, the UnixLib and audio modules, and native FreeBASIC
-#     - compile and execute the packaged console and media examples
+#     - compile and execute packaged console, media, and resize examples
 #     - launch every packaged OMA application and record liveness evidence
 #
 # This file intentionally does NOT contain:
@@ -66,7 +66,7 @@ RPCEMU_PID=""
 TEMP_EXTRACT=""
 TEMP_HARDDISC=""
 SCREENSHOT_DIRECTORY=""
-SCREENSHOT_TOOL=""
+SCREENSHOT_TOOL="${RISCOS_SCREENSHOT_TOOL:-}"
 SCREENSHOT_NUMBER=0
 CURRENT_SCREENSHOT_LABEL="startup"
 LAST_SCREENSHOT_PATH=""
@@ -314,6 +314,9 @@ Options:
   --screenshot-interval SEC
                        Seconds between host-display captures. Default: 30;
                        use 0 to disable screenshots.
+  RISCOS_SCREENSHOT_TOOL=window-import|import|gnome-screenshot
+                       Override automatic screenshot selection. Use `import`
+                       with xvfb-run to capture the isolated virtual screen.
   -h, --help            Show this help.
 
 This installs archives through their documented RiscPkg payload layout.  The
@@ -403,15 +406,25 @@ mkdir -p "$SCREENSHOT_DIRECTORY"
 # failed or partial run from being mistaken for current package evidence.
 find "$SCREENSHOT_DIRECTORY" -maxdepth 1 -type f -name '*.png' -delete
 
-if command -v xdotool >/dev/null 2>&1 &&
-   command -v import >/dev/null 2>&1; then
-    SCREENSHOT_TOOL="window-import"
-elif command -v gnome-screenshot >/dev/null 2>&1; then
-    SCREENSHOT_TOOL="gnome-screenshot"
-elif command -v import >/dev/null 2>&1; then
-    SCREENSHOT_TOOL="import"
-else
-    echo 'WARNING: neither gnome-screenshot nor ImageMagick import is available; screenshots are disabled' >&2
+case "$SCREENSHOT_TOOL" in
+    ""|window-import|import|gnome-screenshot)
+        ;;
+    *)
+        die "RISCOS_SCREENSHOT_TOOL must be window-import, import, or gnome-screenshot"
+        ;;
+esac
+
+if [ -z "$SCREENSHOT_TOOL" ]; then
+    if command -v xdotool >/dev/null 2>&1 &&
+       command -v import >/dev/null 2>&1; then
+        SCREENSHOT_TOOL="window-import"
+    elif command -v gnome-screenshot >/dev/null 2>&1; then
+        SCREENSHOT_TOOL="gnome-screenshot"
+    elif command -v import >/dev/null 2>&1; then
+        SCREENSHOT_TOOL="import"
+    else
+        echo 'WARNING: neither gnome-screenshot nor ImageMagick import is available; screenshots are disabled' >&2
+    fi
 fi
 
 # The command-line contract says that an interval of zero disables screenshots.
@@ -693,6 +706,9 @@ print "PKG_FBC_MATH_OK"
 ' end of package-math.bas
 EOF
 
+cp "$ROOT/tests/riscos/gfx-resize-smoke.bas" \
+    "$TEST_HOSTFS/PackageTest/bas/package-gfx-resize,fff"
+
 cat > "$TEST_HOSTFS/PackageTest/RunCore,feb" <<EOF
 | FreeBASIC RISC OS package core acceptance task
 | ------------------------------------------------
@@ -773,6 +789,12 @@ Echo PKG_FBC_MATH_COMPILE_STATUS <PackageTest\$MathCompileStatus>
 Run HostFS:\$.PackageTest.package-math
 Set PackageTest\$MathStatus <Sys\$ReturnCode>
 Echo PKG_FBC_MATH_STATUS <PackageTest\$MathStatus>
+fbc -v -mt -prefix /HostFS:\$/Apps/Development/!FreeBASIC /HostFS:\$/PackageTest/package-gfx-resize.bas -x /HostFS:\$/PackageTest/package-gfx-resize
+Set PackageTest\$GfxResizeCompileStatus <Sys\$ReturnCode>
+Echo PKG_FBC_GFX_RESIZE_COMPILE_STATUS <PackageTest\$GfxResizeCompileStatus>
+Run HostFS:\$.PackageTest.package-gfx-resize
+Set PackageTest\$GfxResizeStatus <Sys\$ReturnCode>
+Echo PKG_FBC_GFX_RESIZE_STATUS <PackageTest\$GfxResizeStatus>
 Echo PKG_CORE_DONE
 Spool
 
@@ -821,6 +843,9 @@ for marker in \
     '^PKG_FBC_MATH_COMPILE_STATUS 0$' \
     '^PKG_FBC_MATH_STATUS 0$' \
     '^PKG_FBC_MATH_OK$' \
+    '^PKG_FBC_GFX_RESIZE_COMPILE_STATUS 0$' \
+    '^PKG_FBC_GFX_RESIZE_STATUS 0$' \
+    '^RISCOS_GFX_RESIZE_PASS 360x320->400x300$' \
     '^FB_RISCOS_GFX_WINDOWED_OK$' \
     '^FB_RISCOS_GFX_FULLSCREEN_OK$' \
     '^FB_RISCOS_SFX_DRIVER=RISC OS DigitalRenderer$' \

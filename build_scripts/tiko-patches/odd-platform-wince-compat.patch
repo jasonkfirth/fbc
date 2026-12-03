@@ -1,0 +1,208 @@
+--- a/src/tiko.bas
++++ b/src/tiko.bas
+@@ -32,7 +32,7 @@
+ #include once "win/shellapi.bi"
+ #EndIf
+ 
+-#If Defined(__FB_WIN32__) And Not Defined(TIKO_NO_MAIN)
++#If Defined(__FB_WIN32__) And Not Defined(__FB_WINCE__) And Not Defined(TIKO_NO_MAIN)
+ #cmdline "-s gui"
+ #EndIf
+ 
+@@ -1864,7 +1864,7 @@
+ #include once "tiko_native_symbols.bi"
+ 
+ Private Function tiko_AppendCompilerSwitches(ByRef quotedArguments As String, ByVal optionsText As String, ByVal windowsTarget As Integer) As Integer
+-#If Not Defined(__FB_WIN32__)
++#If Not Defined(__FB_WIN32__) Or Defined(__FB_WINCE__)
+     If windowsTarget = 0 Then
+         ' s gui and s console describe the Windows executable subsystem.
+         ' Keep these portable profiles intact on disk and omit only those
+@@ -5440,6 +5440,9 @@
+     targetOptionText = tiko_BuildEffectiveOptions(buildProfileIndex)
+     windowsTarget = IIf(tiko_BuildOptionSpan(targetOptionText, "-target win32", targetSpanStart, targetSpanLength) <> 0 OrElse _
+         tiko_BuildOptionSpan(targetOptionText, "-target win64", targetSpanStart, targetSpanLength) <> 0, -1, 0)
++#If Defined(__FB_WINCE__)
++    windowsTarget = 0
++#EndIf
+     If tiko_AppendCompilerSwitches( _
+         compilerOptionArguments, tiko_BuildProfiles(buildProfileIndex).options, windowsTarget _
+     ) = 0 Then
+--- a/src/omaGUI-main/src/backend/backend_gfxlib.bas
++++ b/src/omaGUI-main/src/backend/backend_gfxlib.bas
+@@ -69,10 +69,12 @@
+ #include once "crt/string.bi"
+ #EndIf
+ #include once "src/backend/backend_idle.bi"
+-#If Defined(__FB_WIN32__) AndAlso Not Defined(OMAGUI_PORTABLE_ONLY)
++#If Defined(__FB_WIN32__) AndAlso Not Defined(__FB_WINCE__) AndAlso _
++    Not Defined(OMAGUI_PORTABLE_ONLY)
+ #include once "src/backend/backend_windows.bi"
+ #EndIf
+-#If Defined(__FB_WIN32__) And Not Defined(__FB_GFXLIB3__) And _
++#If Defined(__FB_WIN32__) And Not Defined(__FB_WINCE__) And _
++    Not Defined(__FB_GFXLIB3__) And _
+     Not Defined(OMAGUI_PORTABLE_ONLY)
+ #include once "src/backend/backend_windows.bi"
+ #EndIf
+@@ -253,7 +255,8 @@
+ Dim Shared backend_Gfx2PendingPointCount As Integer
+ Private Dim Shared As Integer backend_Gfx2PointFallbackActive
+ #EndIf
+-#If Defined(__FB_WIN32__) And Not Defined(__FB_GFXLIB3__) And _
++#If Defined(__FB_WIN32__) And Not Defined(__FB_WINCE__) And _
++    Not Defined(__FB_GFXLIB3__) And _
+     Not Defined(OMAGUI_PORTABLE_ONLY)
+ Const BACKEND_TIMER_PERIOD_MILLISECONDS As ULong = 1
+ Dim Shared backend_TimerPeriodActive As Integer
+@@ -571,7 +574,8 @@
+ ' Helpers: Screen configuration
+ ' -------------------------------------------------------------------------
+ 
+-#If Defined(__FB_WIN32__) And Not Defined(__FB_GFXLIB3__) And _
++#If Defined(__FB_WIN32__) And Not Defined(__FB_WINCE__) And _
++    Not Defined(__FB_GFXLIB3__) And _
+     Not Defined(OMAGUI_PORTABLE_ONLY)
+ Private Sub backend_SetPresentationTiming(ByVal active As Integer)
+     /'
+@@ -1077,7 +1081,8 @@
+         Screenless tests leave gfxlib closed until an image operation needs a
+         temporary null context.
+     '/
+-#If Defined(__FB_WIN32__) And Not Defined(__FB_GFXLIB3__) And _
++#If Defined(__FB_WIN32__) And Not Defined(__FB_WINCE__) And _
++    Not Defined(__FB_GFXLIB3__) And _
+     Not Defined(OMAGUI_PORTABLE_ONLY)
+     backend_SetPresentationTiming 0
+ #EndIf
+@@ -1158,7 +1163,8 @@
+             w, h, windowFlags, BACKEND_COLOR_DEPTH_TRUE_COLOR
+     End If
+ 
+-#If Defined(__FB_WIN32__) And Not Defined(__FB_GFXLIB3__) And _
++#If Defined(__FB_WIN32__) And Not Defined(__FB_WINCE__) And _
++    Not Defined(__FB_GFXLIB3__) And _
+     Not Defined(OMAGUI_PORTABLE_ONLY)
+     backend_SetPresentationTiming IIf( _
+         backend_HeadlessActive = BACKEND_DISPLAY_ENABLED AndAlso _
+@@ -1268,7 +1274,8 @@
+ #endif
+     backend_FontSpanRelease
+     If backend_HeadlessActive <> BACKEND_HEADLESS Then Screen 0
+-#If Defined(__FB_WIN32__) And Not Defined(__FB_GFXLIB3__) And _
++#If Defined(__FB_WIN32__) And Not Defined(__FB_WINCE__) And _
++    Not Defined(__FB_GFXLIB3__) And _
+     Not Defined(OMAGUI_PORTABLE_ONLY)
+     backend_SetPresentationTiming 0
+ #EndIf
+@@ -1869,7 +1876,8 @@
+ 
+ Function backend_RaiseWindow() As Integer
+ 
+-#If Defined(__FB_WIN32__) AndAlso Not Defined(OMAGUI_PORTABLE_ONLY)
++#If Defined(__FB_WIN32__) AndAlso Not Defined(__FB_WINCE__) AndAlso _
++    Not Defined(OMAGUI_PORTABLE_ONLY)
+ #If Defined(__FB_64BIT__)
+     Dim As LongInt nativeHandleValue
+ #Else
+--- a/src/omaGUI-main/src/system/filesystem.bas
++++ b/src/omaGUI-main/src/system/filesystem.bas
+@@ -33,7 +33,7 @@
+ #endif
+ #include once "vbcompat.bi"
+ 
+-#if defined(__FB_WIN32__) and not defined(OMAGUI_PORTABLE_ONLY)
++#if defined(__FB_WIN32__) and not defined(__FB_WINCE__) and not defined(OMAGUI_PORTABLE_ONLY)
+ #include once "src/backend/backend_windows.bi"
+ #endif
+ 
+@@ -67,7 +67,7 @@
+         (SYSTEM_DIRECTORY_FILES Or SYSTEM_DIRECTORY_FOLDERS)) = 0 Then _
+         Return 0
+ 
+-#if defined(__FB_WIN32__) and not defined(OMAGUI_PORTABLE_ONLY)
++#if defined(__FB_WIN32__) and not defined(__FB_WINCE__) and not defined(OMAGUI_PORTABLE_ONLY)
+     Dim As omaGUI_NativeWindows.FindData findData
+     Dim As Any Ptr findHandle
+     Dim As String entryName
+@@ -100,8 +100,12 @@
+     Dim As Integer stopEnumeration
+     Dim As String entryName
+ 
++#if defined(__FB_WINCE__)
++    If Right(searchPattern, 1) <> Chr(92) Then searchPattern &= Chr(92)
++#else
+     If Right(searchPattern, 1) <> "/" AndAlso _
+        Right(searchPattern, 1) <> Chr(92) Then searchPattern &= "/"
++#endif
+ #if defined(__FB_DOS__)
+     ' DOS FindFirst treats a missing extension in "*" as extensionless only.
+     searchPattern &= "*.*"
+@@ -164,7 +168,7 @@
+     If queried_attributes >= 0 Then Return IIf((queried_attributes And SYSTEM_FILE_ATTRIBUTE_DIRECTORY) <> 0, -1, 0)
+ #endif
+ 
+-#if defined(__FB_WIN32__) and not defined(OMAGUI_PORTABLE_ONLY)
++#if defined(__FB_WIN32__) and not defined(__FB_WINCE__) and not defined(OMAGUI_PORTABLE_ONLY)
+     ' GetFileAttributesA returns a 32-bit all-ones value when lookup fails.
+     Const SYSTEM_INVALID_FILE_ATTRIBUTES As ULong = &hFFFFFFFF
+     Dim As ULong attributes = omaGUI_NativeWindows.GetFileAttributesA(StrPtr(directoryPath))
+@@ -179,10 +183,17 @@
+     ' does not describe the root itself when GetAttr is unavailable.
+     If Len(lookupPath)=3 AndAlso Mid(lookupPath,2)=":/" Then lookupPath &= "."
+ #endif
++#if defined(__FB_WINCE__)
++    While Len(lookupPath) > 1 AndAlso Right(lookupPath, 1) = Chr(92)
++        lookupPath = Left(lookupPath, Len(lookupPath) - 1)
++    Wend
++    If lookupPath = Chr(92) Then Return -1
++#else
+     While Len(lookupPath) > 1 AndAlso Right(lookupPath, 1) = "/"
+         lookupPath = Left(lookupPath, Len(lookupPath) - 1)
+     Wend
+     If lookupPath = "/" Then lookupPath = "/."
++#endif
+     /'
+         Unix gfxlib/runtime marks non-writable directories read-only. DIR's
+         attribute filter must include them, or ordinary system paths such as
+@@ -217,7 +228,7 @@
+ 
+ Function system_PathExists(ByRef pathValue As Const String) As Integer
+     If pathValue = "" OrElse InStr(pathValue, Chr(0)) Then Return 0
+-#If Defined(__FB_WIN32__) And Not Defined(OMAGUI_PORTABLE_ONLY)
++#If Defined(__FB_WIN32__) And Not Defined(__FB_WINCE__) And Not Defined(OMAGUI_PORTABLE_ONLY)
+     Return omaGUI_NativeWindows.GetFileAttributesA(StrPtr(pathValue)) <> &hFFFFFFFFUL
+ #Else
+     ' Exact-name comparison avoids treating literal wildcard bytes in Unix
+@@ -240,7 +251,7 @@
+ Sub system_GetFileDetails(ByRef pathValue As Const String, ByRef sizeValue As LongInt, ByRef modifiedValue As Double)
+     sizeValue = -1 : modifiedValue = 0
+     If pathValue = "" OrElse InStr(pathValue, Chr(0)) Then Exit Sub
+-#If Defined(__FB_WIN32__) And Not Defined(OMAGUI_PORTABLE_ONLY)
++#If Defined(__FB_WIN32__) And Not Defined(__FB_WINCE__) And Not Defined(OMAGUI_PORTABLE_ONLY)
+     Dim As omaGUI_NativeWindows.FindData data_value
+     Dim As Any Ptr find_handle = omaGUI_NativeWindows.FindFirstFileA(StrPtr(pathValue), @data_value)
+     If find_handle = CPtr(Any Ptr, -1) Then Exit Sub
+--- a/src/omaGUI-main/src/backend/mobile_display.bas
++++ b/src/omaGUI-main/src/backend/mobile_display.bas
+@@ -377,7 +377,7 @@
+ End Sub
+ 
+ Function backend_MaximizeWindow() As Integer
+-#if defined(__FB_WIN32__) And Not defined(OMAGUI_PORTABLE_ONLY)
++#if defined(__FB_WIN32__) And Not defined(__FB_WINCE__) And Not defined(OMAGUI_PORTABLE_ONLY)
+     Dim native_handle As Integer
+     ScreenControl FB.GET_WINDOW_HANDLE, native_handle
+     If native_handle = 0 Then Return 0
+--- a/src/omaGUI-main/src/backend/clipboard.bas
++++ b/src/omaGUI-main/src/backend/clipboard.bas
+@@ -50,7 +50,8 @@
+ '/
+ #If Defined(OMAGUI_ENABLE_HOST_CLIPBOARD) AndAlso _
+     Not Defined(OMAGUI_DISABLE_HOST_CLIPBOARD) AndAlso _
+-    Defined(__FB_WIN32__) AndAlso Not Defined(__FB_JS__)
++    Defined(__FB_WIN32__) AndAlso Not Defined(__FB_WINCE__) AndAlso _
++    Not Defined(__FB_JS__)
+     #Define OMAGUI_CLIPBOARD_WIN32
+     #Include Once "src/backend/backend_windows.bi"
+ #ElseIf Defined(OMAGUI_ENABLE_HOST_CLIPBOARD) AndAlso _

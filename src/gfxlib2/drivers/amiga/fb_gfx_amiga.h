@@ -72,6 +72,7 @@ void fb_amigaGfxDebug(const char *format, ...);
 
 int fb_amigaGfxDisplayInit(const char *title, int width, int height,
     int refresh_rate, int flags);
+int fb_amigaGfxResize(int width, int height);
 void fb_amigaGfxDisplayExit(void);
 void fb_amigaGfxPresent(void);
 void fb_amigaGfxInvalidate(void);

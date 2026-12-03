@@ -429,10 +429,10 @@
 +                " QUIET" & Chr(10)
 +        End If
 +        ' Run detaches NewShell so completion comes from the status marker.
-+        shellCommand = "Run <NIL: >NIL: C:NewShell " & _
++        shellCommand = "C:Run <NIL: >NIL: C:NewShell " & _
 +            quotedNativeConsoleWindow & " FROM " & quotedCommandScriptPath
 +    Else
-+        shellCommand = "Run <NIL: >NIL: C:Execute " & _
++        shellCommand = "C:Run <NIL: >NIL: C:Execute " & _
 +            quotedCommandScriptPath
 +    End If
 +    If Len(commandScriptText) > TIKO_MAX_SHELL_COMMAND_BYTES Then

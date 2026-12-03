@@ -70,9 +70,13 @@ private function fbcAmigaPlatformAddCCompilerCpuOptions( byref ccline as string 
 		return FALSE
 	end if
 
-	'' The compiler and every runtime archive must use the same soft-float
-	'' multilib. The Amiga GCC driver supplies the SDK's default newlib CRT.
+	'' The compiler and every runtime archive use the same soft-float multilib.
+	'' Host cross GCC supplies newlib; native GCC-Pack uses static Libnix.
 	ccline += "-m68020 -msoft-float -fno-common "
+	#if defined(__FB_AMIGA__)
+		'' Native GCC-Pack provides the static Libnix startup and C library.
+		ccline += "-noixemul "
+	#endif
 	function = TRUE
 end function
 

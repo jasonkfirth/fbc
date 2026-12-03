@@ -39,6 +39,30 @@
 
 FB_WINCE_GFX_STATE fb_wince_gfx;
 
+static int wince_framebuffer_size(int width, int height, size_t *size)
+{
+    size_t row_size;
+    size_t buffer_size;
+
+    if (size == NULL || width <= 0 || height <= 0 ||
+        width > INT_MAX / 4)
+    {
+        return -1;
+    }
+
+    row_size = (size_t)width * 4U;
+    if ((size_t)height > SIZE_MAX / row_size)
+        return -1;
+    buffer_size = row_size * (size_t)height;
+
+    /* BITMAPINFOHEADER::biSizeImage is a 32-bit DWORD on Windows CE. */
+    if (buffer_size > (size_t)(~(DWORD)0))
+        return -1;
+
+    *size = buffer_size;
+    return 0;
+}
+
 static int wince_title_to_wide(const char *title, WCHAR *wide,
     int wide_count)
 {
@@ -221,7 +245,7 @@ int fb_winceGfxDisplayInit(const char *title, int width, int height,
     WNDCLASSW window_class;
     WCHAR wide_title[256];
     DWORD style;
-    size_t pixels;
+    size_t buffer_size;
     int screen_width;
     int screen_height;
     int window_width;
@@ -229,13 +253,10 @@ int fb_winceGfxDisplayInit(const char *title, int width, int height,
 
     memset(&fb_wince_gfx, 0, sizeof(fb_wince_gfx));
 
-    if (width <= 0 || height <= 0)
-        return -1;
-    if ((size_t)width > SIZE_MAX / (size_t)height / 4U)
+    if (wince_framebuffer_size(width, height, &buffer_size) != 0)
         return -1;
 
-    pixels = (size_t)width * (size_t)height;
-    fb_wince_gfx.present_buffer_size = pixels * 4U;
+    fb_wince_gfx.present_buffer_size = buffer_size;
     fb_wince_gfx.present_buffer =
         (unsigned char *)malloc(fb_wince_gfx.present_buffer_size);
     if (fb_wince_gfx.present_buffer == NULL)
@@ -280,6 +301,8 @@ int fb_winceGfxDisplayInit(const char *title, int width, int height,
     else
     {
         style = WS_VISIBLE | WS_CAPTION | WS_SYSMENU;
+        if (flags & DRIVER_RESIZABLE)
+            style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
         window_width = (width < screen_width) ? width : screen_width;
         window_height = (height < screen_height) ? height : screen_height;
     }
@@ -313,6 +336,36 @@ int fb_winceGfxDisplayInit(const char *title, int width, int height,
 
     ShowWindow(fb_wince_gfx.window, SW_SHOW);
     UpdateWindow(fb_wince_gfx.window);
+    return 0;
+}
+
+int fb_winceGfxResize(int width, int height)
+{
+    unsigned char *replacement;
+    unsigned char *old_buffer;
+    size_t buffer_size;
+
+    if (fb_wince_gfx.window == NULL ||
+        !(fb_wince_gfx.flags & DRIVER_RESIZABLE) ||
+        wince_framebuffer_size(width, height, &buffer_size) != 0)
+    {
+        return -1;
+    }
+
+    replacement = (unsigned char *)malloc(buffer_size);
+    if (replacement == NULL)
+        return -1;
+    memset(replacement, 0, buffer_size);
+
+    old_buffer = fb_wince_gfx.present_buffer;
+    fb_wince_gfx.present_buffer = replacement;
+    fb_wince_gfx.present_buffer_size = buffer_size;
+    fb_wince_gfx.width = width;
+    fb_wince_gfx.height = height;
+    fb_wince_gfx.bitmap_info.bmiHeader.biWidth = width;
+    fb_wince_gfx.bitmap_info.bmiHeader.biHeight = height;
+    fb_wince_gfx.bitmap_info.bmiHeader.biSizeImage = (DWORD)buffer_size;
+    free(old_buffer);
     return 0;
 }
 
@@ -412,6 +465,25 @@ void fb_winceGfxReadScreenInfo(ssize_t *width, ssize_t *height,
     if (bits > 0)
         *refresh = bits;
     ReleaseDC(NULL, device);
+}
+
+void fb_winceGfxReadWindowSize(ssize_t *width, ssize_t *height)
+{
+    RECT client;
+
+    *width = 0;
+    *height = 0;
+    if (fb_wince_gfx.window == NULL ||
+        !GetClientRect(fb_wince_gfx.window, &client))
+    {
+        return;
+    }
+
+    if (client.right > client.left && client.bottom > client.top)
+    {
+        *width = (ssize_t)(client.right - client.left);
+        *height = (ssize_t)(client.bottom - client.top);
+    }
 }
 
 /* end of gfx_display.c */

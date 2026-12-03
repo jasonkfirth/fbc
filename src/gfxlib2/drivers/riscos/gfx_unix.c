@@ -49,4 +49,9 @@ ssize_t fb_hGetDisplayHandle(void)
     return 0;
 }
 
+void fb_hGetWindowSize(ssize_t *width, ssize_t *height)
+{
+    fb_riscosGfxWindowReadSize(width, height);
+}
+
 /* end of gfx_unix.c */

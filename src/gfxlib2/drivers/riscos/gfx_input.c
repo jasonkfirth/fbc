@@ -495,7 +495,8 @@ int fb_riscosGfxPointerIsVisible(void)
     int pointer_result;
 
     if (fb_riscos_gfx.windowed)
-        return fb_riscos_gfx.active;
+        return fb_riscos_gfx.active &&
+            !fb_riscos_gfx.wimp_pointer_hidden_active;
 
     if (!fb_riscos_gfx.active || fb_riscos_gfx.cursors_removed ||
         fb_riscos_gfx.current_pointer_setting == 0)

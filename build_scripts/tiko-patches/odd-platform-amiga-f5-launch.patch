@@ -1,0 +1,88 @@
+--- a/src/tiko.bas
++++ b/src/tiko.bas
+@@ -5350,7 +5350,7 @@
+     Dim As String quotedNativeCleanupExecutable
+     Dim As String quotedNativeCleanupSource
+     Dim As Integer nativeLaunchResult
+-    Dim As Integer nativeConsoleRun
++    Dim As Integer nativeRunAfterBuild = 0, nativeConsoleRun
+ #If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
+     Dim As String nativeCompilerOutputRedirect
+ #EndIf
+@@ -5593,9 +5593,11 @@
+         tiko_SetStatus("A native build path is invalid")
+         Return
+     End If
+-    nativeConsoleRun = IIf( _
++    nativeRunAfterBuild = IIf( _
+         runAfterBuild <> 0 AndAlso startDebugging = 0, -1, 0 _
+     )
++    nativeConsoleRun = IIf(nativeRunAfterBuild <> 0 AndAlso _
++        tiko_BuildUsesGuiSubsystem(targetOptionText) = 0, -1, 0)
+ 
+ #If Defined(__FB_AROS__)
+     ' The AROS Shell supports > and >>, while *> is passed to the command.
+@@ -5650,6 +5652,26 @@
+         ' Run detaches NewShell so completion comes from the status marker.
+         shellCommand = "C:Run <NIL: >NIL: C:NewShell " & _
+             quotedNativeConsoleWindow & " FROM " & quotedCommandScriptPath
++    ElseIf nativeRunAfterBuild <> 0 Then
++        nativeRunDirectory = tiko_ProjectDirectory(outputPath)
++        quotedNativeRunDirectory = _
++            tiko_QuoteShellArgument(nativeRunDirectory)
++        If quotedNativeRunDirectory = "" Then
++            tiko_SetStatus("The native run directory is invalid")
++            Return
++        End If
++        commandScriptText &= "If 0 EQ $TikoBuildRC VAL" & Chr(10) & _
++            "CD " & quotedNativeRunDirectory & Chr(10) & _
++            quotedOutput & runArguments & Chr(10)
++        If sourceOverride <> "" Then
++            commandScriptText &= "Delete " & quotedOutput & _
++                " QUIET" & Chr(10)
++            commandScriptText &= "Delete " & quotedSource & _
++                " QUIET" & Chr(10)
++        End If
++        commandScriptText &= "EndIf" & Chr(10)
++        shellCommand = "C:Run <NIL: >NIL: C:Execute " & _
++            quotedCommandScriptPath
+     Else
+         shellCommand = "C:Run <NIL: >NIL: C:Execute " & _
+             quotedCommandScriptPath
+@@ -5717,7 +5739,7 @@
+     task->sourceDocument = sourceDocument
+     task->commandResult = 0
+     task->finished = 0
+-    task->runAfterBuild = IIf(nativeConsoleRun <> 0, 0, runAfterBuild)
++    task->runAfterBuild = IIf(nativeRunAfterBuild <> 0, 0, runAfterBuild)
+     task->nativeAsync = 0
+     task->nativeStartTime = 0
+     task->runAsGui = tiko_BuildUsesGuiSubsystem(targetOptionText)
+@@ -5727,7 +5749,7 @@
+ #If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
+     task->nativeAsync = -1
+     task->nativeStartTime = Timer
+-    If nativeConsoleRun <> 0 Then
++    If nativeRunAfterBuild <> 0 Then
+         tiko_RunOwnsCleanup = IIf(sourceOverride <> "", -1, 0)
+     End If
+     task->commandResult = Shell(task->shellCommand)
+@@ -5743,11 +5765,15 @@
+         tiko_FinishBuildTask(task)
+         Return
+     End If
++    If nativeRunAfterBuild <> 0 Then
++        ' NewShell still reads FROM while the program runs. T: is temporary
++        ' storage, so leave this short command file while the child runs.
++        task->commandScriptPath = ""
++    End If
+     If nativeConsoleRun <> 0 Then
+-        ' NewShell still reads FROM while the program runs. T: is temporary
+-        ' storage, so leave this short command file for the next reboot.
+-        task->commandScriptPath = ""
+         tiko_SetStatus("Building and running in Tiko Console")
++    ElseIf nativeRunAfterBuild <> 0 Then
++        tiko_SetStatus("Building and running without a console")
+     Else
+         tiko_SetStatus("Building with " & compilerPath)
+     End If

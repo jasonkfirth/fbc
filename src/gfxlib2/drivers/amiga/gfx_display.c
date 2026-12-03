@@ -44,6 +44,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Keep enough client area for the editor's menu, tabs, and sidebar. */
+#define AMIGA_MINIMUM_WINDOW_WIDTH 640
+#define AMIGA_MINIMUM_WINDOW_HEIGHT 480
+/* Keep a small resize allowance for windows smaller than the normal UI. */
+#define AMIGA_MINIMUM_RESIZE_WINDOW_MARGIN 16
+
 /* Classic library-vector inlines obtain their base from these globals.
    This module owns them, and every display/input call stays inside their
    open lifetime. gfxlib2 serializes foreground rendering through its lock. */
@@ -564,8 +570,39 @@ int fb_amigaGfxDisplayInit(const char *title, int width, int height,
     int refresh_rate, int flags)
 {
     struct Screen *desktop;
+    struct TagItem window_tags[] = {
+        { WA_CustomScreen, 0 },
+        { WA_InnerWidth, 0 },
+        { WA_InnerHeight, 0 },
+        { WA_Title, 0 },
+        { WA_Borderless, 0 },
+        { WA_DragBar, 0 },
+        { WA_DepthGadget, 0 },
+        { WA_CloseGadget, 0 },
+        { WA_SizeGadget, 0 },
+        { WA_SizeBRight, 0 },
+        { WA_SizeBBottom, 0 },
+        { WA_MinWidth, 0 },
+        { WA_MinHeight, 0 },
+        { WA_MaxWidth, 0 },
+        { WA_MaxHeight, 0 },
+        { WA_AutoAdjust, 0 },
+        { WA_Activate, TRUE },
+        { WA_RMBTrap, TRUE },
+        { WA_ReportMouse, TRUE },
+        { WA_IDCMP, 0 },
+        { TAG_DONE, 0 }
+    };
     int maximum_depth;
     int borderless = (flags & (DRIVER_FULLSCREEN | DRIVER_NO_FRAME)) != 0;
+    int resizable = (flags & DRIVER_RESIZABLE) != 0;
+    int border_width = 0, border_height = 0;
+    int minimum_width, minimum_height;
+    int actual_width, actual_height;
+    int requested_width = width, requested_height = height;
+    int window_width = width, window_height = height;
+    int maximum_client_width, maximum_client_height;
+    int resize_margin_width, resize_margin_height;
     ULONG mode_id = (ULONG)INVALID_ID, screen_error = 0;
 
     (void)refresh_rate;
@@ -607,14 +644,12 @@ int fb_amigaGfxDisplayInit(const char *title, int width, int height,
     if (fb_amiga_gfx.screen == NULL) goto fail;
     fb_amigaGfxDebug("screen opened");
 
-    if (fb_amiga_gfx.private_screen && !borderless) {
+    if (!borderless) {
         struct Screen *screen = fb_amiga_gfx.screen;
-        int border_width, border_height;
 
         /* screens.h defines a window title's height as WBorTop plus the
            screen font height plus one. Use the opened screen's actual
-           metrics, then reopen the same mode with a larger virtual bitmap.
-           Keeping the mode preserves its font and border geometry. */
+           metrics for window validation and native resize limits. */
         if (screen->WBorLeft < 0 || screen->WBorRight < 0 ||
             screen->WBorTop < 0 || screen->WBorBottom < 0 ||
             screen->RastPort.TxHeight <= 0)
@@ -622,37 +657,129 @@ int fb_amigaGfxDisplayInit(const char *title, int width, int height,
         border_width = screen->WBorLeft + screen->WBorRight;
         border_height = screen->WBorTop + screen->RastPort.TxHeight + 1 +
             screen->WBorBottom;
+    }
+
+    if (fb_amiga_gfx.private_screen && !borderless) {
+        struct Screen *screen = fb_amiga_gfx.screen;
+        int screen_width = width + border_width;
+        int screen_height = height + border_height;
+
         /* Intuition stores screen and window dimensions in signed WORDs. */
-        if (width > SHRT_MAX - border_width ||
-            height > SHRT_MAX - border_height)
+        if (screen_width > SHRT_MAX || screen_height > SHRT_MAX)
             goto fail;
+        if (resizable) {
+            /* The private screen must leave room for Intuition to grow the
+               window. Half a client area gives ordinary editor windows a
+               useful range without doubling the chip-memory allocation. */
+            resize_margin_width = MAX(width / 2,
+                AMIGA_MINIMUM_RESIZE_WINDOW_MARGIN);
+            resize_margin_height = MAX(height / 2,
+                AMIGA_MINIMUM_RESIZE_WINDOW_MARGIN);
+            if (screen_width <= SHRT_MAX - resize_margin_width)
+                screen_width += resize_margin_width;
+            if (screen_height <= SHRT_MAX - resize_margin_height)
+                screen_height += resize_margin_height;
+        }
         if (!CloseScreen(screen)) goto fail;
         fb_amiga_gfx.screen = amiga_open_private_screen(mode_id,
-            width + border_width, height + border_height, title, &screen_error);
+            screen_width, screen_height, title, &screen_error);
+        if (fb_amiga_gfx.screen == NULL && resizable) {
+            fb_amiga_gfx.screen = amiga_open_private_screen(mode_id,
+                width + border_width, height + border_height,
+                title, &screen_error);
+        }
         if (fb_amiga_gfx.screen == NULL) goto fail;
     }
 
-    fb_amiga_gfx.window = OpenWindowTags(NULL,
-        WA_CustomScreen, (ULONG)fb_amiga_gfx.screen,
-        WA_InnerWidth, (ULONG)width, WA_InnerHeight, (ULONG)height,
-        /* A title alone reserves a top border even with WA_Borderless.
-           Omit it for borderless modes so their input and pixel origins agree. */
-        WA_Title, (ULONG)(borderless ? NULL : (title != NULL ? title : "FreeBASIC")),
-        WA_Borderless, (ULONG)borderless,
-        WA_DragBar, (ULONG)!borderless,
-        WA_DepthGadget, (ULONG)!borderless,
-        WA_CloseGadget, (ULONG)!borderless,
-        WA_Activate, TRUE, WA_RMBTrap, TRUE, WA_ReportMouse, TRUE,
-        WA_IDCMP, IDCMP_CLOSEWINDOW | IDCMP_RAWKEY | IDCMP_MOUSEBUTTONS |
-            IDCMP_MOUSEMOVE | IDCMP_ACTIVEWINDOW | IDCMP_INACTIVEWINDOW |
-            IDCMP_REFRESHWINDOW, TAG_DONE);
-    if (fb_amiga_gfx.window == NULL) goto fail;
-    /* Auto-adjusted windows must not silently clip the BASIC client area. */
-    if (fb_amiga_gfx.window->Width - fb_amiga_gfx.window->BorderLeft -
-            fb_amiga_gfx.window->BorderRight < width ||
-        fb_amiga_gfx.window->Height - fb_amiga_gfx.window->BorderTop -
-            fb_amiga_gfx.window->BorderBottom < height)
+    minimum_width = MIN(requested_width, AMIGA_MINIMUM_WINDOW_WIDTH) + border_width;
+    minimum_height = MIN(requested_height, AMIGA_MINIMUM_WINDOW_HEIGHT) + border_height;
+    if (minimum_width > fb_amiga_gfx.screen->Width)
+        minimum_width = fb_amiga_gfx.screen->Width;
+    if (minimum_height > fb_amiga_gfx.screen->Height)
+        minimum_height = fb_amiga_gfx.screen->Height;
+    maximum_client_width = fb_amiga_gfx.screen->Width - border_width;
+    maximum_client_height = fb_amiga_gfx.screen->Height - border_height;
+    if (resizable && !borderless) {
+        if (maximum_client_width > AMIGA_MINIMUM_RESIZE_WINDOW_MARGIN &&
+            window_width > maximum_client_width - AMIGA_MINIMUM_RESIZE_WINDOW_MARGIN)
+            window_width = maximum_client_width - AMIGA_MINIMUM_RESIZE_WINDOW_MARGIN;
+        if (maximum_client_height > AMIGA_MINIMUM_RESIZE_WINDOW_MARGIN &&
+            window_height > maximum_client_height - AMIGA_MINIMUM_RESIZE_WINDOW_MARGIN)
+            window_height = maximum_client_height - AMIGA_MINIMUM_RESIZE_WINDOW_MARGIN;
+        if (window_width < MIN(requested_width, AMIGA_MINIMUM_WINDOW_WIDTH) ||
+            window_height < MIN(requested_height, AMIGA_MINIMUM_WINDOW_HEIGHT))
+            goto fail;
+    }
+    window_tags[0].ti_Data = (ULONG)fb_amiga_gfx.screen;
+    window_tags[1].ti_Data = (ULONG)window_width;
+    window_tags[2].ti_Data = (ULONG)window_height;
+    /* A title alone reserves a top border even with WA_Borderless. */
+    window_tags[3].ti_Data = (ULONG)(borderless ? NULL :
+        (title != NULL ? title : "FreeBASIC"));
+    window_tags[4].ti_Data = (ULONG)borderless;
+    window_tags[5].ti_Data = (ULONG)!borderless;
+    window_tags[6].ti_Data = (ULONG)!borderless;
+    window_tags[7].ti_Data = (ULONG)!borderless;
+    if (resizable && !borderless) {
+        window_tags[8].ti_Data = TRUE;
+        window_tags[9].ti_Data = TRUE;
+        window_tags[10].ti_Data = TRUE;
+        window_tags[11].ti_Data = (ULONG)minimum_width;
+        window_tags[12].ti_Data = (ULONG)minimum_height;
+        window_tags[13].ti_Data = (ULONG)fb_amiga_gfx.screen->Width;
+        window_tags[14].ti_Data = (ULONG)fb_amiga_gfx.screen->Height;
+        window_tags[15].ti_Data = TRUE;
+    } else {
+        /* Zero is not a valid size limit. Omit resize-only numeric tags on
+           fixed windows instead of asking Intuition to open a zero range. */
+        window_tags[8].ti_Tag = TAG_IGNORE;
+        window_tags[9].ti_Tag = TAG_IGNORE;
+        window_tags[10].ti_Tag = TAG_IGNORE;
+        window_tags[11].ti_Tag = TAG_IGNORE;
+        window_tags[12].ti_Tag = TAG_IGNORE;
+        window_tags[13].ti_Tag = TAG_IGNORE;
+        window_tags[14].ti_Tag = TAG_IGNORE;
+        window_tags[15].ti_Tag = TAG_IGNORE;
+    }
+    window_tags[19].ti_Data = IDCMP_CLOSEWINDOW | IDCMP_RAWKEY |
+        IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE | IDCMP_ACTIVEWINDOW |
+        IDCMP_INACTIVEWINDOW | IDCMP_REFRESHWINDOW;
+    if (resizable && !borderless)
+        window_tags[19].ti_Data |= IDCMP_NEWSIZE;
+    fb_amigaGfxDebug("opening intuition window resize=%d inner=%dx%d limits=%dx%d..%dx%d",
+        resizable, width, height, minimum_width, minimum_height,
+        fb_amiga_gfx.screen->Width, fb_amiga_gfx.screen->Height);
+    fb_amiga_gfx.window = OpenWindowTagList(NULL, window_tags);
+    if (fb_amiga_gfx.window == NULL) {
+        fb_amigaGfxDebug("OpenWindowTagList failed");
         goto fail;
+    }
+    actual_width = fb_amiga_gfx.window->Width -
+        fb_amiga_gfx.window->BorderLeft - fb_amiga_gfx.window->BorderRight;
+    actual_height = fb_amiga_gfx.window->Height -
+        fb_amiga_gfx.window->BorderTop - fb_amiga_gfx.window->BorderBottom;
+    fb_amigaGfxDebug("window outer=%dx%d client=%dx%d borders=%d,%d,%d,%d flags=%lx",
+        fb_amiga_gfx.window->Width, fb_amiga_gfx.window->Height,
+        actual_width, actual_height,
+        fb_amiga_gfx.window->BorderLeft, fb_amiga_gfx.window->BorderTop,
+        fb_amiga_gfx.window->BorderRight, fb_amiga_gfx.window->BorderBottom,
+        fb_amiga_gfx.window->Flags);
+    if (actual_width <= 0 || actual_height <= 0 ||
+        actual_width < MIN(requested_width, AMIGA_MINIMUM_WINDOW_WIDTH) ||
+        actual_height < MIN(requested_height, AMIGA_MINIMUM_WINDOW_HEIGHT)) {
+        fb_amigaGfxDebug("auto-adjusted window is below its minimum client size");
+        goto fail;
+    }
+    if (actual_width != requested_width || actual_height != requested_height) {
+        if (!resizable) {
+            fb_amigaGfxDebug("fixed window was reduced by Intuition");
+            goto fail;
+        }
+        /* Let gfxlib and the GUI adopt Intuition's actual drawable area. */
+        fb_hRequestResize(actual_width, actual_height);
+        width = actual_width;
+        height = actual_height;
+    }
     fb_amigaGfxDebug("window opened");
 
     /* One transparent sprite row needs two control words, two image words,
@@ -710,6 +837,116 @@ int fb_amigaGfxDisplayInit(const char *title, int width, int height,
 fail:
     fb_amigaGfxDebug("display setup failed, DOS error=%ld", IoErr());
     fb_amigaGfxDisplayExit();
+    return -1;
+}
+
+/* The Amiga window owns the native size change. Prepare replacement display
+   storage first so allocation failure leaves the prior framebuffer usable. */
+int fb_amigaGfxResize(int width, int height)
+{
+    struct BitMap *new_line_bitmap = NULL;
+    struct RastPort new_line_rastport;
+    unsigned char *new_present_buffer = NULL;
+    unsigned char *new_present_cache = NULL;
+    unsigned char *new_colour_pixels = NULL;
+    size_t row_bytes, aligned_width, buffer_size, pixel_count, cache_size;
+    size_t bytes_per_pixel;
+    int window_width, window_height;
+
+    if (!fb_amiga_gfx.active || fb_amiga_gfx.window == NULL || fb_gfx == NULL ||
+        width <= 0 || height <= 0 || width > 16383 || height > 32767 ||
+        fb_gfx->bpp <= 0)
+        return -1;
+
+    window_width = fb_amiga_gfx.window->Width -
+        fb_amiga_gfx.window->BorderLeft - fb_amiga_gfx.window->BorderRight;
+    window_height = fb_amiga_gfx.window->Height -
+        fb_amiga_gfx.window->BorderTop - fb_amiga_gfx.window->BorderBottom;
+    if (window_width != width || window_height != height)
+        return -1;
+
+    bytes_per_pixel = (size_t)fb_gfx->bpp;
+    if ((size_t)width > ((size_t)-1 / bytes_per_pixel) ||
+        (size_t)width > ((size_t)-1 / (size_t)height))
+        return -1;
+    row_bytes = (size_t)width * bytes_per_pixel;
+    pixel_count = (size_t)width * (size_t)height;
+    aligned_width = ((size_t)width + 15U) & ~(size_t)15U;
+    if (aligned_width > ((size_t)-1 / (fb_amiga_gfx.rtg ? 4U : 1U)))
+        return -1;
+    buffer_size = aligned_width * (fb_amiga_gfx.rtg ? 4U : 1U);
+    if (buffer_size == 0 || row_bytes == 0 || pixel_count == 0)
+        return -1;
+
+    new_present_buffer = malloc(buffer_size);
+    if (new_present_buffer == NULL) goto fail;
+    memset(new_present_buffer, 0, buffer_size);
+
+    if (!fb_amiga_gfx.rtg) {
+        new_line_bitmap = AllocBitMap((ULONG)width, 1,
+            (ULONG)fb_amiga_gfx.screen_depth, BMF_CLEAR | BMF_DISPLAYABLE, NULL);
+        if (new_line_bitmap == NULL) goto fail;
+        InitRastPort(&new_line_rastport);
+        new_line_rastport.BitMap = new_line_bitmap;
+
+        if (row_bytes < (size_t)-1 &&
+            (size_t)height <= ((size_t)-1 / (row_bytes + 1U))) {
+            cache_size = (row_bytes + 1U) * (size_t)height;
+            new_present_cache = malloc(cache_size);
+            if (new_present_cache != NULL) {
+                memset(new_present_cache + row_bytes * (size_t)height,
+                    FALSE, (size_t)height);
+            }
+        }
+        if (fb_gfx->depth > 8)
+            new_colour_pixels = malloc(pixel_count);
+    }
+
+    {
+        unsigned char *old_present_buffer = fb_amiga_gfx.present_buffer;
+        unsigned char *old_present_cache = fb_amiga_gfx.present_cache;
+        struct BitMap *old_line_bitmap = fb_amiga_gfx.line_bitmap;
+        unsigned char *old_colour_pixels = amiga_colour_pixels;
+
+        fb_amiga_gfx.present_buffer = new_present_buffer;
+        fb_amiga_gfx.present_buffer_size = buffer_size;
+        fb_amiga_gfx.present_cache = new_present_cache;
+        fb_amiga_gfx.present_cache_row_bytes = new_present_cache != NULL
+            ? row_bytes : 0;
+        fb_amiga_gfx.present_cache_valid = new_present_cache != NULL
+            ? new_present_cache + row_bytes * (size_t)height : NULL;
+        fb_amiga_gfx.line_bitmap = new_line_bitmap;
+        if (new_line_bitmap != NULL)
+            fb_amiga_gfx.line_rastport = new_line_rastport;
+        fb_amiga_gfx.width = width;
+        fb_amiga_gfx.height = height;
+        amiga_colour_pixels = new_colour_pixels;
+        amiga_colour_count = 0;
+        amiga_palette_mode = AMIGA_PALETTE_FIXED;
+
+        new_present_buffer = NULL;
+        new_present_cache = NULL;
+        new_line_bitmap = NULL;
+        new_colour_pixels = NULL;
+
+        free(old_present_buffer);
+        free(old_present_cache);
+        if (old_line_bitmap != NULL) FreeBitMap(old_line_bitmap);
+        free(old_colour_pixels);
+    }
+
+    if (!fb_amiga_gfx.rtg) {
+        if (fb_gfx->depth > 8)
+            amiga_set_truecolour_palette();
+        amiga_reset_colour_table();
+    }
+    return 0;
+
+fail:
+    free(new_present_buffer);
+    free(new_present_cache);
+    free(new_colour_pixels);
+    if (new_line_bitmap != NULL) FreeBitMap(new_line_bitmap);
     return -1;
 }
 

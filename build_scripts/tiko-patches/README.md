@@ -1,25 +1,87 @@
 # Tiko odd platform patches
 
-These patches target the Tiko Editor 1.3.2 source archive. Apply both from the
-extracted `Tiko-Editor-1.3.2` directory, in this order:
+These patches target the Tiko Editor 1.3.2 source archive. Apply the seven
+patches from the extracted `Tiko-Editor-1.3.2` directory, in this order:
 
 ```sh
-patch -p1 < /path/to/odd-platform-window-places.patch
-patch -p1 < /path/to/odd-platform-amigados-launch.patch
+patch --binary -p1 < /path/to/odd-platform-window-places.patch
+patch --binary -p1 < /path/to/odd-platform-gfxlib-resize.patch
+patch --binary -p1 < /path/to/odd-platform-gfx2-build.patch
+patch --binary -p1 < /path/to/odd-platform-amigados-launch.patch
+patch --binary -p1 < /path/to/odd-platform-native-launch.patch
+patch --binary -p1 < /path/to/odd-platform-amiga-f5-launch.patch
+patch --binary -p1 < /path/to/odd-platform-wince-compat.patch
 ```
 
-The first patch sizes the fixed Intuition window from the public display, uses
-`FB.GET_WINDOW_METRICS` for the active client area, handles AmigaDOS volume
-roots in the file picker and build/run paths, provides OS-specific Places, and
-opens console programs in a native `NewShell` window on AmigaOS and AROS.
+For AmigaOS builds, apply `odd-platform-amiga-display.patch` after these seven
+patches. It requests an 800x600 AGA display; gfxlib2 supplies the Intuition
+size gadget and resize callback.
 
-The second patch quotes AmigaDOS command arguments with native double quotes,
+The first patch sizes fixed windows from the public display, uses
+`FB.GET_WINDOW_METRICS` for the active client area across all four targets,
+handles AmigaDOS volume
+roots in the file picker and build/run paths, provides OS-specific Places, and
+sets usable startup sizes for RISC OS and Windows CE.
+
+## Graphics support on the odd-platform targets
+
+Tiko's shared omaGUI backend uses the gfxlib2 software renderer on AmigaOS,
+AROS, RISC OS, and Windows CE. Its common path relies on `ScreenRes`, screen
+and window metrics, `ScreenLock`, pixel/line/fill drawing, image operations,
+text rendering, and gfxlib keyboard and mouse events. Those operations stay on
+the ordinary gfxlib2 path for these targets. OMAGUI's OpenGL fast path is
+selected only for Windows with gfxlib3; the four gfxlib2 drivers intentionally
+reject OpenGL and shaped-window flags.
+
+The patched `_compile.sh` reads the selected compiler target and omits `-gfx3`
+for these four ports, which use their packaged gfxlib2 archive. Set `FBC` to a
+target compiler wrapper when cross-compiling.
+
+The native mouse pointer can be hidden while omaGUI draws an alternate cursor.
+AmigaOS and AROS use each Intuition window's pointer image. RISC OS hides the
+Wimp pointer only while it is over the graphics window and restores the system
+pointer when the Wimp reports another window under it. Windows CE uses
+ShowCursor.
+RISC OS also requests WindowScroll extended scroll events and converts wheel
+notches to gfxlib2 wheel input when that module is available.
+
+Windows CE uses COREDLL for system imports and does not provide the desktop
+User32 timing and activation calls. The CE compatibility patch uses the
+portable directory and clipboard fallbacks and excludes OMAGUI's optional
+desktop-only helper module. The gfxlib2 driver continues to own the native
+window and metrics. FreeBASIC's CE target always links with its WinMain startup
+and does not accept `-s` subsystem switches; Tiko strips them when compiling
+on CE but keeps the selected profile for F5 routing. CE console F5 therefore
+depends on the image's optional Console Window component.
+
+Windowed resize is part of the shared path. Each driver exposes the native
+client area through `FB.GET_WINDOW_METRICS`, accepts native resize events, and
+reallocates its presentation surface before gfxlib2 adopts the new dimensions.
+The gfxlib backend passes OMAGUI's resizable flag through on AmigaOS, AROS,
+RISC OS, and Windows CE, so Tiko's resizable startup mode reaches those driver
+callbacks.
+The RISC OS driver keeps the Wimp title in an indirect text buffer, allowing
+OMAGUI's `WindowTitle` updates to change Tiko's title as the active document
+changes.
+RISC OS keeps one gfx page because Wimp does not provide the page-switching
+behavior used by other drivers; the backend selects that single-page mode.
+Fullscreen remains available through each driver's native mode handling, but
+resizable and fullscreen are mutually exclusive.
+
+F5 follows the build profile's GUI subsystem directly. Console programs open
+the OS console host where the image provides one, independent of Tiko's normal
+Run via terminal preference. On Windows CE, `cmd.exe` is an
+optional ROM component; if it is absent, Tiko reports that console runs need
+the component. Graphical programs launch without a console host.
+
+The AmigaDOS launch patch quotes command arguments with native double quotes,
 joins volume-root paths without inserting a slash after the colon, and uses
 native CLI commands for F5. F5 builds and runs console programs in a `NewShell`
-window. F5 starts `NewShell` through `Run`, so the editor reads the build result
-from its status file instead of treating the shell launch result as the build
-result. Build-only actions run in a separate CLI and return the compiler status
-through a small file, keeping the editor responsive. Project builds use
+window. F5 starts `NewShell` through `C:Run`, so it works even when the current
+CLI has no command search path. The editor reads the build result from its
+status file instead of treating the shell launch result as the build result.
+Build-only actions run in a separate CLI and return the compiler status through
+a small file, keeping the editor responsive. Project builds use
 `C:Execute` command files so they can change into the project directory first.
 The compiler changes into the source or project directory and receives relative
 source and output names, matching the AmigaDOS command-line format.
@@ -32,6 +94,80 @@ directory is configured and gives the compiler and F5 console a 1 MiB CLI stack,
 matching the AROS package smoke setup. The matching FreeBASIC runtime changes are
 in `src/gfxlib2`.
 
-For the AROS x86_64 package build, select the `aros` target and use gfxlib2.
-The AROS package currently does not ship the gfxlib3 archive selected by
-`-gfx3`, so omit that option when compiling Tiko for AROS.
+The Amiga F5 patch checks the selected `-s gui` option on AmigaOS and AROS. F5
+builds console programs in `NewShell`; GUI programs run through a detached CLI
+with input and output redirected to `NIL:`.
+
+The native-launch patch opens a RISC OS TaskWindow for console builds and a
+Windows CE command window when the image has `\Windows\cmd.exe`. It passes the
+selected build profile's GUI subsystem setting through F5, so graphical builds
+start directly without a console. A Windows CE image without the optional
+Console Window component reports that console runs need that component.
+
+For cross builds, set `FBC` to the target wrapper. The compile script asks it
+for `-print target` and selects gfxlib2 for AmigaOS, AROS, RISC OS, and Windows
+CE; other targets retain the gfxlib3 default.
+
+The AmigaOS editor ZIP can bundle its native compiler and GCC-Pack installer
+with the package helper:
+
+```sh
+python3 build_scripts/tiko-patches/package-amiga.py \
+  --editor-root out/tiko-odd-platform-final/packages/amiga/Tiko \
+  --native-config /path/to/Tiko-Editor-1.3.2/tiko_native.ini \
+  --freebasic-package out/tiko-odd-platform-final/packages/amiga/compiler-package/FreeBASIC-1.20.6-1-AmigaOS-m68k.zip \
+  --output-dir out/tiko-odd-platform-final/packages/amiga
+```
+
+The editor ZIP includes FreeBASIC 1.20.6-1, the matching AmigaOS runtime,
+headers, and GCC-Pack 1.0. GCC-Pack still needs the NDK 3.2R4 installer input
+and the installed Workbench math libraries in `LIBS:`. GCC-Pack installs its
+68020 ixemul runtime during setup; the bundled FreeBASIC runtime links user
+programs with static Libnix.
+
+The AROS PKG updater replaces the editor executable while preserving the
+package's other files, validates the PKG records, and writes the downloadable
+ZIP:
+
+```sh
+python3 build_scripts/tiko-patches/package-aros.py \
+  --base-package out/tiko-odd-platform-final/packages/aros/Tiko.pkg \
+  --executable out/tiko-odd-platform-final/aros/bin/tiko \
+  --readme out/tiko-odd-platform-final/packages/aros/README.txt \
+  --dependency-package out/aros/packages/FreeBASIC-1.20.6-r3-aros-x86_64.pkg \
+  --dependency-package out/aros/packages/FreeBASIC-Developer-1.20.6-r1-aros-x86_64.pkg \
+  --output-dir out/tiko-odd-platform-final/packages/aros
+```
+
+The AROS ZIP includes the editor PKG plus the matching FreeBASIC and Developer
+PKGs. Install the FreeBASIC and Developer packages before using F5; the
+Developer package supplies the on-device compiler and linker tools.
+
+The RISC OS package helper stages the AIF executable with the runtime assets.
+It gives the linker ELF a distinct RISC OS filename so it cannot shadow the
+case-insensitive AIF name:
+
+```sh
+python3 build_scripts/tiko-patches/package-riscos.py \
+  --source-root out/tiko-odd-platform-final/riscos \
+  --dependency-package out/riscos/packages-odd-cursor2/FreeBASIC_1.20.6-8.zip \
+  --dependency-package out/riscos/packages-odd-cursor2/GCC4_4.7.4-Rel6-8.zip \
+  --dependency-package out/riscos/packages-odd-cursor2/SharedUnixLibrary_1.16-8.zip \
+  --dependency-package out/riscos/packages-odd-cursor2/DRenderer_0.56-r-8.zip \
+  --output-dir out/tiko-odd-platform-final/packages/riscos
+```
+
+The RISC OS ZIP keeps these toolchain RiscPkg archives in its `toolchains`
+drawer with their RISC OS ZIP file type.
+
+The Windows CE bundle includes the CE editor and its Linux-hosted ARM
+cross-SDK. The SDK requires the external CeGCC host tools and cannot run on a
+CE device, so local CE compilation remains unsupported. Console F5 also needs
+the image's optional `cmd.exe` component.
+
+```sh
+python3 build_scripts/tiko-patches/package-wince.py \
+  --editor-root out/tiko-odd-platform-final/packages/wince/Tiko \
+  --cross-sdk out/wince/packages/compiler/FreeBASIC-1.20.6-r4-wince-arm-cross-linux-x86_64.zip \
+  --output-dir out/tiko-odd-platform-final/packages/wince
+```

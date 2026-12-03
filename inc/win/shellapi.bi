@@ -48,7 +48,12 @@
 
 #pragma once
 
+'' Windows CE exports the supported shell functions from COREDLL.
+#ifdef __FB_WINCE__
+#inclib "coredll"
+#else
 #inclib "shell32"
+#endif
 
 #include once "winapifamily.bi"
 #include once "_mingw_unicode.bi"
@@ -84,6 +89,9 @@ declare function DragQueryFileW(byval hDrop as HDROP, byval iFile as UINT, byval
 declare function DragQueryPoint(byval hDrop as HDROP, byval ppt as POINT ptr) as WINBOOL
 declare sub DragFinish(byval hDrop as HDROP)
 declare sub DragAcceptFiles(byval hWnd as HWND, byval fAccept as WINBOOL)
+#ifdef __FB_WINCE__
+declare function ShellExecute alias "ShellExecute" (byval hwnd as HWND, byval lpOperation as LPCWSTR, byval lpFile as LPCWSTR, byval lpParameters as LPCWSTR, byval lpDirectory as LPCWSTR, byval nShowCmd as INT_) as HINSTANCE
+#else
 declare function ShellExecuteA(byval hwnd as HWND, byval lpOperation as LPCSTR, byval lpFile as LPCSTR, byval lpParameters as LPCSTR, byval lpDirectory as LPCSTR, byval nShowCmd as INT_) as HINSTANCE
 
 #ifndef UNICODE
@@ -94,6 +102,7 @@ declare function ShellExecuteW(byval hwnd as HWND, byval lpOperation as LPCWSTR,
 
 #ifdef UNICODE
 	declare function ShellExecute alias "ShellExecuteW"(byval hwnd as HWND, byval lpOperation as LPCWSTR, byval lpFile as LPCWSTR, byval lpParameters as LPCWSTR, byval lpDirectory as LPCWSTR, byval nShowCmd as INT_) as HINSTANCE
+#endif
 #endif
 
 declare function FindExecutableA(byval lpFile as LPCSTR, byval lpDirectory as LPCSTR, byval lpResult as LPSTR) as HINSTANCE
@@ -571,13 +580,17 @@ type LPSHELLEXECUTEINFOW as _SHELLEXECUTEINFOW ptr
 	type LPSHELLEXECUTEINFO as LPSHELLEXECUTEINFOA
 #endif
 
-declare function ShellExecuteExA(byval pExecInfo as SHELLEXECUTEINFOA ptr) as WINBOOL
-declare function ShellExecuteExW(byval pExecInfo as SHELLEXECUTEINFOW ptr) as WINBOOL
-
-#ifdef UNICODE
-	declare function ShellExecuteEx alias "ShellExecuteExW"(byval pExecInfo as SHELLEXECUTEINFOW ptr) as WINBOOL
+#ifdef __FB_WINCE__
+	declare function ShellExecuteEx alias "ShellExecuteEx"(byval pExecInfo as SHELLEXECUTEINFOW ptr) as WINBOOL
 #else
+	declare function ShellExecuteExA(byval pExecInfo as SHELLEXECUTEINFOA ptr) as WINBOOL
+	declare function ShellExecuteExW(byval pExecInfo as SHELLEXECUTEINFOW ptr) as WINBOOL
+
+	#ifdef UNICODE
+	declare function ShellExecuteEx alias "ShellExecuteExW"(byval pExecInfo as SHELLEXECUTEINFOW ptr) as WINBOOL
+	#else
 	declare function ShellExecuteEx alias "ShellExecuteExA"(byval pExecInfo as SHELLEXECUTEINFOA ptr) as WINBOOL
+	#endif
 #endif
 
 #ifdef __FB_64BIT__

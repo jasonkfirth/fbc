@@ -33,6 +33,7 @@ typedef struct FB_AROS_GFX_STATE
 {
     struct Screen *screen;
     struct Window *window;
+    UWORD *blank_pointer;
     unsigned char *present_buffer;
     size_t present_buffer_size;
     int width;
@@ -53,6 +54,7 @@ void fb_arosGfxDebug(const char *format, ...);
 
 int fb_arosGfxDisplayInit(const char *title, int width, int height,
     int refresh_rate, int flags);
+int fb_arosGfxResize(int width, int height);
 void fb_arosGfxDisplayExit(void);
 void fb_arosGfxPresent(void);
 void fb_arosGfxWaitVSync(void);

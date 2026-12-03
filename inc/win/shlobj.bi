@@ -48,7 +48,10 @@
 
 #pragma once
 
+'' Windows CE resolves the supported shell imports through COREDLL.
+#ifndef __FB_WINCE__
 #inclib "shell32"
+#endif
 
 #include once "rpc.bi"
 #include once "rpcndr.bi"

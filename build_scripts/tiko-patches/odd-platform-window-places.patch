@@ -1,5 +1,23 @@
 --- a/src/tiko.bas
 +++ b/src/tiko.bas
+@@ -44,8 +44,16 @@
+-#Ifdef __FB_DOS__
++#If Defined(__FB_WINCE__)
++' WinCE devices commonly provide a VGA display; keep the editor viewport usable.
++Const TIKO_INITIAL_WIDTH As Integer = 640
++Const TIKO_INITIAL_HEIGHT As Integer = 480
++#ElseIf Defined(__FB_RISCOS__)
++' Stay within a common RISC OS desktop mode while keeping Tiko's main layout.
++Const TIKO_INITIAL_WIDTH As Integer = 800
++Const TIKO_INITIAL_HEIGHT As Integer = 600
++#ElseIf Defined(__FB_DOS__)
+ ' Use a standard VESA mode; DOS has no arbitrary-sized desktop windows.
+ Const TIKO_INITIAL_WIDTH As Integer = 1024
+ Const TIKO_INITIAL_HEIGHT As Integer = 768
+ #Else
+ Const TIKO_INITIAL_WIDTH As Integer = 1280
+ Const TIKO_INITIAL_HEIGHT As Integer = 800
+ #EndIf
 @@ -5425,6 +5425,10 @@
      lastSeparator = InStrRev(outputPath, "/")
      If InStrRev(outputPath, Chr(92)) > lastSeparator Then _
@@ -223,25 +241,28 @@
  
 --- a/src/tiko_native_session.bi
 +++ b/src/tiko_native_session.bi
-@@ -365,7 +365,7 @@
+@@ -365,7 +365,9 @@
      tiko_CompactMenusEnabled = 0
      tiko_CheckUpdatesEnabled = -1
      tiko_DisableCompileBeep = 0
--#If Defined(__FB_DARWIN__)
-+#If Defined(__FB_DARWIN__) Or Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
+-#If Defined(__FB_DARWIN__) And Not Defined(__FB_IOS__)
++#If (Defined(__FB_DARWIN__) And Not Defined(__FB_IOS__)) Or _
++    Defined(__FB_AROS__) Or Defined(__FB_AMIGA__) Or _
++    Defined(__FB_RISCOS__) Or Defined(__FB_WINCE__)
      tiko_RunViaTerminalEnabled = -1
  #Else
      tiko_RunViaTerminalEnabled = 0
 --- a/src/omaGUI-main/src/backend/backend_gfxlib.bas
 +++ b/src/omaGUI-main/src/backend/backend_gfxlib.bas
-@@ -1937,6 +1937,23 @@
+@@ -1937,6 +1937,24 @@
          h = backend_RequestedHeight
          Exit Sub
      End If
-+#If Defined(__FB_AROS__)
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__) Or _
++   Defined(__FB_RISCOS__) Or Defined(__FB_WINCE__)
 +    /'
-+        ScreenInfo reports the public display on AROS. A fixed GFX window can
-+        be smaller, so use the active window metrics for layout and dialogs.
++        ScreenInfo may report display dimensions instead of the GFX client.
++        Query the active client area so layout and dialogs follow the window.
 +    '/
 +    Dim As Integer windowWidth = 0
 +    Dim As Integer windowHeight = 0

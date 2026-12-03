@@ -49,7 +49,10 @@
 #pragma once
 
 #inclib "uuid"
+'' Windows CE resolves the supported shell imports through COREDLL.
+#ifndef __FB_WINCE__
 #inclib "shell32"
+#endif
 
 #include once "winapifamily.bi"
 #include once "_mingw_unicode.bi"

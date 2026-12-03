@@ -1,6 +1,15 @@
 Version 1.20.6
 
 [changed]
+- compiler/UDT initialization: space-fill default-initialized fixed-length string fields inside nested UDT fields and arrays, while keeping adjacent scalar fields zeroed. Extend semantic-sidecar choices and add regression coverage.
+- AmigaOS native toolchain: find GCC-Pack's compiler through `GG:bin/gcc`, build with its static Libnix support, and ship a checksum-verified GCC-Pack archive with the native FreeBASIC package and installation instructions.
+- AmigaOS runtime: implement `SHELL` through DOS `SystemTagList`, preserving the caller's CLI input and output handles and suspending and restoring the FreeBASIC console around the command.
+- gfxlib2: support resizable native windows on AmigaOS, AROS, RISC OS, and Windows CE. Report the actual client size through window metrics, handle native resize events, and replace presentation storage with checked allocations; reject resizable fullscreen or borderless modes.
+- gfxlib2 input: support hiding the software cursor with native pointer handling on AmigaOS, AROS, and RISC OS. Add RISC OS Wimp title updates and optional WindowScroll wheel events.
+- Windows CE bindings: route supported shell, window, and GDI imports through COREDLL, and use the Windows CE ShellExecute declarations without desktop shell-library dependencies.
+- Tiko Editor 1.3.2 odd-platform patches: select gfxlib2 for AmigaOS, AROS, RISC OS, and Windows CE; set target-specific startup sizes, paths, and Places; use native client metrics and resize callbacks; and launch according to the GUI or console build profile, including the optional Windows CE command host. Add package builders for AmigaOS with GCC-Pack, AROS PKG, RISC OS AIF, and Windows CE with its Linux-hosted cross-SDK.
+- AmigaOS and RISC OS qualification: add resizable-window smoke coverage, extend the Amiga native compiler and Tiko launch harness, and allow configurable Amiga Xvfb dimensions and RISC OS screenshot capture tools. Add Windows CE probes for resize handling and the optional console host.
+- bootstrap generation: pass `VERSION_FBCFLAGS` when emitting bootstrap sources and include them in the emit configuration key so version flags trigger regeneration.
 - compiler: accept explicit ByVal on grouped arguments to value parameters, including parameters that use the default mode. Accept explicit ByRef on array parameters as the existing descriptor-passing convention.
 - compiler and rtlib: support ByVal array parameters with independent bounds and element storage. Copy strings and use UDT copy constructors for non-trivial elements.
 - Win95 package: enable ThreadCall with the bundled static libffi archive and validate that archive when producing the ZIP.

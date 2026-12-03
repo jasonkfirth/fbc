@@ -39,7 +39,10 @@ static int amiga_driver_init(char *title, int width, int height, int depth,
 {
     (void)depth;
 
-    if (flags & (DRIVER_OPENGL | DRIVER_SHAPED_WINDOW | DRIVER_RESIZABLE))
+    if (flags & (DRIVER_OPENGL | DRIVER_SHAPED_WINDOW))
+        return -1;
+    if ((flags & DRIVER_RESIZABLE) &&
+        (flags & (DRIVER_FULLSCREEN | DRIVER_NO_FRAME)))
         return -1;
     if (fb_amigaGfxDisplayInit(title, width, height, refresh_rate, flags) != 0)
         return -1;
@@ -118,7 +121,7 @@ const GFXDRIVER fb_gfxDriverAmiga =
     NULL,
     fb_amigaGfxPollEvents,
     fb_amigaGfxPresent,
-    NULL
+    fb_amigaGfxResize
 };
 
 /* end of gfx_driver.c */

@@ -1,0 +1,24 @@
+--- a/src/tiko.bas
++++ b/src/tiko.bas
+@@ -44,16 +44,20 @@
+-#If Defined(__FB_WINCE__)
++#If Defined(__FB_AMIGA__)
++' AGA's Super72 mode provides a readable 800x600 editor screen.
++Const TIKO_INITIAL_WIDTH As Integer = 800
++Const TIKO_INITIAL_HEIGHT As Integer = 600
++#ElseIf Defined(__FB_WINCE__)
+ ' WinCE devices commonly provide a VGA display; keep the editor viewport usable.
+ Const TIKO_INITIAL_WIDTH As Integer = 640
+ Const TIKO_INITIAL_HEIGHT As Integer = 480
+ #ElseIf Defined(__FB_RISCOS__)
+ ' Stay within a common RISC OS desktop mode while keeping Tiko's main layout.
+ Const TIKO_INITIAL_WIDTH As Integer = 800
+ Const TIKO_INITIAL_HEIGHT As Integer = 600
+ #ElseIf Defined(__FB_DOS__)
+ ' Use a standard VESA mode; DOS has no arbitrary-sized desktop windows.
+ Const TIKO_INITIAL_WIDTH As Integer = 1024
+ Const TIKO_INITIAL_HEIGHT As Integer = 768
+ #Else
+ Const TIKO_INITIAL_WIDTH As Integer = 1280
+ Const TIKO_INITIAL_HEIGHT As Integer = 800
+ #EndIf

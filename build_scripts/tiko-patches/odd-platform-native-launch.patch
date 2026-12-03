@@ -1,0 +1,458 @@
+--- a/src/tiko.bas
++++ b/src/tiko.bas
+@@ -28,6 +28,10 @@
+ 
+ #lang "fb"
+ 
++#If Defined(__FB_WINCE__)
++#include once "win/shellapi.bi"
++#EndIf
++
+ #If Defined(__FB_WIN32__) And Not Defined(TIKO_NO_MAIN)
+ #cmdline "-s gui"
+ #EndIf
+@@ -5724,9 +5728,7 @@
+     task->runAfterBuild = IIf(nativeConsoleRun <> 0, 0, runAfterBuild)
+     task->nativeAsync = 0
+     task->nativeStartTime = 0
+-#If Defined(__FB_DARWIN__)
+     task->runAsGui = tiko_BuildUsesGuiSubsystem(targetOptionText)
+-#EndIf
+     task->startDebugging = startDebugging
+     tiko_ActiveCommandTask = task
+ 
+@@ -6007,6 +6009,298 @@
+ End Function
+ #EndIf
+ 
++#If Defined(__FB_RISCOS__)
++Type TikoRiscosSWIRegisters
++    As Integer r(0 To 9)
++End Type
++
++Declare Function tiko_RiscosKernelSWI CDecl Alias "_kernel_swi" ( _
++    ByVal swiNumber As Integer, _
++    ByVal inputRegisters As TikoRiscosSWIRegisters Ptr, _
++    ByVal outputRegisters As TikoRiscosSWIRegisters Ptr _
++) As Any Ptr
++
++Private Function tiko_QuoteRiscosCommandArgument( _
++    ByVal argumentText As String _
++) As String
++
++    If argumentText = "" OrElse _
++       InStr(argumentText, Chr(34)) <> 0 OrElse _
++       InStr(argumentText, Chr(10)) <> 0 OrElse _
++       InStr(argumentText, Chr(13)) <> 0 Then Return ""
++
++    Return Chr(34) & argumentText & Chr(34)
++
++End Function
++
++Private Function tiko_RiscosCommandArguments( _
++    ByVal shellArguments As String _
++) As String
++
++    Dim As Integer characterPosition = 1
++    Dim As Integer tokenClosed
++    Dim As String argumentText
++    Dim As String resultText
++
++    While characterPosition <= Len(shellArguments)
++        While characterPosition <= Len(shellArguments) AndAlso _
++            (Mid(shellArguments, characterPosition, 1) = " " OrElse _
++             Mid(shellArguments, characterPosition, 1) = Chr(9))
++            characterPosition += 1
++        Wend
++        If characterPosition > Len(shellArguments) Then Exit While
++        If Mid(shellArguments, characterPosition, 1) <> Chr(39) Then _
++            Return ""
++
++        characterPosition += 1
++        argumentText = ""
++        tokenClosed = 0
++        While characterPosition <= Len(shellArguments)
++            If Mid(shellArguments, characterPosition, 1) = Chr(39) Then
++                If Mid(shellArguments, characterPosition, 4) = _
++                    Chr(39) & Chr(92) & Chr(39) & Chr(39) Then
++                    argumentText &= Chr(39)
++                    characterPosition += 4
++                Else
++                    characterPosition += 1
++                    tokenClosed = -1
++                    Exit While
++                End If
++            Else
++                argumentText &= Mid(shellArguments, characterPosition, 1)
++                characterPosition += 1
++            End If
++        Wend
++
++        If tokenClosed = 0 OrElse _
++           InStr(argumentText, Chr(34)) <> 0 OrElse _
++           InStr(argumentText, Chr(10)) <> 0 OrElse _
++           InStr(argumentText, Chr(13)) <> 0 Then Return ""
++        resultText &= " " & Chr(34) & argumentText & Chr(34)
++    Wend
++
++    Return resultText
++
++End Function
++
++Private Function tiko_LaunchExecutableOnRiscos( _
++    ByVal executablePath As String, ByVal runArguments As String, _
++    ByVal cleanupExecutable As String, ByVal cleanupSource As String, _
++    ByVal showConsole As Integer _
++) As Integer
++
++    Dim As String errorText
++    Dim As String runDirectory
++    Dim As String quotedDirectory
++    Dim As String quotedExecutable
++    Dim As String quotedCleanupExecutable
++    Dim As String quotedCleanupSource
++    Dim As String quotedScript
++    Dim As String scriptPath
++    Dim As String scriptText
++    Dim As String cliArguments
++    Dim As String taskCommand
++    Dim As TikoRiscosSWIRegisters inputRegisters
++    Dim As TikoRiscosSWIRegisters outputRegisters
++    Dim As Any Ptr swiError
++    Dim As Integer registerIndex
++
++    executablePath = tiko_RunAbsolutePath(executablePath)
++    If executablePath = "" Then Return 0
++    runDirectory = tiko_ProjectDirectory(executablePath)
++    quotedDirectory = tiko_QuoteRiscosCommandArgument(runDirectory)
++    quotedExecutable = tiko_QuoteRiscosCommandArgument(executablePath)
++    cliArguments = tiko_RiscosCommandArguments(runArguments)
++    If quotedDirectory = "" OrElse quotedExecutable = "" OrElse _
++       (runArguments <> "" AndAlso cliArguments = "") Then Return 0
++
++    If cleanupExecutable <> "" Then
++        cleanupExecutable = tiko_RunAbsolutePath(cleanupExecutable)
++        quotedCleanupExecutable = _
++            tiko_QuoteRiscosCommandArgument(cleanupExecutable)
++        If cleanupExecutable = "" OrElse _
++           quotedCleanupExecutable = "" Then Return 0
++    End If
++    If cleanupSource <> "" Then
++        cleanupSource = tiko_RunAbsolutePath(cleanupSource)
++        quotedCleanupSource = _
++            tiko_QuoteRiscosCommandArgument(cleanupSource)
++        If cleanupSource = "" OrElse _
++           quotedCleanupSource = "" Then Return 0
++    End If
++
++    scriptPath = tiko_MakeTemporaryPath("obey")
++    quotedScript = tiko_QuoteRiscosCommandArgument(scriptPath)
++    If scriptPath = "" OrElse quotedScript = "" Then Return 0
++
++    scriptText = "Dir " & quotedDirectory & Chr(10) & _
++        "Run " & quotedExecutable & cliArguments & Chr(10) & _
++        "Set Tiko$RunStatus <Sys$ReturnCode>" & Chr(10) & _
++        "Echo Program exited with status <Tiko$RunStatus>" & Chr(10)
++    If quotedCleanupExecutable <> "" Then _
++        scriptText &= "Delete " & quotedCleanupExecutable & " Quiet" & Chr(10)
++    If quotedCleanupSource <> "" Then _
++        scriptText &= "Delete " & quotedCleanupSource & " Quiet" & Chr(10)
++    scriptText &= "Delete " & quotedScript & " Quiet" & Chr(10)
++
++    If tiko_SaveFile(scriptPath, scriptText, errorText) = 0 Then Return 0
++
++    If showConsole <> 0 Then
++        taskCommand = "*TaskWindow " & _
++            tiko_QuoteRiscosCommandArgument("Obey " & scriptPath) & _
++            " -wimpslot 8192K -name " & Chr(34) & "Tiko F5" & Chr(34) & _
++            " -ctrl -display"
++    Else
++        taskCommand = "*Obey " & quotedScript
++    End If
++    If Len(taskCommand) > TIKO_MAX_SHELL_COMMAND_BYTES Then
++        If tiko_NativeFileExists(scriptPath) <> 0 Then Kill scriptPath
++        Return 0
++    End If
++
++    For registerIndex = 0 To 9
++        inputRegisters.r(registerIndex) = 0
++        outputRegisters.r(registerIndex) = 0
++    Next registerIndex
++    inputRegisters.r(0) = Cast(Integer, StrPtr(taskCommand))
++    ' Wimp_StartTask is SWI &400DE and requires a live Wimp task.
++    swiError = tiko_RiscosKernelSWI(&h000400DE, _
++        @inputRegisters, @outputRegisters)
++    If swiError <> 0 Then
++        If tiko_NativeFileExists(scriptPath) <> 0 Then Kill scriptPath
++        Return 0
++    End If
++
++    Return -1
++
++End Function
++#EndIf
++
++#If Defined(__FB_WINCE__)
++Private Function tiko_LaunchExecutableInWinCEConsole( _
++    ByVal executablePath As String, ByVal runArguments As String, _
++    ByVal cleanupExecutable As String, ByVal cleanupSource As String _
++) As Integer
++
++    Dim As Integer launchResult
++    Dim As String errorText
++    Dim As String commandPath = _
++        Chr(92) & "Windows" & Chr(92) & "cmd.exe"
++    Dim As String runDirectory
++    Dim As String quotedExecutable
++    Dim As String quotedCleanupExecutable
++    Dim As String quotedCleanupSource
++    Dim As String quotedScript
++    Dim As String parameterText
++    Dim As String scriptPath
++    Dim As String scriptText
++    Dim As WString * 260 wideCommandPath
++    Dim As WString * 30001 wideParameters
++    Dim As WString * 4096 wideDirectory
++    Dim As SHELLEXECUTEINFOW shellInfo
++
++    executablePath = tiko_RunAbsolutePath(executablePath)
++    If executablePath = "" OrElse _
++       tiko_NativeFileExists(commandPath) = 0 Then Return 0
++
++    runDirectory = tiko_ProjectDirectory(executablePath)
++    quotedExecutable = tiko_QuoteShellArgument(executablePath)
++    If runDirectory = "" OrElse quotedExecutable = "" Then Return 0
++
++    If cleanupExecutable <> "" Then
++        cleanupExecutable = tiko_RunAbsolutePath(cleanupExecutable)
++        quotedCleanupExecutable = tiko_QuoteShellArgument(cleanupExecutable)
++        If cleanupExecutable = "" OrElse _
++           quotedCleanupExecutable = "" Then Return 0
++    End If
++    If cleanupSource <> "" Then
++        cleanupSource = tiko_RunAbsolutePath(cleanupSource)
++        quotedCleanupSource = tiko_QuoteShellArgument(cleanupSource)
++        If cleanupSource = "" OrElse _
++           quotedCleanupSource = "" Then Return 0
++    End If
++
++    scriptPath = tiko_MakeTemporaryPath("bat")
++    quotedScript = tiko_QuoteShellArgument(scriptPath)
++    If scriptPath = "" OrElse quotedScript = "" Then Return 0
++
++    scriptText = "@echo off" & Chr(13) & Chr(10) & _
++        quotedExecutable & runArguments & Chr(13) & Chr(10) & _
++        "echo." & Chr(13) & Chr(10) & _
++        "echo Program exited with status %errorlevel%" & _
++            Chr(13) & Chr(10)
++    If quotedCleanupExecutable <> "" Then _
++        scriptText &= "del " & quotedCleanupExecutable & Chr(13) & Chr(10)
++    If quotedCleanupSource <> "" Then _
++        scriptText &= "del " & quotedCleanupSource & Chr(13) & Chr(10)
++    scriptText &= "del " & quotedScript & Chr(13) & Chr(10)
++    If tiko_SaveFile(scriptPath, scriptText, errorText) = 0 Then Return 0
++
++    parameterText = "/k " & quotedScript
++    If Len(parameterText) > TIKO_MAX_SHELL_COMMAND_BYTES Then Return 0
++
++    wideCommandPath = commandPath
++    wideParameters = parameterText
++    wideDirectory = runDirectory
++    With shellInfo
++        .cbSize = Len(SHELLEXECUTEINFOW)
++        .fMask = 0
++        .hwnd = 0
++        .lpVerb = 0
++        .lpFile = @wideCommandPath
++        .lpParameters = @wideParameters
++        .lpDirectory = @wideDirectory
++        .nShow = SW_SHOWNORMAL
++        .hInstApp = 0
++    End With
++
++    launchResult = ShellExecuteEx(@shellInfo)
++    If launchResult = 0 Then
++        If tiko_NativeFileExists(scriptPath) <> 0 Then Kill scriptPath
++        Return 0
++    End If
++    Return -1
++
++End Function
++
++Private Function tiko_LaunchExecutableDirectWinCE( _
++    ByVal executablePath As String, ByVal runArguments As String _
++) As Integer
++
++    Dim As Integer launchResult
++    Dim As String runDirectory
++    Dim As WString * 4096 wideExecutablePath
++    Dim As WString * 30001 wideParameters
++    Dim As WString * 4096 wideDirectory
++    Dim As SHELLEXECUTEINFOW shellInfo
++
++    executablePath = tiko_RunAbsolutePath(executablePath)
++    If executablePath = "" Then Return 0
++    runDirectory = tiko_ProjectDirectory(executablePath)
++    If runDirectory = "" Then Return 0
++
++    wideExecutablePath = executablePath
++    wideParameters = runArguments
++    wideDirectory = runDirectory
++    With shellInfo
++        .cbSize = Len(SHELLEXECUTEINFOW)
++        .fMask = 0
++        .hwnd = 0
++        .lpVerb = 0
++        .lpFile = @wideExecutablePath
++        .lpParameters = @wideParameters
++        .lpDirectory = @wideDirectory
++        .nShow = SW_SHOWNORMAL
++        .hInstApp = 0
++    End With
++
++    launchResult = ShellExecuteEx(@shellInfo)
++    If launchResult = 0 Then Return 0
++    Return -1
++
++End Function
++#EndIf
++
+ Private Function tiko_LaunchExecutableInTerminal( _
+     ByVal executablePath As String, ByVal runArguments As String, _
+     ByVal cleanupExecutable As String, ByVal cleanupSource As String _
+@@ -6047,7 +6341,11 @@
+         Each terminal receives a shell wrapper that owns the Quick Run files.
+         Keep them available until the user dismisses the program output.
+     '/
+-#If Defined(__FB_WIN32__)
++#If Defined(__FB_WINCE__)
++    Return tiko_LaunchExecutableInWinCEConsole( _
++        executablePath, runArguments, cleanupExecutable, cleanupSource _
++    )
++#ElseIf Defined(__FB_WIN32__)
+     batchPath = tiko_MakeTemporaryPath("bat")
+     If batchPath = "" Then Return 0
+     quotedBatch = tiko_QuoteShellArgument(batchPath)
+@@ -6090,6 +6388,10 @@
+     Return tiko_LaunchExecutableInAmigaConsole( _
+         executablePath, runArguments, cleanupExecutable, cleanupSource _
+     )
++#ElseIf Defined(__FB_RISCOS__)
++    Return tiko_LaunchExecutableOnRiscos( _
++        executablePath, runArguments, cleanupExecutable, cleanupSource, -1 _
++    )
+ #Else
+     Dim As String terminalPrefix = tiko_RunTerminalPrefix()
+     Dim As String quotedScript
+@@ -6149,6 +6451,63 @@
+     End If
+ 
+     tiko_RunOwnsCleanup = 0
++#If Defined(__FB_RISCOS__)
++    Dim As Integer showConsole = _
++        IIf(runAsGui = 0, -1, 0)
++    If tiko_LaunchExecutableOnRiscos( _
++        executablePath, runArguments, cleanupExecutable, cleanupSource, _
++        showConsole _
++    ) <> 0 Then
++        tiko_RunOwnsCleanup = -1
++        outputText = buildOutput
++        If outputText <> "" Then outputText &= Chr(10)
++        If showConsole <> 0 Then
++            outputText &= "Launched in RISC OS TaskWindow: " & executablePath
++            tiko_SetStatus("Running in RISC OS TaskWindow")
++        Else
++            outputText &= "Launched: " & executablePath
++            tiko_SetStatus("Running: " & executablePath)
++        End If
++        tiko_SetOutput(outputText)
++        Return
++    End If
++    If showConsole <> 0 Then
++        tiko_SetStatus("Could not open a RISC OS TaskWindow")
++    Else
++        tiko_SetStatus("Could not launch the RISC OS program")
++    End If
++    Return
++#EndIf
++#If Defined(__FB_WINCE__)
++    If runAsGui <> 0 Then
++        If tiko_LaunchExecutableDirectWinCE( _
++            executablePath, runArguments _
++        ) <> 0 Then
++            tiko_RunOwnsCleanup = -1
++            outputText = buildOutput
++            If outputText <> "" Then outputText &= Chr(10)
++            outputText &= "Launched: " & executablePath
++            tiko_SetOutput(outputText)
++            tiko_SetStatus("Running: " & executablePath)
++            Return
++        End If
++        tiko_SetStatus("Could not launch the Windows CE program")
++        Return
++    End If
++    If tiko_LaunchExecutableInTerminal( _
++        executablePath, runArguments, cleanupExecutable, cleanupSource _
++    ) <> 0 Then
++        tiko_RunOwnsCleanup = -1
++        outputText = buildOutput
++        If outputText <> "" Then outputText &= Chr(10)
++        outputText &= "Launched in Windows CE Console: " & executablePath
++        tiko_SetOutput(outputText)
++        tiko_SetStatus("Running in Tiko Console")
++        Return
++    End If
++    tiko_SetStatus("This Windows CE image needs the Console Window component")
++    Return
++#EndIf
+     If tiko_RunViaTerminalEnabled <> 0 AndAlso runAsGui = 0 Then
+         If tiko_LaunchExecutableInTerminal( _
+             executablePath, runArguments, cleanupExecutable, cleanupSource _
+@@ -6164,6 +6523,11 @@
+ #If Defined(__FB_DARWIN__)
+         tiko_SetStatus("Could not open Terminal for the compiled program")
+         Return
++#ElseIf Defined(__FB_WINCE__)
++        tiko_SetStatus( _
++            "This Windows CE image needs the Console Window component" _
++        )
++        Return
+ #EndIf
+     End If
+ 
+@@ -6289,15 +6653,11 @@
+         tiko_SetStatus("The command line arguments are invalid")
+         Return
+     End If
+-#If Defined(__FB_DARWIN__)
+     Dim As Integer runAsGui = tiko_BuildUsesGuiSubsystem( _
+         tiko_BuildEffectiveOptions(buildProfileIndex) _
+     )
+     tiko_RunExecutable(executablePath, arguments, "", "", "", runAsGui)
+-#Else
+-    tiko_RunExecutable(executablePath, arguments)
+-#EndIf
+ 
+ End Sub
+ 
+--- a/src/tiko_native_build_profiles.bi
++++ b/src/tiko_native_build_profiles.bi
+@@ -1080,17 +1080,13 @@
+ End Function
+ 
+ 
+-#If Defined(__FB_DARWIN__)
+ Private Function tiko_BuildUsesGuiSubsystem(ByRef optionsText As Const String) As Integer
+     Dim As Integer guiPosition, consolePosition, spanLength
+-    ' Mach-O executables have no Windows-style console subsystem field.
+-    ' Use the last subsystem choice in the build options, before the Unix
+-    ' compiler command removes the Windows-only switches.
++    ' The last subsystem switch determines whether F5 should open a console.
+     tiko_BuildOptionSpan(optionsText, "-s gui", guiPosition, spanLength, -1)
+     tiko_BuildOptionSpan(optionsText, "-s console", consolePosition, spanLength, -1)
+     Return guiPosition > consolePosition
+ End Function
+-#EndIf
+ 
+ 
+ Private Function tiko_BuildOptionIsOutputKind( _

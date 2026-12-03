@@ -48,7 +48,10 @@
 
 #pragma once
 
+'' Windows CE resolves these Win32 API imports through COREDLL.
+#ifndef __FB_WINCE__
 #inclib "kernel32"
+#endif
 
 #include once "_mingw_unicode.bi"
 #include once "intrin.bi"

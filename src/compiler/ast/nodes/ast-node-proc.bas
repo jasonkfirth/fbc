@@ -1923,11 +1923,30 @@ private function hCallFieldCtor _
 			                         AST_OPOPT_ISINI )
 		end if
 	else
-		fbSemanticModelObjectOperationChoice("field-init", "zero-storage")
+		dim as long fillchar = 0
+
+		'' A UDT whose default initialization is a single space fill has
+		'' no implicit constructor for that fill. Apply the same rule here
+		'' as for a standalone variable of that type.
+		select case symbGetType( fld )
+		case FB_DATATYPE_FIXSTR
+			fillchar = 32
+		case FB_DATATYPE_STRUCT
+			if( symbGetUDTHasFilledField( symbGetSubtype( fld ) ) ) then
+				fillchar = 32
+			end if
+		end select
+
+		if( fillchar = 0 ) then
+			fbSemanticModelObjectOperationChoice("field-init", "zero-storage")
+		else
+			fbSemanticModelObjectOperationChoice("field-init", "space-fill")
+		end if
+
 		function = astNewMEM( AST_OP_MEMFILL, _
 		                      astBuildVarField( this_, fld ), _
 		                      astNewCONSTi( symbGetRealSize( fld ) ), _
-		                      0, iif( (symbGetType( fld ) = FB_DATATYPE_FIXSTR), 32, 0 ) )
+		                      0, fillchar )
 	end if
 end function
 

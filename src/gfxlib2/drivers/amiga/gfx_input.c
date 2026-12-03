@@ -284,6 +284,19 @@ void fb_amigaGfxPollEvents(void)
                 fb_hPostKey(KEY_QUIT);
                 break;
             }
+            case IDCMP_NEWSIZE:
+                if (fb_gfx->flags & DRIVER_RESIZABLE) {
+                    int width = fb_amiga_gfx.window->Width -
+                        fb_amiga_gfx.window->BorderLeft -
+                        fb_amiga_gfx.window->BorderRight;
+                    int height = fb_amiga_gfx.window->Height -
+                        fb_amiga_gfx.window->BorderTop -
+                        fb_amiga_gfx.window->BorderBottom;
+                    if (width > 0 && height > 0)
+                        fb_hRequestResize(width, height);
+                    refresh = TRUE;
+                }
+                break;
             case IDCMP_REFRESHWINDOW:
                 BeginRefresh(fb_amiga_gfx.window);
                 EndRefresh(fb_amiga_gfx.window, TRUE);

@@ -1,0 +1,77 @@
+--- a/src/omaGUI-main/src/backend/backend_gfxlib.bas
++++ b/src/omaGUI-main/src/backend/backend_gfxlib.bas
+@@ -69,10 +69,12 @@
+ #include once "crt/string.bi"
+ #EndIf
+ #include once "src/backend/backend_idle.bi"
+-#If Defined(__FB_WIN32__) AndAlso Not Defined(OMAGUI_PORTABLE_ONLY)
++#If Defined(__FB_WIN32__) AndAlso Not Defined(__FB_WINCE__) AndAlso _
++    Not Defined(OMAGUI_PORTABLE_ONLY)
+ #include once "src/backend/backend_windows.bi"
+ #EndIf
+-#If Defined(__FB_WIN32__) And Not Defined(__FB_GFXLIB3__) And _
++#If Defined(__FB_WIN32__) And Not Defined(__FB_WINCE__) And _
++    Not Defined(__FB_GFXLIB3__) And _
+     Not Defined(OMAGUI_PORTABLE_ONLY)
+ #include once "src/backend/backend_windows.bi"
+ #EndIf
+@@ -253,7 +255,8 @@
+ Dim Shared backend_Gfx2PendingPointCount As Integer
+ Private Dim Shared As Integer backend_Gfx2PointFallbackActive
+ #EndIf
+-#If Defined(__FB_WIN32__) And Not Defined(__FB_GFXLIB3__) And _
++#If Defined(__FB_WIN32__) And Not Defined(__FB_WINCE__) And _
++    Not Defined(__FB_GFXLIB3__) And _
+     Not Defined(OMAGUI_PORTABLE_ONLY)
+ Const BACKEND_TIMER_PERIOD_MILLISECONDS As ULong = 1
+ Dim Shared backend_TimerPeriodActive As Integer
+@@ -571,7 +574,8 @@
+ ' Helpers: Screen configuration
+ ' -------------------------------------------------------------------------
+ 
+-#If Defined(__FB_WIN32__) And Not Defined(__FB_GFXLIB3__) And _
++#If Defined(__FB_WIN32__) And Not Defined(__FB_WINCE__) And _
++    Not Defined(__FB_GFXLIB3__) And _
+     Not Defined(OMAGUI_PORTABLE_ONLY)
+ Private Sub backend_SetPresentationTiming(ByVal active As Integer)
+     /'
+@@ -1077,7 +1081,8 @@
+         Screenless tests leave gfxlib closed until an image operation needs a
+         temporary null context.
+     '/
+-#If Defined(__FB_WIN32__) And Not Defined(__FB_GFXLIB3__) And _
++#If Defined(__FB_WIN32__) And Not Defined(__FB_WINCE__) And _
++    Not Defined(__FB_GFXLIB3__) And _
+     Not Defined(OMAGUI_PORTABLE_ONLY)
+     backend_SetPresentationTiming 0
+ #EndIf
+@@ -1158,7 +1163,8 @@
+             w, h, windowFlags, BACKEND_COLOR_DEPTH_TRUE_COLOR
+     End If
+ 
+-#If Defined(__FB_WIN32__) And Not Defined(__FB_GFXLIB3__) And _
++#If Defined(__FB_WIN32__) And Not Defined(__FB_WINCE__) And _
++    Not Defined(__FB_GFXLIB3__) And _
+     Not Defined(OMAGUI_PORTABLE_ONLY)
+     backend_SetPresentationTiming IIf( _
+         backend_HeadlessActive = BACKEND_DISPLAY_ENABLED AndAlso _
+@@ -1268,7 +1274,8 @@
+ #endif
+     backend_FontSpanRelease
+     If backend_HeadlessActive <> BACKEND_HEADLESS Then Screen 0
+-#If Defined(__FB_WIN32__) And Not Defined(__FB_GFXLIB3__) And _
++#If Defined(__FB_WIN32__) And Not Defined(__FB_WINCE__) And _
++    Not Defined(__FB_GFXLIB3__) And _
+     Not Defined(OMAGUI_PORTABLE_ONLY)
+     backend_SetPresentationTiming 0
+ #EndIf
+@@ -1869,7 +1876,8 @@
+ 
+ Function backend_RaiseWindow() As Integer
+ 
+-#If Defined(__FB_WIN32__) AndAlso Not Defined(OMAGUI_PORTABLE_ONLY)
++#If Defined(__FB_WIN32__) AndAlso Not Defined(__FB_WINCE__) AndAlso _
++    Not Defined(OMAGUI_PORTABLE_ONLY)
+ #If Defined(__FB_64BIT__)
+     Dim As LongInt nativeHandleValue
+ #Else

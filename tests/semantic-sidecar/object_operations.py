@@ -54,7 +54,7 @@ def check_operations(test):
                 test.assertNotEqual(facts["selections"][chains[0][0]][0], "0")
                 policies = [row for rows in facts["choices"].values() for row in rows]
                 for choice in ("default-constructor", "default-constructor-array", "no-initialize",
-                               "fake-dynamic-skip", "zero-bitfield", "zero-storage"):
+                               "fake-dynamic-skip", "zero-bitfield", "zero-storage", "space-fill"):
                     test.assertIn(["field-init", choice], policies)
                 for identity, row in facts["operations"].items():
                     if ["field-init", "no-initialize"] in facts["choices"][identity]:

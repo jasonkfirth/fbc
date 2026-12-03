@@ -1040,7 +1040,16 @@ private sub hHandleOptPipeline _
 			else
 				fbc.target = arg
 			end if
-			fbc.targetprefix = fbc.target + "-"
+			#if defined(__FB_AMIGA__)
+				if( os = FB_COMPTARGET_AMIGA ) then
+					'' Native GCC-Pack keeps its tools under the GG: volume.
+					fbc.targetprefix = "GG:bin/"
+				else
+					fbc.targetprefix = fbc.target + "-"
+				end if
+			#else
+				fbc.targetprefix = fbc.target + "-"
+			#endif
 		end if
 #endif
 	end select

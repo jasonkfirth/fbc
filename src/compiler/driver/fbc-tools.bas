@@ -369,6 +369,17 @@ sub fbcFindBin _
 	if( (fbctoolTB(tool).flags and FBCTOOLFLAG_CAN_USE_ENVIRON) <> 0 ) then
 		path = environ( fbctoolTB(tool).env_variable )
 	end if
+	#if defined( __FB_AMIGA__ )
+		'' GCC-Pack installs its native compiler under the GG: assign. A
+		'' standalone AmigaOS setup may not have GG:bin on the Shell Path, so
+		'' prefer the package's direct GCC path when no explicit override exists.
+		if( (len( path ) = 0) and _
+			(tool = FBCTOOL_GCC) and _
+			(fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_AMIGA) ) then
+			path = "GG:bin/gcc"
+			if( hFileExists( path ) = FALSE ) then path = ""
+		end if
+	#endif
 
 	if( len( path ) = 0 ) then
 		#if defined( __FB_HAIKU__ )

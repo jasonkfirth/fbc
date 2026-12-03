@@ -24,6 +24,7 @@
 
 #include "fb_gfx_wince.h"
 
+#include <limits.h>
 #include <string.h>
 
 static int wince_virtual_to_scancode(unsigned int virtual_key)
@@ -231,6 +232,23 @@ LRESULT CALLBACK fb_winceGfxWindowProc(HWND window, UINT message,
             event.z = fb_wince_gfx.mouse_z;
             fb_hPostEvent(&event);
             return 0;
+
+        case WM_SIZE:
+            if (window == fb_wince_gfx.window &&
+                (fb_wince_gfx.flags & DRIVER_RESIZABLE))
+            {
+                ssize_t width;
+                ssize_t height;
+
+                fb_winceGfxReadWindowSize(&width, &height);
+                if (width > 0 && width <= INT_MAX &&
+                    height > 0 && height <= INT_MAX)
+                {
+                    fb_hRequestResize((int)width, (int)height);
+                }
+                InvalidateRect(window, NULL, FALSE);
+            }
+            break;
 
         case WM_CLOSE:
             memset(&event, 0, sizeof(event));

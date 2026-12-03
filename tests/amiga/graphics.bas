@@ -9,6 +9,8 @@
 
 extern "C"
 	declare function amiga_test_window_layout(byval borderless as long) as long
+	declare function amiga_test_resize_window(byval delta_width as long, _
+		byval delta_height as long) as long
 	declare function amiga_test_display_pixel(byval x as long, byval y as long) as ulong
 	declare function amiga_test_input(byval kind as long, byval code as long, _
 		byval x as long, byval y as long) as long
@@ -372,6 +374,25 @@ for mode as integer = 0 to 2
 	next
 next
 print "Native windowed/fullscreen/borderless client layouts passed"
+
+if screenres(640, 480, 32, 1, fb.GFX_RESIZABLE) <> 0 then end 60
+if amiga_test_window_layout(0) <> 0 then end 61
+dim initial_width as long, initial_height as long
+dim resized_width as long, resized_height as long
+dim dpi as long, rotation as long
+screencontrol fb.GET_WINDOW_METRICS, initial_width, initial_height, dpi, rotation
+if initial_width < 640 or initial_height < 480 then end 62
+if amiga_test_resize_window(64, 48) <> 0 then end 63
+for resize_poll as integer = 1 to 10
+	screencontrol fb.POLL_EVENTS
+	screencontrol fb.GET_WINDOW_METRICS, resized_width, resized_height, dpi, rotation
+	if resized_width > initial_width AndAlso resized_height > initial_height Then Exit For
+	sleep 10
+next resize_poll
+if resized_width <= initial_width or resized_height <= initial_height then end 64
+screen 0
+print "Native gfxlib resize passed: "; initial_width; "x"; initial_height; _
+	" -> "; resized_width; "x"; resized_height
 
 end 0
 

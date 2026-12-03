@@ -39,7 +39,10 @@ static int aros_driver_init(char *title, int width, int height, int depth,
 {
     (void)depth;
 
-    if (flags & (DRIVER_OPENGL | DRIVER_SHAPED_WINDOW | DRIVER_RESIZABLE))
+    if (flags & (DRIVER_OPENGL | DRIVER_SHAPED_WINDOW))
+        return -1;
+    if ((flags & DRIVER_RESIZABLE) &&
+        (flags & (DRIVER_FULLSCREEN | DRIVER_NO_FRAME)))
         return -1;
     if (fb_arosGfxDisplayInit(title, width, height, refresh_rate, flags) != 0)
         return -1;
@@ -70,6 +73,11 @@ static void aros_driver_set_palette(int index, int red, int green, int blue)
     (void)red;
     (void)green;
     (void)blue;
+}
+
+static int aros_driver_resize(int width, int height)
+{
+    return fb_arosGfxResize(width, height);
 }
 
 static int *aros_driver_fetch_modes(int depth, int *size)
@@ -121,7 +129,7 @@ const GFXDRIVER fb_gfxDriverAros =
     NULL,
     fb_arosGfxPollEvents,
     fb_arosGfxPresent,
-    NULL
+    aros_driver_resize
 };
 
 /* end of gfx_driver.c */

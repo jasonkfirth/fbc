@@ -24,16 +24,19 @@
 
     Cursor model:
 
-        Presentation targets a normal Intuition RastPort.  The AROS pointer
-        remains compositor-owned and is therefore redrawn above every pixel
-        update without a task-window transition or cursor save-under race.
+        Presentation targets a normal Intuition RastPort.  Intuition keeps
+        its per-window pointer above pixel updates; a transparent pointer
+        image lets GUI libraries draw alternate cursor shapes without a second
+        cursor appearing over the software framebuffer.
 */
 
 #include "fb_gfx_aros.h"
 
 #include <cybergraphx/cybergraphics.h>
+#include <exec/memory.h>
 #include <graphics/gfx.h>
 #include <proto/cybergraphics.h>
+#include <proto/exec.h>
 #include <proto/graphics.h>
 #include <proto/intuition.h>
 
@@ -145,8 +148,12 @@ int fb_arosGfxDisplayInit(const char *title, int width, int height,
     int refresh_rate, int flags)
 {
     size_t pixels;
+    int minimum_width;
+    int minimum_height;
+    int maximum_width;
+    int maximum_height;
+    int resizable;
 
-    (void)flags;
     memset(&fb_aros_gfx, 0, sizeof(fb_aros_gfx));
 
     if (width <= 0 || height <= 0 || width > 16383 || height > 65535)
@@ -158,6 +165,17 @@ int fb_arosGfxDisplayInit(const char *title, int width, int height,
     if (fb_aros_gfx.screen == NULL)
         return -1;
 
+    resizable = (flags & DRIVER_RESIZABLE) != 0;
+    maximum_width = (fb_aros_gfx.screen->Width < 16383)
+        ? fb_aros_gfx.screen->Width : 16383;
+    maximum_height = fb_aros_gfx.screen->Height;
+    minimum_width = (width < 320) ? width : 320;
+    minimum_height = (height < 240) ? height : 240;
+    if (minimum_width > maximum_width)
+        minimum_width = maximum_width;
+    if (minimum_height > maximum_height)
+        minimum_height = maximum_height;
+
     fb_aros_gfx.window = OpenWindowTags(NULL,
         WA_CustomScreen, (IPTR)fb_aros_gfx.screen,
         WA_InnerWidth, (IPTR)width,
@@ -166,17 +184,33 @@ int fb_arosGfxDisplayInit(const char *title, int width, int height,
         WA_DragBar, TRUE,
         WA_DepthGadget, TRUE,
         WA_CloseGadget, TRUE,
+        WA_SizeGadget, resizable ? TRUE : FALSE,
+        WA_SizeBRight, resizable ? TRUE : FALSE,
+        WA_SizeBBottom, resizable ? TRUE : FALSE,
+        WA_MinWidth, (IPTR)minimum_width,
+        WA_MinHeight, (IPTR)minimum_height,
+        WA_MaxWidth, (IPTR)maximum_width,
+        WA_MaxHeight, (IPTR)maximum_height,
         WA_Activate, TRUE,
         WA_RMBTrap, TRUE,
         WA_IDCMP, IDCMP_CLOSEWINDOW | IDCMP_RAWKEY |
             IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE | IDCMP_ACTIVEWINDOW |
-            IDCMP_INACTIVEWINDOW | IDCMP_REFRESHWINDOW,
+            IDCMP_INACTIVEWINDOW | IDCMP_REFRESHWINDOW | IDCMP_NEWSIZE,
         TAG_DONE);
 
     if (fb_aros_gfx.window == NULL)
     {
         UnlockPubScreen(NULL, fb_aros_gfx.screen);
         fb_aros_gfx.screen = NULL;
+        return -1;
+    }
+
+    /* Intuition borrows pointer imagery until the window is closed. */
+    fb_aros_gfx.blank_pointer =
+        AllocMem(6 * sizeof(UWORD), MEMF_CHIP | MEMF_CLEAR);
+    if (fb_aros_gfx.blank_pointer == NULL)
+    {
+        fb_arosGfxDisplayExit();
         return -1;
     }
 
@@ -203,6 +237,37 @@ int fb_arosGfxDisplayInit(const char *title, int width, int height,
     return 0;
 }
 
+int fb_arosGfxResize(int width, int height)
+{
+    unsigned char *replacement;
+    unsigned char *old_buffer;
+    size_t pixels;
+    size_t buffer_size;
+
+    if (fb_aros_gfx.window == NULL || width <= 0 || height <= 0 ||
+        width > 16383 || height > 65535)
+    {
+        return -1;
+    }
+    if ((size_t)width > (SIZE_MAX / (size_t)height) / 4U)
+        return -1;
+
+    pixels = (size_t)width * (size_t)height;
+    buffer_size = pixels * 4U;
+    replacement = (unsigned char *)malloc(buffer_size);
+    if (replacement == NULL)
+        return -1;
+    memset(replacement, 0, buffer_size);
+
+    old_buffer = fb_aros_gfx.present_buffer;
+    fb_aros_gfx.present_buffer = replacement;
+    fb_aros_gfx.present_buffer_size = buffer_size;
+    fb_aros_gfx.width = width;
+    fb_aros_gfx.height = height;
+    free(old_buffer);
+    return 0;
+}
+
 void fb_arosGfxDisplayExit(void)
 {
     fb_aros_gfx.active = FALSE;
@@ -215,6 +280,12 @@ void fb_arosGfxDisplayExit(void)
     {
         CloseWindow(fb_aros_gfx.window);
         fb_aros_gfx.window = NULL;
+    }
+
+    if (fb_aros_gfx.blank_pointer != NULL)
+    {
+        FreeMem(fb_aros_gfx.blank_pointer, 6 * sizeof(UWORD));
+        fb_aros_gfx.blank_pointer = NULL;
     }
 
     if (fb_aros_gfx.screen != NULL)

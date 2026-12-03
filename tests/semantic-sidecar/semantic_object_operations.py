@@ -19,7 +19,8 @@ KINDS = frozenset(("constructor-initialization", "base-initialization", "field-i
 OUTCOMES = frozenset(("built", "empty", "shallow", "error", "reused", "skipped", "complete"))
 PREFIXES = ("native-object-operation:", "native-object-end:", "native-object-choice:",
             "native-object-selection:", "native-object-nodes:", "native-object-counts:")
-CHOICES = {"field-init": {"fake-dynamic-skip", "no-initialize", "default-constructor", "default-constructor-array", "zero-bitfield", "zero-storage"},
+CHOICES = {"field-init": {"fake-dynamic-skip", "no-initialize", "default-constructor", "default-constructor-array",
+                          "zero-bitfield", "zero-storage", "space-fill"},
            "base-init": {"no-base", "explicit", "default-constructor", "missing-required-constructor", "plain-storage"},
            "dispatch": {"direct", "virtual"}, "access": {"accessible", "inaccessible"},
            "copy-route": {"dynamic-array", "scalar", "fixed-array"}, "copy-source": {"const", "mutable"}}

@@ -40,7 +40,10 @@ static int wince_driver_init(char *title, int width, int height, int depth,
 {
     (void)depth;
 
-    if (flags & (DRIVER_OPENGL | DRIVER_SHAPED_WINDOW | DRIVER_RESIZABLE))
+    if (flags & (DRIVER_OPENGL | DRIVER_SHAPED_WINDOW))
+        return -1;
+    if ((flags & DRIVER_RESIZABLE) &&
+        (flags & (DRIVER_FULLSCREEN | DRIVER_NO_FRAME)))
         return -1;
     if (fb_winceGfxDisplayInit(title, width, height,
         refresh_rate, flags) != 0)
@@ -77,6 +80,11 @@ static void wince_driver_set_palette(int index, int red, int green, int blue)
     (void)blue;
 
     /* The display converter reads gfxlib2's canonical device palette. */
+}
+
+static int wince_driver_resize(int width, int height)
+{
+    return fb_winceGfxResize(width, height);
 }
 
 static int *wince_driver_fetch_modes(int depth, int *size)
@@ -130,7 +138,7 @@ const GFXDRIVER fb_gfxDriverWinCE =
     NULL,
     fb_winceGfxPollEvents,
     fb_winceGfxPresent,
-    NULL
+    wince_driver_resize
 };
 
 const GFXDRIVER *fb_gfx_drivers_list[] =
@@ -154,6 +162,11 @@ ssize_t fb_hGetWindowHandle(void)
 ssize_t fb_hGetDisplayHandle(void)
 {
     return (ssize_t)fb_wince_gfx.window;
+}
+
+void fb_hGetWindowSize(ssize_t *width, ssize_t *height)
+{
+    fb_winceGfxReadWindowSize(width, height);
 }
 
 /* end of gfx_driver.c */

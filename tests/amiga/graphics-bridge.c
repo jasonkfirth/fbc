@@ -15,9 +15,11 @@
 #include "../../src/gfxlib2/drivers/amiga/fb_gfx_amiga.h"
 #include <proto/exec.h>
 #include <proto/graphics.h>
+#include <proto/intuition.h>
 #include <graphics/displayinfo.h>
 #include <graphics/modeid.h>
 #include <stddef.h>
+#include <stdint.h>
 
 unsigned long amiga_test_display_pixel(int x, int y)
 {
@@ -235,6 +237,30 @@ int amiga_test_display_mode(int *width, int *height, ULONG *mode_id)
             *mode_id = mode;
             result = 0;
         }
+    }
+    fb_GfxUnlock(0, 0);
+    return result;
+}
+
+int amiga_test_resize_window(int delta_width, int delta_height)
+{
+    int result = -1;
+
+    if (delta_width <= 0 || delta_width > INT16_MAX ||
+        delta_height <= 0 || delta_height > INT16_MAX)
+    {
+        return -1;
+    }
+
+    fb_GfxLock();
+    if (fb_amiga_gfx.window != NULL && fb_gfx != NULL &&
+        (fb_gfx->flags & DRIVER_RESIZABLE) != 0)
+    {
+        /* SizeWindow takes signed deltas and queues IDCMP_NEWSIZE. */
+        SizeWindow(fb_amiga_gfx.window, (WORD)delta_width,
+            (WORD)delta_height);
+        fb_amigaGfxPollEvents();
+        result = 0;
     }
     fb_GfxUnlock(0, 0);
     return result;

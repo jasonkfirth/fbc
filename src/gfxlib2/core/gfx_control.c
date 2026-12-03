@@ -151,8 +151,8 @@ FBCALL void fb_GfxControl_i( int what, ssize_t *param1, ssize_t *param2, ssize_t
 			FB_GRAPHICS_LOCK();
 			fb_hApplyPendingResize();
 			if (fb_gfx) {
-#ifdef HOST_AROS
-				/* Intuition can constrain a requested GFX window to the public screen. */
+#if defined(HOST_AROS) || defined(HOST_RISCOS) || defined(HOST_WINCE)
+				/* Native window bounds can differ from the requested framebuffer. */
 				fb_hGetWindowSize(param1, param2);
 				if (*param1 <= 0 || *param2 <= 0) {
 					*param1 = fb_gfx->w;
@@ -166,7 +166,7 @@ FBCALL void fb_GfxControl_i( int what, ssize_t *param1, ssize_t *param2, ssize_t
 				fb_hScreenInfo(param1, param2, &res3, &res4);
 			}
 			*param3 = 96;
-#ifdef HOST_WIN32
+#if defined(HOST_WIN32) && !defined(HOST_WINCE)
 			*param3 = fb_hWindowDpi(fb_gfx ? fb_hGetWindowHandle() : 0);
 #endif
 			*param4 = 0;

@@ -30,6 +30,7 @@
 #include <proto/intuition.h>
 #include <proto/keymap.h>
 
+#include <limits.h>
 #include <string.h>
 
 static int aros_raw_to_scancode(unsigned int raw)
@@ -288,6 +289,21 @@ void fb_arosGfxPollEvents(void)
                 EndRefresh(fb_aros_gfx.window, TRUE);
                 refresh = TRUE;
                 break;
+            case IDCMP_NEWSIZE:
+                if (fb_gfx->flags & DRIVER_RESIZABLE)
+                {
+                    ssize_t width;
+                    ssize_t height;
+
+                    fb_arosGfxReadWindowSize(&width, &height);
+                    if (width > 0 && width <= INT_MAX &&
+                        height > 0 && height <= INT_MAX)
+                    {
+                        fb_hRequestResize((int)width, (int)height);
+                    }
+                }
+                refresh = TRUE;
+                break;
             default:
                 break;
         }
@@ -330,12 +346,21 @@ void fb_arosGfxSetMouse(int x, int y, int cursor, int clip)
         fb_aros_gfx.mouse_clip = (clip != 0);
 
     /*
-        Intuition owns the visible pointer.  Keeping that pointer selected is
-        deliberate: it guarantees cursor pixels stay above CyberGraphX blits.
-        The requested state is retained for GETMOUSE compatibility.
+        Intuition composites this per-window pointer above CyberGraphX blits.
+        Swap to a transparent image only while the caller paints an alternate
+        cursor into the software framebuffer.
     */
-    if (cursor >= 0)
-        fb_aros_gfx.cursor_visible = (cursor != 0);
+    if (cursor >= 0 && !!cursor != fb_aros_gfx.cursor_visible)
+    {
+        if (cursor != 0)
+            ClearPointer(fb_aros_gfx.window);
+        else if (fb_aros_gfx.blank_pointer != NULL)
+            SetPointer(fb_aros_gfx.window, fb_aros_gfx.blank_pointer,
+                1, 16, 0, 0);
+
+        if (cursor != 0 || fb_aros_gfx.blank_pointer != NULL)
+            fb_aros_gfx.cursor_visible = (cursor != 0);
+    }
 }
 
 /* end of gfx_input.c */

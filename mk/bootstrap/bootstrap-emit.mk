@@ -243,6 +243,7 @@ bootstrap-emit: bootstrap-check
 		-i "$(BOOTSTRAP_COMPILER_INC_DIR)" \
 		-i "$$bootstrap_inc" \
 		-e -r -v \
+		$(VERSION_FBCFLAGS) \
 		$(BOOTFBCFLAGS)
 
 	@echo "==> Collecting emitted sources"

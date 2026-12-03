@@ -82,6 +82,9 @@ def x11_server_ready(socket_path, lock_path, process_id, cookie):
 @contextmanager
 def virtual_display(output):
     """Keep emulation and screenshots away from the user's desktop and GPU."""
+    screen_size = os.environ.get('AMIGA_XVFB_SCREEN', '1024x768x24')
+    if re.fullmatch(r'[1-9][0-9]{2,4}x[1-9][0-9]{2,4}x24', screen_size) is None:
+        raise SystemExit('AMIGA_XVFB_SCREEN must be WIDTHxHEIGHTx24')
     fallback = ROOT / 'out/amiga/virtual-display/usr/bin/Xvfb'
     executable = os.environ.get('AMIGA_XVFB_BIN') or shutil.which('Xvfb')
     if executable is None and fallback.is_file(): executable = str(fallback)
@@ -110,7 +113,7 @@ def virtual_display(output):
             authority.chmod(0o600)
             env['DISPLAY'] = f':{number}'
             env['XAUTHORITY'] = str(authority)
-            server = subprocess.Popen([executable, env['DISPLAY'], '-screen', '0', '800x600x24',
+            server = subprocess.Popen([executable, env['DISPLAY'], '-screen', '0', screen_size,
                                        '-nolisten', 'tcp', '-auth', str(authority), '-noreset'],
                                       env=env, stdout=log, stderr=subprocess.STDOUT)
             deadline = time.monotonic() + 5
