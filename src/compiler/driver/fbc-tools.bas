@@ -369,17 +369,18 @@ sub fbcFindBin _
 	if( (fbctoolTB(tool).flags and FBCTOOLFLAG_CAN_USE_ENVIRON) <> 0 ) then
 		path = environ( fbctoolTB(tool).env_variable )
 	end if
-	#if defined( __FB_AMIGA__ )
-		'' GCC-Pack installs its native compiler under the GG: assign. A
-		'' standalone AmigaOS setup may not have GG:bin on the Shell Path, so
-		'' prefer the package's direct GCC path when no explicit override exists.
-		if( (len( path ) = 0) and _
-			(tool = FBCTOOL_GCC) and _
-			(fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_AMIGA) ) then
-			path = "GG:bin/gcc"
+	'' GCC-Pack installs its compiler and binutils under GG:bin. A native
+	'' AmigaOS Shell may not include that assign in its Path. Cross builds do
+	'' not use this fallback unless the same path actually exists.
+	if( (len( path ) = 0) and _
+		(fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_AMIGA) ) then
+		select case tool
+		case FBCTOOL_GCC, FBCTOOL_AS, FBCTOOL_AR, FBCTOOL_LD, _
+		     FBCTOOL_ELF2HUNK
+			path = "GG:bin/" + fbctoolTB(tool).name
 			if( hFileExists( path ) = FALSE ) then path = ""
-		end if
-	#endif
+		end select
+	end if
 
 	if( len( path ) = 0 ) then
 		#if defined( __FB_HAIKU__ )
@@ -512,10 +513,13 @@ function fbcRunBin _
 	dim as integer was_handled
 	result = fbcRiscosHostRunTool( tool, path, ln, was_handled )
 	if( was_handled = FALSE ) then
-		'' Always use exec() on Unix hosts or for standalone because
-		'' - Unix exec() searches PATH on those hosts, so shell() isn't needed,
-		'' - standalone doesn't use system-wide tools.
-		#if defined( __FB_UNIX__ ) or defined( ENABLE_STANDALONE )
+		#if defined( __FB_AMIGA__ )
+			'' GCC-Pack tools and their assigns belong to AmigaDOS. Let the
+			'' native Shell parse the command and inherit its GCC tool path.
+			result = shell( path + " " + ln )
+		#elseif defined( __FB_UNIX__ ) or defined( ENABLE_STANDALONE )
+			'' Unix exec() searches PATH there, and standalone doesn't use
+			'' system-wide tools.
 			result = exec( path, ln )
 		#else
 			'' Found at bin/?

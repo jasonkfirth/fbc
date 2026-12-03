@@ -74,8 +74,11 @@ private function fbcAmigaPlatformAddCCompilerCpuOptions( byref ccline as string 
 	'' Host cross GCC supplies newlib; native GCC-Pack uses static Libnix.
 	ccline += "-m68020 -msoft-float -fno-common "
 	#if defined(__FB_AMIGA__)
-		'' Native GCC-Pack provides the static Libnix startup and C library.
-		ccline += "-noixemul "
+		'' GCC-Pack keeps cc1 and collect2 below GG:lib/gcc-lib. Its assembler
+		'' is in GG:bin, which the installed Shell PATH already includes.
+		'' -noixemul affects library selection only; GCC 2.95 must not pass it
+		'' through the C frontend while compiling an object.
+		ccline += "-B GG:lib/gcc-lib/ "
 	#endif
 	function = TRUE
 end function
@@ -128,6 +131,10 @@ end sub
 private sub fbcAmigaPlatformAddLinkerFrameworks( byref ldcline as string )
 	if( fbcAmigaPlatformIsSelected( ) ) then
 		ldcline += " -m68020 -msoft-float"
+		#if defined(__FB_AMIGA__)
+			'' Select collect2 from GCC-Pack and link against its static Libnix.
+			ldcline += " -B GG:lib/gcc-lib/ -noixemul"
+		#endif
 	end if
 end sub
 

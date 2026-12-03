@@ -266,6 +266,10 @@ end sub
 
 function fbcPlatformCompilesDirectlyToObject( ) as integer
 	select case as const fbGetOption( FB_COMPOPT_TARGET )
+	case FB_COMPTARGET_AMIGA
+		'' Keep GCC-Pack's C-to-object compile inside its GCC driver. Its
+		'' native assembler and linker are selected from the same GG:bin tree.
+		return TRUE
 	case FB_COMPTARGET_WINCE
 		return fbcWincePlatformCompilesDirectlyToObject( )
 	end select

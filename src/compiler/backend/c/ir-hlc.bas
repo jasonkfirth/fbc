@@ -3204,6 +3204,10 @@ private function _emitBegin( ) as integer
 	end if
 	if( fbIs64bit( ) ) then
 		hWriteLine( "typedef struct { char *data; int64 len; int64 size; } FBSTRING;", TRUE )
+	elseif( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_AMIGA ) then
+		'' GCC-Pack 2.95 loops on the int32 typedefs inside FBSTRING. C int is
+		'' 32 bits on Amiga m68k and preserves the runtime descriptor layout.
+		hWriteLine( "typedef struct { char *data; int len; int size; } FBSTRING;", TRUE )
 	else
 		hWriteLine( "typedef struct { char *data; int32 len; int32 size; } FBSTRING;", TRUE )
 	end if

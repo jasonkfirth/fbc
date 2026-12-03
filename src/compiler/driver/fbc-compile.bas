@@ -487,6 +487,12 @@ end function
 private function hCompileStage2Module( byval module as FBCIOFILE ptr ) as integer
 	dim as string ln, asmfile, llvmtargettriple
 	dim as integer directtoobj = hCompileStage2DirectlyToObj( )
+	dim as integer isLegacyAmigaGcc = FALSE
+	#if defined( __FB_AMIGA__ )
+		'' GCC-Pack 1.0 ships GCC 2.95.3, which predates the newer FP,
+		'' signed-overflow, and unwind switches used by current GCC releases.
+		isLegacyAmigaGcc = (fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_AMIGA)
+	#endif
 
 	asmfile = hGetAsmName( module, 2 )
 	if( directtoobj ) then
@@ -642,15 +648,17 @@ private function hCompileStage2Module( byval module as FBCIOFILE ptr ) as intege
 			ln += "-fno-ident "
 		end select
 
-		'' The rtlib sets its own rounding mode, don't let gcc make assumptions.
-		'' (Should this be skipped for ARM rather than Android?)
-		if( fbGetOption( FB_COMPOPT_TARGET ) <> FB_COMPTARGET_JS andalso _
-		    fbGetOption( FB_COMPOPT_TARGET ) <> FB_COMPTARGET_ANDROID ) then
-			ln += "-frounding-math "
-		end if
+		if( isLegacyAmigaGcc = FALSE ) then
+			'' The rtlib sets its own rounding mode, don't let gcc make assumptions.
+			'' (Should this be skipped for ARM rather than Android?)
+			if( fbGetOption( FB_COMPOPT_TARGET ) <> FB_COMPTARGET_JS andalso _
+			    fbGetOption( FB_COMPOPT_TARGET ) <> FB_COMPTARGET_ANDROID ) then
+				ln += "-frounding-math "
+			end if
 
-		'' ?
-		ln += "-fno-math-errno "
+			ln += "-fno-math-errno "
+			ln += "-fwrapv "
+		end if
 
 		'' Note: we shouldn't use some options like e.g. -ffast-math, because
 		'' they cause incompatibilities with the ASM backend. For example:
@@ -660,18 +668,20 @@ private function hCompileStage2Module( byval module as FBCIOFILE ptr ) as intege
 		'' subtraction, however with the C backend with, gcc -ffast-math
 		'' optimizes out the subtraction (even under -O0) and inserts 0 instead.
 
-		'' Define signed integer overflow
-		ln += "-fwrapv "
+		'' Avoid gcc exception handling bloat.
+		ln += "-fno-exceptions "
 
-		'' Avoid gcc exception handling bloat
-		ln += "-fno-exceptions -fno-asynchronous-unwind-tables "
+		if( isLegacyAmigaGcc = FALSE ) then
+			ln += "-fno-asynchronous-unwind-tables "
 
-		'' But enable unwind-tables on x64, these GREATLY increase the accuracy of
-		'' debuggers and crash tools across platforms for minimal overhead
-		if( (ism64Target = TRUE) or (fbGetOption( FB_COMPOPT_UNWINDINFO ) = TRUE) ) then
-			ln += "-funwind-tables "
-		else
-			ln += "-fno-unwind-tables "
+			'' Newer GCC can enable unwind tables on x64 or when requested.
+			'' GCC-Pack's older compiler keeps its default instead.
+			if( (ism64Target = TRUE) or _
+			    (fbGetOption( FB_COMPOPT_UNWINDINFO ) = TRUE) ) then
+				ln += "-funwind-tables "
+			else
+				ln += "-fno-unwind-tables "
+			end if
 		end if
 
 		'' Keep pointer compatibility diagnostics enabled. Call lowering must

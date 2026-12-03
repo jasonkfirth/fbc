@@ -1,10 +1,11 @@
 # Tiko odd platform patches
 
-These patches target the Tiko Editor 1.3.2 source archive. Apply the seven
+These patches target the Tiko Editor 1.3.2 source archive. Apply the eight
 patches from the extracted `Tiko-Editor-1.3.2` directory, in this order:
 
 ```sh
 patch --binary -p1 < /path/to/odd-platform-window-places.patch
+patch --binary -p1 < /path/to/odd-platform-volume-startup.patch
 patch --binary -p1 < /path/to/odd-platform-gfxlib-resize.patch
 patch --binary -p1 < /path/to/odd-platform-gfx2-build.patch
 patch --binary -p1 < /path/to/odd-platform-amigados-launch.patch
@@ -19,9 +20,10 @@ size gadget and resize callback.
 
 The first patch sizes fixed windows from the public display, uses
 `FB.GET_WINDOW_METRICS` for the active client area across all four targets,
-handles AmigaDOS volume
-roots in the file picker and build/run paths, provides OS-specific Places, and
-sets usable startup sizes for RISC OS and Windows CE.
+handles AmigaDOS volume roots in the file picker and build/run paths, provides
+OS-specific Places, and sets usable startup sizes for RISC OS and Windows CE.
+The volume-startup patch preserves AmigaDOS, AROS, and RISC OS volume paths
+when Tiko receives an initial file on its command line.
 
 ## Graphics support on the odd-platform targets
 

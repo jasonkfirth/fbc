@@ -44,10 +44,15 @@
 #define AMIGA_F5_WAIT_TICKS 6000         /* Two minutes at 50 DOS ticks per second. */
 #define AMIGA_F5_TIMEOUT_POLLS 150       /* 150 polls x 100 ticks gives five minutes. */
 #define AMIGA_F5_POLL_TICKS 100          /* Poll the sample marker every two seconds. */
+#define AMIGA_TIKO_CHILD_STACK_SIZE 1048576UL /* 1 MiB for the IDE child process. */
+#define AMIGA_FBC_CHILD_STACK_SIZE 8388608UL  /* 8 MiB for compiler and GCC. */
 
 struct GfxBase *GfxBase;
 static const char *amiga_child_program;
 static const char *amiga_child_arguments;
+static const char *amiga_child_system_command;
+static int amiga_child_run_system;
+static ULONG amiga_child_stack_size = AMIGA_TIKO_CHILD_STACK_SIZE;
 
 static void write_test_marker(const char *path, const char *value)
 {
@@ -57,10 +62,26 @@ static void write_test_marker(const char *path, const char *value)
     Close(output);
 }
 
+static int amiga_child_returned_successfully(void)
+{
+    char result[5];
+    BPTR input = Open((CONST_STRPTR)"Tiko:amiga-f5-child-returned",
+                      MODE_OLDFILE);
+    LONG bytes_read;
+
+    if (input == 0) return 0;
+    bytes_read = Read(input, (APTR)result, sizeof(result));
+    Close(input);
+    return bytes_read == (LONG)sizeof(result) &&
+        memcmp(result, "rc=0\n", sizeof(result)) == 0;
+}
+
 static int amiga_set_fbc_environment_variables(void)
 {
     static const char gcc_path[] = "GG:bin/gcc";
     static const char hunk_path[] = "GG:bin/elf2hunk";
+    static const char tool_path[] = "GG:bin";
+    static const char compiler_path[] = "GG:bin";
     BPTR hunk_converter;
 
     if (!SetVar((CONST_STRPTR)"GCC", (CONST_STRPTR)gcc_path,
@@ -71,6 +92,20 @@ static int amiga_set_fbc_environment_variables(void)
     if (!SetVar((CONST_STRPTR)"GCC", (CONST_STRPTR)gcc_path,
                 sizeof(gcc_path) - 1, GVF_LOCAL_ONLY)) {
         write_test_marker("Tiko:amiga-f5-gcc-local-env-failed", "failed\n");
+        return 0;
+    }
+    if (!SetVar((CONST_STRPTR)"PATH", (CONST_STRPTR)tool_path,
+                sizeof(tool_path) - 1, GVF_GLOBAL_ONLY) ||
+        !SetVar((CONST_STRPTR)"PATH", (CONST_STRPTR)tool_path,
+                sizeof(tool_path) - 1, GVF_LOCAL_ONLY)) {
+        write_test_marker("Tiko:amiga-f5-path-env-failed", "failed\n");
+        return 0;
+    }
+    if (!SetVar((CONST_STRPTR)"COMPILER_PATH", (CONST_STRPTR)compiler_path,
+                sizeof(compiler_path) - 1, GVF_GLOBAL_ONLY) ||
+        !SetVar((CONST_STRPTR)"COMPILER_PATH", (CONST_STRPTR)compiler_path,
+                sizeof(compiler_path) - 1, GVF_LOCAL_ONLY)) {
+        write_test_marker("Tiko:amiga-f5-compiler-path-env-failed", "failed\n");
         return 0;
     }
     write_test_marker("Tiko:amiga-f5-gcc-env-set", "set\n");
@@ -101,8 +136,10 @@ static int amiga_prepare_fbc_environment(void)
         write_test_marker("Tiko:amiga-f5-gcc-root-lock-failed", "failed\n");
         return 0;
     }
-    if (!AssignLock((CONST_STRPTR)"GG", toolchain_directory)) {
-        UnLock(toolchain_directory);
+    UnLock(toolchain_directory);
+
+    /* GCC starts as and ld in child processes that must resolve GG: too. */
+    if (!AssignPath((CONST_STRPTR)"GG", (CONST_STRPTR)"SYS:GG")) {
         write_test_marker("Tiko:amiga-f5-gcc-assign-failed", "failed\n");
         return 0;
     }
@@ -110,9 +147,27 @@ static int amiga_prepare_fbc_environment(void)
     return amiga_set_fbc_environment_variables();
 }
 
+static int amiga_add_gcc_bin_to_cli_path(void)
+{
+    BPTR input = Open((CONST_STRPTR)"NIL:", MODE_OLDFILE);
+    LONG result;
+
+    if (input == 0) return 0;
+    /* The Shell path is inherited by GCC's nested assembler process. */
+    result = Execute((CONST_STRPTR)"Path GG:bin ADD", 0, input);
+    Close(input);
+    return result != 0;
+}
+
 static LONG amiga_run_child_program(void)
 {
     struct CommandLineInterface *cli = Cli();
+    struct TagItem system_tags[] = {
+        { SYS_Input, 0 },
+        { SYS_Output, 0 },
+        { SYS_Asynch, FALSE },
+        { TAG_DONE, 0 }
+    };
     BPTR previous_module = 0;
     BPTR segment;
     BPTR program_directory;
@@ -123,6 +178,20 @@ static LONG amiga_run_child_program(void)
     write_test_marker("Tiko:amiga-f5-child-entered", "entered\n");
     if (!amiga_set_fbc_environment_variables())
         return 20;
+    /* Path is CLI-local, so add GG:bin in the process that invokes GCC. */
+    if (!amiga_add_gcc_bin_to_cli_path()) {
+        write_test_marker("Tiko:amiga-f5-gcc-path-failed", "failed\n");
+        return 20;
+    }
+    if (amiga_child_run_system) {
+        system_tags[0].ti_Data = (ULONG)Input();
+        system_tags[1].ti_Data = (ULONG)Output();
+        result = SystemTagList((CONST_STRPTR)amiga_child_system_command,
+                               system_tags);
+        write_test_marker("Tiko:amiga-f5-child-returned",
+            result == 0 ? "rc=0\n" : "rc=nonzero\n");
+        return result;
+    }
     segment = LoadSeg((CONST_STRPTR)amiga_child_program);
     if (segment == 0) {
         write_test_marker("Tiko:amiga-f5-child-load-failed", "load failed\n");
@@ -142,7 +211,7 @@ static LONG amiga_run_child_program(void)
         cli->cli_Module = segment;
     }
 
-    result = RunCommand(segment, 1048576,
+    result = RunCommand(segment, amiga_child_stack_size,
         (CONST_STRPTR)amiga_child_arguments,
         (LONG)strlen(amiga_child_arguments));
     write_test_marker("Tiko:amiga-f5-child-returned",
@@ -273,8 +342,25 @@ int main(int argc, char **argv)
     static const char terminal_arguments[] = "terminal-f5.bas\n";
     static const char compiler_version_arguments[] = "-version\n";
     static const char compiler_compile_arguments[] =
-        "-prefix Tiko:toolchains/FreeBASIC-1.20.6 -x "
+		"-v -Wc -v -prefix Tiko:toolchains/FreeBASIC-1.20.6 -x "
         "Tiko:amiga-fbc-probe Tiko:terminal-f5.bas\n";
+    static const char gcc_compile_arguments[] =
+        "-B GG:lib/gcc-lib/ -m68020 -msoft-float -fno-common "
+        "-c -nostdlib -nostdinc -Wall "
+        "-Werror-implicit-function-declaration -O0 "
+        "-fno-strict-aliasing -fno-exceptions "
+        "\"Tiko:amiga-gcc-probe.c\" -o "
+        "\"Tiko:amiga-gcc-probe.o\" -v\n";
+    static const char gcc_system_command[] =
+        "\"GG:bin/gcc\" \"-m68020\" \"-msoft-float\" \"-fno-common\" "
+        "\"-B\" \"GG:lib/gcc-lib/\" \"-c\" \"-nostdlib\" "
+        "\"-nostdinc\" \"-Wall\" \"-Werror-implicit-function-declaration\" "
+        "\"-O0\" \"-fno-strict-aliasing\" \"-fno-exceptions\" "
+        "\"Tiko:amiga-gcc-probe.c\" \"-o\" "
+        "\"Tiko:amiga-gcc-probe.o\" \"-v\"";
+    static const char assembler_arguments[] =
+        "-o Tiko:amiga-gcc-probe.o "
+        "Tiko:amiga-gcc-probe.s\n";
     static const char resize_arguments[] = "\n";
     struct GfxBase *graphics_base;
     struct Process *tiko_process;
@@ -321,10 +407,29 @@ int main(int argc, char **argv)
         amiga_child_program = compiler_path;
         amiga_child_arguments = compiler_compile_arguments;
         compiler_probe_only = 1;
+    } else if (strcmp(mode, "gcc-direct") == 0) {
+        marker_path = "Tiko:amiga-gcc-probe-complete";
+        program_path = "GG:bin/gcc";
+        amiga_child_program = program_path;
+        amiga_child_arguments = gcc_compile_arguments;
+        compiler_probe_only = 1;
+    } else if (strcmp(mode, "gcc-system") == 0) {
+        marker_path = "Tiko:amiga-gcc-probe-complete";
+        amiga_child_system_command = gcc_system_command;
+        amiga_child_run_system = 1;
+        compiler_probe_only = 1;
+    } else if (strcmp(mode, "as-direct") == 0) {
+        marker_path = "Tiko:amiga-gcc-probe-complete";
+        program_path = "GG:bin/as";
+        amiga_child_program = program_path;
+        amiga_child_arguments = assembler_arguments;
+        compiler_probe_only = 1;
     } else {
         write_test_marker("Tiko:amiga-f5-mode-invalid", "invalid\n");
         return 20;
     }
+    if (compiler_probe_only)
+        amiga_child_stack_size = AMIGA_FBC_CHILD_STACK_SIZE;
     if (strcmp(mode, "gfxlib") == 0)
         amiga_child_program = program_path;
 
@@ -340,6 +445,18 @@ int main(int argc, char **argv)
         return 20;
     }
     DeleteFile((CONST_STRPTR)marker_path);
+    DeleteFile((CONST_STRPTR)"Tiko:amiga-f5-child-created");
+    DeleteFile((CONST_STRPTR)"Tiko:amiga-f5-child-entered");
+    DeleteFile((CONST_STRPTR)"Tiko:amiga-f5-child-returned");
+    DeleteFile((CONST_STRPTR)"Tiko:amiga-f5-child-load-failed");
+    if (strcmp(mode, "fbc-compile") == 0)
+        DeleteFile((CONST_STRPTR)"Tiko:amiga-fbc-probe");
+    if (strcmp(mode, "gcc-direct") == 0)
+        DeleteFile((CONST_STRPTR)"Tiko:amiga-gcc-probe.o");
+    if (strcmp(mode, "gcc-system") == 0)
+        DeleteFile((CONST_STRPTR)"Tiko:amiga-gcc-probe.o");
+    if (strcmp(mode, "as-direct") == 0)
+        DeleteFile((CONST_STRPTR)"Tiko:amiga-gcc-probe.o");
 
     SetVar((CONST_STRPTR)"FB_GFX_AMIGA_DEBUG", (CONST_STRPTR)"1", 1,
         GVF_GLOBAL_ONLY);
@@ -371,7 +488,7 @@ int main(int argc, char **argv)
     tiko_process = CreateNewProcTags(
         NP_Entry, (ULONG)amiga_run_child_program,
         NP_Cli, DOSTRUE,
-        NP_StackSize, 1048576,
+        NP_StackSize, amiga_child_stack_size,
         NP_CurrentDir, (ULONG)tiko_directory,
         NP_Input, (ULONG)child_input,
         NP_Output, (ULONG)child_output,
@@ -399,6 +516,46 @@ int main(int argc, char **argv)
                                SHARED_LOCK);
             if (marker != 0) {
                 UnLock(marker);
+                if (!amiga_child_returned_successfully()) {
+                    write_test_marker(marker_path, "failed\n");
+                    return 20;
+                }
+                if (strcmp(mode, "fbc-compile") == 0) {
+                    BPTR executable = Lock((CONST_STRPTR)"Tiko:amiga-fbc-probe",
+                                           SHARED_LOCK);
+                    if (executable == 0) {
+                        write_test_marker(marker_path, "failed\n");
+                        return 20;
+                    }
+                    UnLock(executable);
+                }
+                if (strcmp(mode, "gcc-direct") == 0) {
+                    BPTR object = Lock((CONST_STRPTR)"Tiko:amiga-gcc-probe.o",
+                                       SHARED_LOCK);
+                    if (object == 0) {
+                        write_test_marker(marker_path, "failed\n");
+                        return 20;
+                    }
+                    UnLock(object);
+                }
+                if (strcmp(mode, "gcc-system") == 0) {
+                    BPTR object = Lock((CONST_STRPTR)"Tiko:amiga-gcc-probe.o",
+                                       SHARED_LOCK);
+                    if (object == 0) {
+                        write_test_marker(marker_path, "failed\n");
+                        return 20;
+                    }
+                    UnLock(object);
+                }
+                if (strcmp(mode, "as-direct") == 0) {
+                    BPTR object = Lock((CONST_STRPTR)"Tiko:amiga-gcc-probe.o",
+                                       SHARED_LOCK);
+                    if (object == 0) {
+                        write_test_marker(marker_path, "failed\n");
+                        return 20;
+                    }
+                    UnLock(object);
+                }
                 write_test_marker(marker_path, "completed\n");
                 return 0;
             }
