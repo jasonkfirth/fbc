@@ -22,6 +22,9 @@ declare sub fbSemanticModelStatementIifInput( )
 declare sub fbSemanticModelStatementExpressionMissing( )
 declare function fbSemanticModelConstructBegin( byval token as integer ) as longint
 declare sub fbSemanticModelConstructEnd( byval identity as longint, byref ending as LEX_LOCATION )
+declare sub fbSemanticModelWithReceiverInput _
+	( byval construct as longint, byval expression as longint, byval receiver_base as FBSYMBOL ptr, _
+	  byval is_pointer as integer, byval lexical_scope as FBSYMBOL ptr )
 declare sub fbSemanticModelAssociateStatement( byref domain as const string, byval subject as longint, byval statement as longint = 0 )
 declare sub fbSemanticModelStatementOperation( byref operation as const string )
 declare sub fbSemanticModelNamespaceDeclaration _

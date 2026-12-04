@@ -47,6 +47,11 @@ declare sub fbSemanticModelExportExpressionSource(byval node as ASTNODE ptr, byv
 declare sub fbSemanticModelExportBoundExpression(byval node as ASTNODE ptr, byval identity as longint)
 declare sub fbSemanticModelExportSizeQuerySources(byval node as ASTNODE ptr, byval identity as longint)
 declare function fbSemanticModelExpressionCheckpoint( ) as longint
+' These checkpoints enclose one parsed initializer before AST lowering changes its roots.
+declare function fbSemanticModelInitializerDetailCheckpoint( ) as longint
+declare sub fbSemanticModelDeclarationInitializer(byval subject as FBSYMBOL ptr, byref kind as const string, _
+	byval first_checkpoint as longint, byval last_checkpoint as longint, byval root_expression as longint, _
+	byval first_binding as longint, byval last_binding as longint, byval first_detail as longint, byval last_detail as longint)
 declare sub fbSemanticModelUnevaluatedQuery(byval checkpoint as longint, byref query_kind as const string)
 declare function fbSemanticModelCaptureOperands _
 	( byval left_expr as ASTNODE ptr, byval right_expr as ASTNODE ptr, byref kind as const string, _

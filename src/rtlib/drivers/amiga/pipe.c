@@ -74,6 +74,17 @@ struct AMIGA_PIPE {
 static AMIGA_PIPE *pipes;
 int fb_hAmigaRegisterHandle(unsigned long handle, int flags);
 
+/* GCC-Pack's Libnix headers predate the POSIX strnlen() declaration. The
+   explicit bound keeps command validation independent of the C library. */
+static size_t fb_hAmigaPipeStringLength(const char *text, size_t limit)
+{
+    size_t length = 0;
+
+    while (length < limit && text[length] != '\0')
+        ++length;
+    return length;
+}
+
 static struct DosPacket *pending_packet(struct List *list)
 {
     struct Message *message = (struct Message *)list->lh_Head;
@@ -207,7 +218,8 @@ FILE *fb_hAmigaPipeOpen(const char *command, const char *mode)
     BPTR parent_handle;
 
     if (command == NULL || mode == NULL || (*mode != 'r' && *mode != 'w')) return NULL;
-    length = strnlen(command, AMIGA_PIPE_COMMAND_BYTES + 1U);
+    length = fb_hAmigaPipeStringLength(command,
+        AMIGA_PIPE_COMMAND_BYTES + 1U);
     if (length == 0 || length > AMIGA_PIPE_COMMAND_BYTES) { errno = EINVAL; return NULL; }
     pipe = calloc(1, sizeof(*pipe));
     if (pipe == NULL) return NULL;

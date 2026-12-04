@@ -44,11 +44,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Keep enough client area for the editor's menu, tabs, and sidebar. */
-#define AMIGA_MINIMUM_WINDOW_WIDTH 640
-#define AMIGA_MINIMUM_WINDOW_HEIGHT 480
-/* Keep a small resize allowance for windows smaller than the normal UI. */
-#define AMIGA_MINIMUM_RESIZE_WINDOW_MARGIN 16
+/* Reserve enough private-screen area for ordinary size-gadget drags. */
+#define AMIGA_RESIZE_SCREEN_MARGIN 16
+/* A valid Amiga display database contains far fewer than 256 mode IDs. */
+#define AMIGA_DISPLAY_MODE_LIMIT 256U
 
 /* Classic library-vector inlines obtain their base from these globals.
    This module owns them, and every display/input call stays inside their
@@ -60,9 +59,15 @@ FB_AMIGA_GFX_STATE fb_amiga_gfx;
 
 static int amiga_open_libraries(void)
 {
+    fb_amigaGfxDebug("opening intuition.library v39");
     IntuitionBase = (struct IntuitionBase *)OpenLibrary("intuition.library", 39);
+    fb_amigaGfxDebug("intuition.library=%p", IntuitionBase);
+    fb_amigaGfxDebug("opening graphics.library v39");
     GfxBase = (struct GfxBase *)OpenLibrary("graphics.library", 39);
+    fb_amigaGfxDebug("graphics.library=%p", GfxBase);
+    fb_amigaGfxDebug("opening cybergraphics.library v41");
     CyberGfxBase = OpenLibrary("cybergraphics.library", 41);
+    fb_amigaGfxDebug("cybergraphics.library=%p", CyberGfxBase);
     fb_amigaGfxDebug("libraries intuition=%p graphics=%p cyber=%p", IntuitionBase, GfxBase, CyberGfxBase);
     return IntuitionBase != NULL && GfxBase != NULL;
 }
@@ -504,8 +509,9 @@ static ULONG amiga_select_mode(int width, int height, int depth)
     };
     ULONG mode = BestModeIDA(tags), candidate = (ULONG)INVALID_ID;
     ULONG monitor = mode & MONITOR_ID_MASK, length;
+    ULONG visited_modes[AMIGA_DISPLAY_MODE_LIMIT];
     int max_width = 0, max_height = 0;
-    unsigned int count;
+    unsigned int count, visited_index;
 
     if (mode == (ULONG)INVALID_ID) return mode;
     length = GetDisplayInfoData(NULL, (UBYTE *)&dimensions,
@@ -519,12 +525,15 @@ static ULONG amiga_select_mode(int width, int height, int depth)
        exceed every physical mode. Keep the requested virtual bitmap, but
        bound the desired display dimensions to this monitor's actual modes.
        Nominal dimensions continue to describe the original aspect ratio. */
-    for (count = 0; count < 65536U; ++count) {
-        /* Normal display databases are much smaller; bound a corrupt or
-           repeating enumeration without keeping an allocation-sized list. */
+    for (count = 0; count < AMIGA_DISPLAY_MODE_LIMIT; ++count) {
+        /* Detect a multi-mode cycle as well as a corrupt, unbounded list. */
         ULONG next = NextDisplayInfo(candidate);
         int nominal_width, nominal_height;
         if (next == (ULONG)INVALID_ID || next == candidate) break;
+        for (visited_index = 0; visited_index < count; ++visited_index)
+            if (visited_modes[visited_index] == next) break;
+        if (visited_index != count) break;
+        visited_modes[count] = next;
         candidate = next;
         if ((candidate & MONITOR_ID_MASK) != monitor) continue;
         length = GetDisplayInfoData(NULL, (UBYTE *)&display,
@@ -668,13 +677,12 @@ int fb_amigaGfxDisplayInit(const char *title, int width, int height,
         if (screen_width > SHRT_MAX || screen_height > SHRT_MAX)
             goto fail;
         if (resizable) {
-            /* The private screen must leave room for Intuition to grow the
-               window. Half a client area gives ordinary editor windows a
-               useful range without doubling the chip-memory allocation. */
+            /* Leave room for Intuition to grow the window without doubling
+               the chip-memory allocation used by the requested framebuffer. */
             resize_margin_width = MAX(width / 2,
-                AMIGA_MINIMUM_RESIZE_WINDOW_MARGIN);
+                AMIGA_RESIZE_SCREEN_MARGIN);
             resize_margin_height = MAX(height / 2,
-                AMIGA_MINIMUM_RESIZE_WINDOW_MARGIN);
+                AMIGA_RESIZE_SCREEN_MARGIN);
             if (screen_width <= SHRT_MAX - resize_margin_width)
                 screen_width += resize_margin_width;
             if (screen_height <= SHRT_MAX - resize_margin_height)
@@ -691,8 +699,9 @@ int fb_amigaGfxDisplayInit(const char *title, int width, int height,
         if (fb_amiga_gfx.screen == NULL) goto fail;
     }
 
-    minimum_width = MIN(requested_width, AMIGA_MINIMUM_WINDOW_WIDTH) + border_width;
-    minimum_height = MIN(requested_height, AMIGA_MINIMUM_WINDOW_HEIGHT) + border_height;
+    /* Intuition's outer minimum must preserve a positive client area. */
+    minimum_width = border_width + 1;
+    minimum_height = border_height + 1;
     if (minimum_width > fb_amiga_gfx.screen->Width)
         minimum_width = fb_amiga_gfx.screen->Width;
     if (minimum_height > fb_amiga_gfx.screen->Height)
@@ -700,15 +709,12 @@ int fb_amigaGfxDisplayInit(const char *title, int width, int height,
     maximum_client_width = fb_amiga_gfx.screen->Width - border_width;
     maximum_client_height = fb_amiga_gfx.screen->Height - border_height;
     if (resizable && !borderless) {
-        if (maximum_client_width > AMIGA_MINIMUM_RESIZE_WINDOW_MARGIN &&
-            window_width > maximum_client_width - AMIGA_MINIMUM_RESIZE_WINDOW_MARGIN)
-            window_width = maximum_client_width - AMIGA_MINIMUM_RESIZE_WINDOW_MARGIN;
-        if (maximum_client_height > AMIGA_MINIMUM_RESIZE_WINDOW_MARGIN &&
-            window_height > maximum_client_height - AMIGA_MINIMUM_RESIZE_WINDOW_MARGIN)
-            window_height = maximum_client_height - AMIGA_MINIMUM_RESIZE_WINDOW_MARGIN;
-        if (window_width < MIN(requested_width, AMIGA_MINIMUM_WINDOW_WIDTH) ||
-            window_height < MIN(requested_height, AMIGA_MINIMUM_WINDOW_HEIGHT))
-            goto fail;
+        if (maximum_client_width > AMIGA_RESIZE_SCREEN_MARGIN &&
+            window_width > maximum_client_width - AMIGA_RESIZE_SCREEN_MARGIN)
+            window_width = maximum_client_width - AMIGA_RESIZE_SCREEN_MARGIN;
+        if (maximum_client_height > AMIGA_RESIZE_SCREEN_MARGIN &&
+            window_height > maximum_client_height - AMIGA_RESIZE_SCREEN_MARGIN)
+            window_height = maximum_client_height - AMIGA_RESIZE_SCREEN_MARGIN;
     }
     window_tags[0].ti_Data = (ULONG)fb_amiga_gfx.screen;
     window_tags[1].ti_Data = (ULONG)window_width;
@@ -764,10 +770,8 @@ int fb_amigaGfxDisplayInit(const char *title, int width, int height,
         fb_amiga_gfx.window->BorderLeft, fb_amiga_gfx.window->BorderTop,
         fb_amiga_gfx.window->BorderRight, fb_amiga_gfx.window->BorderBottom,
         fb_amiga_gfx.window->Flags);
-    if (actual_width <= 0 || actual_height <= 0 ||
-        actual_width < MIN(requested_width, AMIGA_MINIMUM_WINDOW_WIDTH) ||
-        actual_height < MIN(requested_height, AMIGA_MINIMUM_WINDOW_HEIGHT)) {
-        fb_amigaGfxDebug("auto-adjusted window is below its minimum client size");
+    if (actual_width <= 0 || actual_height <= 0) {
+        fb_amigaGfxDebug("Intuition returned an empty client area");
         goto fail;
     }
     if (actual_width != requested_width || actual_height != requested_height) {

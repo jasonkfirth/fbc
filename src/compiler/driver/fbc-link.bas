@@ -1424,6 +1424,10 @@ sub fbcDriverSetDefaultLibPaths( )
 	case FB_COMPTARGET_ANDROID
 		'' We don't pass -lgcc to ld (it's probably not called libgcc)
 		exit select
+	case FB_COMPTARGET_AMIGA
+		'' GCC-Pack's driver specs resolve libgcc, and AmigaOS does not use
+		'' a Unix-style shared libstdc++. Avoid probing these paths via pipes.
+		exit select
 	case FB_COMPTARGET_JS
 		'' We let emcc handle linking
 		exit select

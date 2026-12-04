@@ -71,13 +71,11 @@ private function fbcAmigaPlatformAddCCompilerCpuOptions( byref ccline as string 
 	end if
 
 	'' The compiler and every runtime archive use the same soft-float multilib.
-	'' Host cross GCC supplies newlib; native GCC-Pack uses static Libnix.
+	'' Host cross GCC supplies newlib; GCC-Pack uses its native CRT.
 	ccline += "-m68020 -msoft-float -fno-common "
 	#if defined(__FB_AMIGA__)
 		'' GCC-Pack keeps cc1 and collect2 below GG:lib/gcc-lib. Its assembler
 		'' is in GG:bin, which the installed Shell PATH already includes.
-		'' -noixemul affects library selection only; GCC 2.95 must not pass it
-		'' through the C frontend while compiling an object.
 		ccline += "-B GG:lib/gcc-lib/ "
 	#endif
 	function = TRUE
@@ -132,8 +130,10 @@ private sub fbcAmigaPlatformAddLinkerFrameworks( byref ldcline as string )
 	if( fbcAmigaPlatformIsSelected( ) ) then
 		ldcline += " -m68020 -msoft-float"
 		#if defined(__FB_AMIGA__)
-			'' Select collect2 from GCC-Pack and link against its static Libnix.
-			ldcline += " -B GG:lib/gcc-lib/ -noixemul"
+			'' The native package's a.out runtime uses the GCC-Pack default
+			'' ixemul CRT. Mixing it with Libnix pulls in duplicate file
+			'' routines and leaves ixemul symbols unresolved.
+			ldcline += " -B GG:lib/gcc-lib/"
 		#endif
 	end if
 end sub

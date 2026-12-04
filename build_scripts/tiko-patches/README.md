@@ -90,15 +90,17 @@ source and output names, matching the AmigaDOS command-line format.
 AROS builds select the `aros` compiler target unless the profile already chooses
 one. This keeps paths with spaces intact, preserves session and temporary files
 on volume roots, avoids POSIX command separators, and uses native compiler log
-redirection (`>` on AROS and `*>` on AmigaOS). The AROS Shell does not support
-the AmigaOS `*>` operator. It uses `T:` for temporary scripts when no temporary
-directory is configured and gives the compiler and F5 console a 1 MiB CLI stack,
-matching the AROS package smoke setup. The matching FreeBASIC runtime changes are
-in `src/gfxlib2`.
+redirection (`>` on AROS and classic AmigaOS 3.1). The AmigaOS 3.1 Shell passes
+`*>` through as an argument, so FBC output uses `>` on both systems. AROS uses
+`T:` for temporary scripts when no temporary directory is configured and gives
+the compiler and F5 console a 1 MiB CLI stack, matching the AROS package smoke
+setup. The matching FreeBASIC runtime changes are in `src/gfxlib2`.
 
 The Amiga F5 patch checks the selected `-s gui` option on AmigaOS and AROS. F5
 builds console programs in `NewShell`; GUI programs run through a detached CLI
-with input and output redirected to `NIL:`.
+with input and output redirected to `NIL:`. AmigaOS gives GCC-Pack's FBC/GCC
+build process an 8 MiB CLI stack; AROS retains the 1 MiB stack used by its
+package smoke tests.
 
 The native-launch patch opens a RISC OS TaskWindow for console builds and a
 Windows CE command window when the image has `\Windows\cmd.exe`. It passes the
@@ -121,11 +123,26 @@ python3 build_scripts/tiko-patches/package-amiga.py \
   --output-dir out/tiko-odd-platform-final/packages/amiga
 ```
 
-The editor ZIP includes FreeBASIC 1.20.6-1, the matching AmigaOS runtime,
-headers, and GCC-Pack 1.0. GCC-Pack still needs the NDK 3.2R4 installer input
-and the installed Workbench math libraries in `LIBS:`. GCC-Pack installs its
-68020 ixemul runtime during setup; the bundled FreeBASIC runtime links user
-programs with static Libnix.
+The editor ZIP includes FreeBASIC 1.20.6-1, the AmigaOS runtime, headers, and
+GCC-Pack 1.0. GCC-Pack still needs the NDK 3.2R4 installer input and the
+installed Workbench math libraries in `LIBS:`. GCC-Pack installs its 68020
+ixemul runtime during setup. The bundled FreeBASIC compiler links user
+programs against that runtime.
+
+When preparing the compiler ZIP, point `AMIGA_FBC_PREFIX` at the GCC-Pack
+package staging tree. Keep its a.out startup, core runtime and support
+archives. Use the current Amiga gfxlib archives from the cross build. On the
+guest, compile the software floating point comparisons with GCC-Pack and add
+them to the staged `libfbsoftfloat.a` alongside the existing helpers:
+
+```text
+GG:bin/gcc -O2 -m68020 -msoft-float -c softfloat-unordered.c -o unordered.o
+GG:bin/ar rcs libfbsoftfloat.a unordered.o
+```
+
+The source is in `build_scripts/amiga/softfloat-unordered.c`. The host
+`build_scripts/amiga-package-freebasic.sh` builds the LHA and ZIP from the
+resulting tree and the rebuilt native compiler.
 
 The AROS PKG updater replaces the editor executable while preserving the
 package's other files, validates the PKG records, and writes the downloadable
@@ -173,3 +190,22 @@ python3 build_scripts/tiko-patches/package-wince.py \
   --cross-sdk out/wince/packages/compiler/FreeBASIC-1.20.6-r4-wince-arm-cross-linux-x86_64.zip \
   --output-dir out/tiko-odd-platform-final/packages/wince
 ```
+
+## Linux archive package
+
+Compile Tiko with the FreeBASIC compiler installed in the target container, then
+create a target-labelled archive from that local build tree:
+
+```sh
+cd /path/to/tiko-editor
+./_compile.sh
+python3 /path/to/fbc/build_scripts/tiko-patches/package-linux.py \
+  --source-root /path/to/tiko-editor \
+  --output-dir /path/to/fbc/out/tiko/packages/linux/ubuntu/resolute/amd64 \
+  --distro ubuntu --release resolute --arch amd64
+```
+
+The `.tar.xz` contains the executable, runtime assets, settings, notices, and
+an installer. The installed editor uses the system's FreeBASIC compiler for
+F5. The build and F5 smoke run should use the target architecture and an active
+graphics display; console profiles require an available terminal emulator.

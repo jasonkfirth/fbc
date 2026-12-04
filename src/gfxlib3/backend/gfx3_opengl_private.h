@@ -77,10 +77,12 @@
 #define FB_GFX3_OPENGL_PRIMITIVE_POINT 3u
 #define FB_GFX3_OPENGL_PRIMITIVE_RECTANGLE 4u
 /*
-	Small rectangles may join the mixed atomic-winner pass. Larger filled
-	rectangles stay in the instanced raster path to avoid atomics per pixel.
+	The mixed pass dispatches as many lanes for every primitive as the
+	largest primitive needs. Keep rectangles above 512 coverage samples
+	on the dedicated rectangle path so a fill cannot pad a batch of
+	short strokes and points with thousands of idle lanes.
 */
-#define FB_GFX3_OPENGL_PRIMITIVE_RECTANGLE_COVERAGE_LIMIT 4096u
+#define FB_GFX3_OPENGL_PRIMITIVE_RECTANGLE_COVERAGE_LIMIT 512u
 /*
 	One workgroup owns the exact flood queue, so retain a conservative limit.
 	Lane zero discovers spans in gfxlib2 order while the full workgroup writes

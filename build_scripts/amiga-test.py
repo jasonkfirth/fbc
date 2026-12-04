@@ -12,6 +12,7 @@ Responsibilities:
     - snapshot the compiler and target libraries before compiling a matrix
     - preserve compile failures and native process return codes per program
     - stage actual resources in disposable host-directory boot volumes
+    - stage licensed Workbench math libraries for native compiler probes
     - bound guest hangs and preserve reports across interrupted runs
 
 This file intentionally does NOT contain:
@@ -472,6 +473,18 @@ def stage_batch(args, controller, records, batch):
     boot.mkdir(parents=True, exist_ok=True)
     for name in ('C', 'S', 'T', 'ENV', 'LIBS', 'DEVS', 'results', 'jobs', 'inputs'):
         (boot / name).mkdir(exist_ok=True)
+    if args.workbench_libs is not None and any(
+            record.get('native_c_output') for record in records):
+        # GCC-Pack's bundled ixemul opens the Workbench double-precision base
+        # math library even when FreeBASIC links applications with static Libnix.
+        library_names = sorted(path.name for path in args.workbench_libs.glob('mathieee*.library'))
+        for library_name in library_names:
+            source_library = args.workbench_libs / library_name
+            destination_library = boot / 'LIBS' / library_name
+            shutil.copy2(source_library, destination_library)
+            metadata = Path(str(source_library) + '.uaem')
+            if metadata.is_file():
+                shutil.copy2(metadata, Path(str(destination_library) + '.uaem'))
     if args.backend_debug:
         (boot / 'ENV/FB_GFX_AMIGA_DEBUG').write_text('1')
         (boot / 'ENV/SFXLIB_DEBUG').write_text('1')
@@ -684,6 +697,9 @@ def main():
     parser.add_argument('--backend-debug', action='store_true')
     parser.add_argument('--native-compiler', type=Path,
                         help='Also qualify this native compiler in probes mode')
+    parser.add_argument('--workbench-libs', type=Path,
+                        default=os.environ.get('AMIGA_WORKBENCH_LIBS'),
+                        help='Licensed Workbench LIBS directory for native compiler probes')
     parser.add_argument('--accuracy', type=int, choices=(-1, 0, 1), default=0,
                         help='FS-UAE accuracy; 0 permits accelerated CPU execution')
     parser.add_argument('--jit', action='store_true', help='Enable FS-UAE integer CPU JIT')
@@ -700,6 +716,13 @@ def main():
         if args.mode != 'probes' or not args.native_compiler.is_file():
             parser.error('--native-compiler requires probes mode and an existing native binary')
         args.native_compiler = args.native_compiler.resolve()
+        if args.workbench_libs is None:
+            parser.error('--native-compiler requires --workbench-libs or AMIGA_WORKBENCH_LIBS')
+        args.workbench_libs = Path(args.workbench_libs).resolve()
+        if not (args.workbench_libs / 'mathieeedoubbas.library').is_file():
+            parser.error('--workbench-libs must contain mathieeedoubbas.library')
+    elif args.workbench_libs is not None:
+        parser.error('--workbench-libs requires --native-compiler')
     if not args.compile_only:
         if args.kickstart is None or not args.kickstart.is_file(): parser.error('Provide --kickstart or AMIGA_KICKSTART')
         args.kickstart = args.kickstart.resolve()

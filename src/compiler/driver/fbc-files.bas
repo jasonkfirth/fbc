@@ -132,23 +132,28 @@ function fbcDriverGetTempFileTag( ) as string
 	function = tag
 end function
 
-#ifdef __FB_DOS__
-function fbcDriverGetDosTempFileStem _
+function fbcDriverGetShortTempFileStem _
 	( _
 		byref reference as string, _
 		byref key as string _
 	) as string
 
 	''
-	'' Plain DOS does not necessarily provide long filename services.  Keep
-	'' compiler-owned files within the 8.3 limit while retaining the full path
-	'' and per-invocation tag as inputs to the name.
+	'' DOS and classic Amiga filesystems impose short component limits. Keep
+	'' compiler-owned files short while hashing the path, purpose and invocation
+	'' tag so distinct modules and concurrent compiler runs do not collide.
 	''
 	dim as string hashinput = reference + key + fbcDriverGetTempFileTag( )
-	function = hStripFilename( reference ) + _
+	dim as string directory = hStripFilename( reference )
+	if( (len( directory ) = 0) andalso _
+	    (fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_AMIGA) ) then
+		'' AmigaDOS volumes use an assign colon as a path separator.
+		dim as integer volume_separator = instr( reference, ":" )
+		if( volume_separator > 0 ) then directory = left( reference, volume_separator )
+	end if
+	function = directory + _
 		hex( hashHash( strptr( hashinput ) ), 8 )
 end function
-#endif
 
 function fbcDriverCreateFbctinfDirectory( ) as integer
 	if( len( fbc.fbctinfdir ) > 0 ) then
@@ -167,12 +172,19 @@ function fbcDriverCreateFbctinfDirectory( ) as integer
 		#ifdef __FB_DOS__
 			dim as string key = "fbctinf" + ltrim( str( attempt ) )
 			candidate = hStripPath( _
-				fbcDriverGetDosTempFileStem( fbc.outname, key ) _
+				fbcDriverGetShortTempFileStem( fbc.outname, key ) _
 			)
 		#else
-			candidate = candidatebase
-			if( attempt > 0 ) then
-				candidate = candidatebase + "-" + ltrim( str( attempt ) )
+			if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_AMIGA ) then
+				dim as string key = "fbctinf" + ltrim( str( attempt ) )
+				candidate = hStripPath( _
+					fbcDriverGetShortTempFileStem( fbc.outname, key ) _
+				)
+			else
+				candidate = candidatebase
+				if( attempt > 0 ) then
+					candidate = candidatebase + "-" + ltrim( str( attempt ) )
+				end if
 			end if
 		#endif
 
@@ -198,12 +210,18 @@ private sub hUseTemporaryObjfile( byval module as FBCIOFILE ptr )
 
 	dim as string extension = hGetFileExt( *module->objfile )
 	#ifdef __FB_DOS__
-		*module->objfile = fbcDriverGetDosTempFileStem( _
+		*module->objfile = fbcDriverGetShortTempFileStem( _
 			*module->objfile, "object" + ltrim( str( sequence ) ) _
 		) + "." + extension
 	#else
-		*module->objfile = hStripExt( *module->objfile ) + _
-			fbcDriverGetTempFileTag( ) + "." + extension
+		if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_AMIGA ) then
+			*module->objfile = fbcDriverGetShortTempFileStem( _
+				*module->objfile, "object" _
+			) + "." + extension
+		else
+			*module->objfile = hStripExt( *module->objfile ) + _
+				fbcDriverGetTempFileTag( ) + "." + extension
+		end if
 	#endif
 end sub
 
@@ -257,9 +275,9 @@ function fbcDriverPutLdArgsIntoFile( byref ldcline as string ) as integer
 	dim as integer f = any
 
 #ifdef __FB_DOS__
-	'' The DOS stem hashes the output, command, and per-invocation PID/timer tag.
+	'' The short stem hashes the output, command, and per-invocation PID/timer tag.
 	'' fblint: disable-next-line FBL760
-	argsfile = fbcDriverGetDosTempFileStem( fbc.outname, ldcline ) + ".tmp"
+	argsfile = fbcDriverGetShortTempFileStem( fbc.outname, ldcline ) + ".tmp"
 #else
 	'' The per-invocation PID/timer tag separates concurrent and stale files.
 	'' fblint: disable-next-line FBL760

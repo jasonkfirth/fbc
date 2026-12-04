@@ -18,9 +18,10 @@ This file intentionally does NOT contain:
     - FreeBASIC arithmetic implementations or disk-based Amiga math libraries
 
 The pinned SDK supplies arithmetic through mathieee*.library and omits those
-operations from libgcc. GCC's original lb1sf68.S supplies CPU arithmetic; the
-SDK's verified xfpgnulib objects supply bit-based format and integer conversion.
-Both have the GCC Runtime Library Exception and are kept separate from libfb.
+operations from libgcc. GCC's original lb1sf68.S supplies CPU arithmetic;
+softfloat-convert.c provides integer-only IEEE conversion helpers when the
+target libgcc does not. The GCC assembly retains its Runtime Library Exception
+notices and stays separate from libfb.
 """
 
 import argparse
@@ -39,14 +40,6 @@ LICENSES = {
 }
 PARTS = ("floatex", "double", "float", "eqdf2", "nedf2", "gtdf2", "gedf2",
          "ledf2", "ltdf2", "eqsf2", "nesf2", "gtsf2", "gesf2", "lesf2", "ltsf2")
-CONVERSIONS = {
-    "fixdfsi": "336ae5f2acd998a9a9169e1fd7d698f3ed23df18ed215b0cf6cc2eab1e5c59d9",
-    "fixsfsi": "078bb79bf23d7e62999db1e4a6b125a316ba0f9c20f77b53df10cd512c2778aa",
-    "floatsidf": "1c8a6c0a8382377df8ae01b69bde05c93f18cba4c588c2dd2d0351fd8c6ebcbe",
-    "floatsisf": "a54e460d63aa3a9cfe3bf082fcbdae1336ec5338daa487d9a92835c234d781e4",
-    "floatunsidf": "6fb692d744663da14fe5c5d288302a7cec5e4f048035838807b4201598cc26e2",
-    "floatunsisf": "e4a9dd890abea9487a361449a9153661c62c96bb3886133add167634bdabe199",
-}
 
 
 def patch_source(source: str) -> str:
@@ -258,7 +251,6 @@ def build(prefix: Path, work: Path, output: Path) -> None:
 
     compiler = prefix / "bin/m68k-amigaos-gcc"
     archiver = prefix / "bin/m68k-amigaos-ar"
-    sdk_archive = prefix / "lib/gcc/m68k-amigaos/6.5.0b/libm020/libgcc.a"
     objects = []
     for part in PARTS:
         destination = work / (part + ".o")
@@ -267,21 +259,14 @@ def build(prefix: Path, work: Path, output: Path) -> None:
                         "-c", str(patched_source), "-o", str(destination)], check=True)
         objects.append(destination)
 
-    for name, expected_hash in CONVERSIONS.items():
-        member = "xfpgnulib__" + name + ".o"
-        data = subprocess.check_output([str(archiver), "p", str(sdk_archive), member])
-        if hashlib.sha256(data).hexdigest() != expected_hash:
-            raise SystemExit("Unsupported SDK software conversion object: " + member)
-        destination = work / member
-        destination.write_bytes(data)
+    source_directory = Path(__file__).resolve().parent / "amiga"
+    for name in ("softfloat-convert", "softfloat-unordered"):
+        support_source = source_directory / (name + ".c")
+        destination = work / (name + ".o")
+        subprocess.run([str(compiler), "-m68020", "-msoft-float", "-O2",
+                        "-ffreestanding", "-fno-builtin", "-Wall", "-Wextra",
+                        "-c", str(support_source), "-o", str(destination)], check=True)
         objects.append(destination)
-
-    conversion_source = Path(__file__).resolve().parent / "amiga/softfloat-convert.c"
-    destination = work / "softfloat-convert.o"
-    subprocess.run([str(compiler), "-m68020", "-msoft-float", "-O2",
-                    "-ffreestanding", "-fno-builtin", "-Wall", "-Wextra",
-                    "-c", str(conversion_source), "-o", str(destination)], check=True)
-    objects.append(destination)
 
     temporary = output.with_suffix(".a.new")
     # ar replaces named members but retains unnamed old members. Always create

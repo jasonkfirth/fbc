@@ -51,6 +51,7 @@ Install the Tiko drawer on an Amiga-native filesystem, then create its assign
 from an AmigaDOS Shell. For example, when installed as SYS:Tiko:
 
     Assign Tiko: SYS:Tiko
+    Stack 8388608
     Tiko:Tiko Tiko:amiga-demo.bas
 
 The included editor configuration points F5 at
@@ -61,7 +62,8 @@ a console window.
 Before compiling, install the included
 toolchains/FreeBASIC/toolchains/GCC-Pack-1.0.lha archive. GCC-Pack requires
 the Amiga NDK 3.2R4 archive, which is not included here. Select the 68020
-soft-float ixemul.library and the static Libnix C library in its installer.
+soft-float ixemul.library in its installer. The packaged compiler and
+programs built with it use GCC-Pack's ixemul runtime.
 The system's LIBS: assignment must also provide the standard
 mathieeedoubbas.library used by ixemul. GCC-Pack creates the GG: assign used
 by the bundled FreeBASIC compiler.
@@ -100,6 +102,9 @@ def copy_package_member(
 def configure_native_settings(source: Path, destination: Path) -> None:
     settings = source.read_text(encoding="latin-1").splitlines()
     replacements = {
+        # Classic AmigaOS packages do not include the curl command used by
+        # Tiko's optional update check. Avoid a failed shell command at startup.
+        "CheckUpdates": "0",
         "CompilerSwitches": "-prefix Tiko:toolchains/FreeBASIC",
         "FreeBASICCompiler": "Tiko:toolchains/FreeBASIC/bin/fbc",
         "LastWorkspace": "",

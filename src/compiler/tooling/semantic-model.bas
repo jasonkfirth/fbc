@@ -302,6 +302,9 @@ dim shared as longint semantic_model_macro_reference_count
 dim shared as longint semantic_model_module_member_selection_count
 '' Non-field members have their own closure; keep capability 115 field-only.
 dim shared as longint semantic_model_module_nonfield_member_selection_count
+'' WITH receiver and local counts close the explicit lifetime-transfer inputs.
+private dim shared as longint semantic_model_module_with_receiver_count
+private dim shared as longint semantic_model_module_with_receiver_local_count
 '' Count successfully written PPB, PPD, PPE, PPT and ML records. These fixed
 '' scalar slots belong to the serial module export, own no source pointers,
 '' and remain inactive unless the client requests complete guard inputs.
@@ -3990,6 +3993,100 @@ sub fbSemanticModelExportTemporaryDestructorForRange _
 	fbSemanticModelExportImplicitCall(owner, target, "temporary-destructor", source)
 end sub
 
+'' WITH clears TEMP while transferring receiver-expression locals to its scope.
+'' Preserve the parser-selected receiver and ordered locals before later branch
+'' comparison has to distinguish those values from unrelated compiler temps.
+sub fbSemanticModelWithReceiverInput _
+	( byval construct as longint, byval expression as longint, byval receiver_base as FBSYMBOL ptr, _
+	  byval is_pointer as integer, byval lexical_scope as FBSYMBOL ptr )
+	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( fbSemanticModelMacroProvenanceEnabled( ) = FALSE ) then exit sub
+	if( lex.ctx->semantic_probe ) then exit sub
+	if( (construct <= 0) or (expression <= 0) or (receiver_base = NULL) or (lexical_scope = NULL) or _
+		((is_pointer <> FALSE) and (is_pointer <> TRUE)) or _
+		(fbSemanticModelCurrentCompound( ) <> construct) or (symbIsScope(lexical_scope) = FALSE) ) then
+		fbSemanticModelFailAt("invalid WITH receiver input")
+		exit sub
+	end if
+	if( (symbIsVar(receiver_base) = FALSE) and (symbIsField(receiver_base) = FALSE) ) then
+		fbSemanticModelFailAt("WITH receiver base is not a variable")
+		exit sub
+	end if
+	dim as FBSYMBOL ptr owner_symbol = parser.currproc
+	if( owner_symbol = NULL ) then owner_symbol = @symbGetGlobalNamespc( )
+	dim as longint owner = fbSemanticModelSymbolId(owner_symbol)
+	dim as longint base_id = fbSemanticModelSymbolId(receiver_base)
+	dim as longint scope_id = fbSemanticModelSymbolId(lexical_scope)
+	dim as longint statement = fbSemanticModelCurrentStatement( )
+	if( (owner <= 0) or (base_id <= 0) or (scope_id <= 0) or (statement <= 0) ) then
+		fbSemanticModelFailAt("WITH receiver owner or symbol identity is unavailable")
+		exit sub
+	end if
+	if( semantic_model_module_with_receiver_count >= SEMANTIC_MODEL_MAX_BINDINGS_PER_MODEL ) then
+		fbSemanticModelFailAt("WITH receiver input count limit")
+		exit sub
+	end if
+	dim as longint local_count = 0
+	dim as FBSYMBOL ptr local_symbol = symbGetScopeSymbTbHead(lexical_scope)
+	do while( local_symbol )
+		if( symbIsVar(local_symbol) ) then
+			local_count += 1
+			if( (local_count > SEMANTIC_MODEL_MAX_BINDINGS_PER_MODEL) or _
+				(fbSemanticModelSymbolId(local_symbol) <= 0) ) then
+				fbSemanticModelFailAt("WITH receiver local count or identity is invalid")
+				exit sub
+			end if
+		end if
+		local_symbol = local_symbol->next
+	loop
+	if( local_count > SEMANTIC_MODEL_MAX_BINDINGS_PER_MODEL - semantic_model_module_with_receiver_local_count ) then
+		fbSemanticModelFailAt("WITH receiver local count limit")
+		exit sub
+	end if
+	dim as string key = "with-receiver-input:" + fbSemanticModelNumber(construct)
+	dim as string payload = fbSemanticModelNumber(expression) + TABCHAR + fbSemanticModelNumber(base_id) + _
+		TABCHAR + fbSemanticModelNumber(abs(is_pointer <> FALSE)) + TABCHAR + fbSemanticModelNumber(scope_id) + _
+		TABCHAR + fbSemanticModelNumber(local_count)
+	fbSemanticModelAppendProvenance("K" + TABCHAR + "symbol" + TABCHAR + fbSemanticModelNumber(owner) + _
+		TABCHAR + key + TABCHAR + fbSemanticModelEscape(payload))
+	fbSemanticModelAppendProvenance("H" + TABCHAR + "symbol" + TABCHAR + fbSemanticModelNumber(owner) + _
+		TABCHAR + "symbol" + TABCHAR + fbSemanticModelNumber(scope_id) + TABCHAR + "with-receiver-scope" + _
+		TABCHAR + fbSemanticModelNumber(construct))
+	fbSemanticModelAppendProvenance("H" + TABCHAR + "symbol" + TABCHAR + fbSemanticModelNumber(owner) + _
+		TABCHAR + "symbol" + TABCHAR + fbSemanticModelNumber(base_id) + TABCHAR + "with-receiver-base" + _
+		TABCHAR + fbSemanticModelNumber(construct))
+	fbSemanticModelAppendProvenance("H" + TABCHAR + "symbol" + TABCHAR + fbSemanticModelNumber(owner) + _
+		TABCHAR + "expression" + TABCHAR + fbSemanticModelNumber(expression) + TABCHAR + "with-receiver-expression" + _
+		TABCHAR + fbSemanticModelNumber(construct))
+	local_symbol = symbGetScopeSymbTbHead(lexical_scope)
+	dim as longint ordinal = 0
+	do while( local_symbol )
+		if( symbIsVar(local_symbol) ) then
+			ordinal += 1
+			dim as longint local_id = fbSemanticModelSymbolId(local_symbol)
+			if( local_id <= 0 ) then
+				fbSemanticModelFailAt("WITH receiver local identity changed")
+				exit sub
+			end if
+			dim as string local_key = "with-receiver-local:" + fbSemanticModelNumber(construct) + ":" + _
+				fbSemanticModelNumber(ordinal)
+			dim as string local_payload = fbSemanticModelNumber(scope_id) + TABCHAR + fbSemanticModelNumber(local_id)
+			fbSemanticModelAppendProvenance("K" + TABCHAR + "symbol" + TABCHAR + fbSemanticModelNumber(owner) + _
+				TABCHAR + local_key + TABCHAR + fbSemanticModelEscape(local_payload))
+			fbSemanticModelAppendProvenance("H" + TABCHAR + "symbol" + TABCHAR + fbSemanticModelNumber(owner) + _
+				TABCHAR + "symbol" + TABCHAR + fbSemanticModelNumber(local_id) + TABCHAR + "with-receiver-local:" + _
+				fbSemanticModelNumber(construct) + TABCHAR + fbSemanticModelNumber(ordinal))
+		end if
+		local_symbol = local_symbol->next
+	loop
+	if( ordinal <> local_count ) then
+		fbSemanticModelFailAt("WITH receiver local list changed while exporting")
+		exit sub
+	end if
+	semantic_model_module_with_receiver_count += 1
+	semantic_model_module_with_receiver_local_count += local_count
+end sub
+
 sub fbSemanticModelCaptureArgumentSource(byval arg as FB_CALL_ARG ptr, _
 	byref source_range as AST_SEMANTIC_SOURCE_RANGE)
 	if( ((fbSemanticModelFullEnabled( ) = FALSE) and _
@@ -4926,6 +5023,8 @@ sub fbSemanticModelBeginModule(byref filename as string)
 	semantic_model_module_detail_count = 0
 	semantic_model_module_member_selection_count = 0
 	semantic_model_module_nonfield_member_selection_count = 0
+	semantic_model_module_with_receiver_count = 0
+	semantic_model_module_with_receiver_local_count = 0
 	for event_slot as integer = 0 to 4
 		semantic_model_pp_event_counts(event_slot) = 0
 	next
@@ -4971,7 +5070,7 @@ sub fbSemanticModelBeginModule(byref filename as string)
         TABCHAR + "applied-namespace-lookup-inputs" + TABCHAR + iif(fbSemanticModelFullEnabled( ), "available", "unavailable"))
 	fbSemanticModelAppendProvenance("CAP" + TABCHAR + fbSemanticModelNumber(fbSemanticModelModuleIdentity( )) + _
 		TABCHAR + "pre-backend-procedure-inputs" + TABCHAR + iif(fbSemanticModelFullEnabled( ), "available", "unavailable"))
-	for capability as integer = 0 to 187
+	for capability as integer = 0 to 188
 		dim as string feature, coverage
 		select case capability
 		case 0: feature = "symbol-identities": coverage = iif(semantic_model_expressions_only, "unavailable", "available")
@@ -5154,6 +5253,8 @@ sub fbSemanticModelBeginModule(byref filename as string)
 		case 185: feature = "native-pragma-history": coverage = iif(fbSemanticModelTypedExpressionsEnabled( ), "available", "unavailable")
 		case 186: feature = "native-evaluation-contexts": coverage = iif(fbSemanticModelTypedExpressionsEnabled( ), "available", "unavailable")
 		case 187: feature = "native-evaluation-lexer-buffers": coverage = iif(fbSemanticModelTypedExpressionsEnabled( ), "available", "unavailable")
+		'' Capability 188 closes original WITH receivers and scope-owned locals.
+		case 188: feature = "with-receiver-inputs": coverage = iif(fbSemanticModelFullEnabled( ) and fbSemanticModelMacroProvenanceEnabled( ), "available", "unavailable")
 		case 121: feature = "string-subscript-inputs": coverage = iif(fbSemanticModelFullEnabled( ), "available", "unavailable")
 		case 122: feature = "selected-type-alias-inputs": coverage = iif(fbSemanticModelFullEnabled( ), "available", "unavailable")
 		case 123: feature = "type-alias-declaration-sites": coverage = iif(fbSemanticModelFullEnabled( ) and fbSemanticModelMacroProvenanceEnabled( ), "available", "unavailable")
@@ -5376,6 +5477,14 @@ sub fbSemanticModelFinishModule(byval commit as integer)
 				fbSemanticModelNumber(fbSemanticModelSymbolId(@symbGetGlobalNamespc( ))) + _
 				TABCHAR + "selected-nonfield-count:" + fbSemanticModelNumber(fbSemanticModelModuleIdentity( )) + _
 				TABCHAR + fbSemanticModelNumber(semantic_model_module_nonfield_member_selection_count))
+			fbSemanticModelAppendDetail("K" + TABCHAR + "symbol" + TABCHAR + _
+				fbSemanticModelNumber(fbSemanticModelSymbolId(@symbGetGlobalNamespc( ))) + _
+				TABCHAR + "with-receiver-input-count:" + fbSemanticModelNumber(fbSemanticModelModuleIdentity( )) + _
+				TABCHAR + fbSemanticModelNumber(semantic_model_module_with_receiver_count))
+			fbSemanticModelAppendDetail("K" + TABCHAR + "symbol" + TABCHAR + _
+				fbSemanticModelNumber(fbSemanticModelSymbolId(@symbGetGlobalNamespc( ))) + _
+				TABCHAR + "with-receiver-local-count:" + fbSemanticModelNumber(fbSemanticModelModuleIdentity( )) + _
+				TABCHAR + fbSemanticModelNumber(semantic_model_module_with_receiver_local_count))
 		end if
 		fbSemanticModelAppendProvenance("CAP" + TABCHAR + fbSemanticModelNumber(fbSemanticModelModuleIdentity( )) + _
 			TABCHAR + "cache-stable-inputs" + TABCHAR + iif(semantic_binary_volatile_input, "unavailable", "available"))

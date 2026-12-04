@@ -231,7 +231,7 @@ declare function fbcAddObj( byref file as string ) as string ptr
 
 declare function fbcDriverGetTempFileTag( ) as string
 
-declare function fbcDriverGetDosTempFileStem _
+declare function fbcDriverGetShortTempFileStem _
 	( _
 		byref reference as string, _
 		byref key as string _

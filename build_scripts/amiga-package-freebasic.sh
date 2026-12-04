@@ -51,6 +51,15 @@ command -v sha256sum >/dev/null 2>&1 || die "sha256sum is required to verify the
 [ -d "$FBC_PREFIX/lib/freebasic/amiga-m68k" ] || \
     die "AmigaOS runtime libraries not found below: $FBC_PREFIX"
 
+# The native compiler invokes GCC-Pack's a.out linker and ixemul startup.
+# The cross SDK's Hunk startup and newlib archive are not interchangeable
+# with this pair, even though both builds target the same m68k CPU.
+TARGET_LIB="$FBC_PREFIX/lib/freebasic/amiga-m68k"
+startup_magic="$(od -An -tx1 -N4 "$TARGET_LIB/fbrt0.o" | tr -d '[:space:]')"
+runtime_magic="$(od -An -tx1 -N8 "$TARGET_LIB/libfb.a" | tr -d '[:space:]')"
+[ "$startup_magic" = 00020107 ] && [ "$runtime_magic" = 213c617263683e0a ] || \
+    die "Set AMIGA_FBC_PREFIX to the staged GCC-Pack a.out runtime and headers"
+
 if [ ! -f "$GCC_PACK_ARCHIVE" ]; then
     mkdir -p "$(dirname "$GCC_PACK_ARCHIVE")"
     command -v curl >/dev/null 2>&1 || die "curl is required to fetch GCC-Pack 1.0"
@@ -101,13 +110,13 @@ This distribution contains the native AmigaOS compiler, FreeBASIC include
 files, the matching amiga-m68k runtime libraries, and the native GCC-Pack 1.0
 installer archive under toolchains/.
 
-Install GCC-Pack 1.0 first and select its C standard library includes and
-static Libnix support. GCC-Pack requires the separately supplied Amiga NDK
+Install GCC-Pack 1.0 first and select its C standard library includes.
+GCC-Pack requires the separately supplied Amiga NDK
 3.2R4 archive. Its installer creates the GG: assign used by this FreeBASIC
 compiler. Reboot after installation, or run the GCC-Pack startup commands
 before launching Tiko. Select the 68020 soft-float ixemul.library when asked;
-GCC-Pack's native gcc process uses that library even when FreeBASIC links
-programs with static Libnix. The AmigaOS LIBS: directory must also contain
+Both GCC-Pack's native gcc process and the programs built with this package
+use ixemul. The AmigaOS LIBS: directory must also contain
 the Workbench mathieeedoubbas.library used by ixemul.
 
 Install the FreeBASIC archive under SYS:FreeBASIC and copy C/fbc to C:fbc.
@@ -116,7 +125,7 @@ compile with:
 
     fbc -prefix SYS:FreeBASIC -target amiga-m68k hello.bas
 
-The native compiler uses GCC-Pack's GG:bin/gcc and static Libnix. The bundled
+The native compiler uses GCC-Pack's GG:bin/gcc and ixemul. The bundled
 runtime is built for the AmigaOS m68k target with the 68020 instruction set
 and software floating point.
 EOF

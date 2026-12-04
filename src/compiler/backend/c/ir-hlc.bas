@@ -4406,8 +4406,10 @@ private function hEmitFloat _
 
 	case else
 
-		'' Convert to exact representation using C99-compatible hex format
-		s = hFloatToHex_C99( value )
+		if( irHlcPlatformEmitFiniteFloat( value, s ) = FALSE ) then
+			'' Convert to exact representation using C99-compatible hex format.
+			s = hFloatToHex_C99( value )
+		end if
 
 		'' float type suffix
 		if( dtype = FB_DATATYPE_SINGLE ) then

@@ -5,7 +5,7 @@
     File: drivers/amiga/allocator.c
 
     Purpose:
-        Provide an Exec-backed allocator usable throughout SDK startup.
+        Provide the allocator required by the Amiga newlib runtime.
 
     Responsibilities:
         - check allocation sizes and preserve the size required by FreeMem
@@ -33,6 +33,13 @@
 */
 
 #include "../../fb.h"
+
+#if defined(__libnix__)
+
+/* Libnix owns its allocator and does not use newlib's reentrant hooks. */
+void fb_hAmigaInitAllocator(void) {}
+
+#else
 
 #include <exec/memory.h>
 #include <proto/exec.h>
@@ -180,5 +187,7 @@ __attribute__((used)) static void release_allocations(void)
 /* All C/BASIC destructors, pthread joins, and descriptor cleanup precede this.
    The SDK closes its library bases at -100, after these final Exec frees. */
 ADD2EXIT(release_allocations, -99);
+
+#endif /* __libnix__ */
 
 /* end of drivers/amiga/allocator.c */

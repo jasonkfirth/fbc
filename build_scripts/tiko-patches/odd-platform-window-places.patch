@@ -353,3 +353,28 @@
      filedialog_AddPlace root, "Volumes", "/Volumes"
      filedialog_AddPlace root, "Media", "/media"
      filedialog_AddPlace root, "Boot", "/boot"
+
+--- a/src/tiko_native_compiler.bi
++++ b/src/tiko_native_compiler.bi
+@@ -79,7 +79,9 @@
+ Private Function tiko_CompilerAbsolutePath( _
+     ByRef candidatePath As Const String _
+ ) As String
+ 
+     Dim As Integer isAbsolute
++    Dim As Integer volumeSeparatorPosition
++    Dim As Integer pathSeparatorPosition
+ 
+@@ -93,3 +95,12 @@
+ #Else
+     If Left(candidatePath, 1) = "/" Then isAbsolute = -1
++#If Defined(__FB_AMIGA__) Or Defined(__FB_AROS__) Or Defined(__FB_RISCOS__)
++    ' Volume names are rooted even though they do not begin with a slash.
++    volumeSeparatorPosition = InStr(candidatePath, ":")
++    pathSeparatorPosition = InStr(candidatePath, "/")
++    If volumeSeparatorPosition > 1 AndAlso _
++       (pathSeparatorPosition = 0 OrElse _
++        volumeSeparatorPosition < pathSeparatorPosition) Then _
++        isAbsolute = -1
++#EndIf
+ #EndIf

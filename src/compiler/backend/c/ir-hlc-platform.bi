@@ -44,6 +44,11 @@
 #define __IR_HLC_PLATFORM_BI__
 
 #include once "backend/c/platforms/aros/ir-hlc-platform.bi"
+#include once "backend/c/platforms/amiga/ir-hlc-platform.bi"
+
+private function irHlcPlatformEmitFiniteFloat( byval value as double, byref text as string ) as integer
+	return irHlcAmigaEmitFiniteFloat( value, text )
+end function
 
 private function irHlcPlatformEmitNan _
 	( _

@@ -88,17 +88,25 @@ private function hGetAsmName _
 			 ((fbc.keepfinalasm = FALSE) and _
 			  (fbc.emitfinalasmonly = FALSE))) ) then
 #ifdef __FB_DOS__
-			asmfile = fbcDriverGetDosTempFileStem( *module->objfile, "module" )
+			asmfile = fbcDriverGetShortTempFileStem( *module->objfile, "module" )
 #else
-			asmfile += fbcDriverGetTempFileTag( )
+			if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_AMIGA ) then
+				asmfile = fbcDriverGetShortTempFileStem( *module->objfile, "module" )
+			else
+				asmfile += fbcDriverGetTempFileTag( )
+			end if
 #endif
 		end if
 	elseif( hCompileStage2DirectlyToObj( ) = FALSE ) then
 		if( (fbc.keepfinalasm = FALSE) and (fbc.emitfinalasmonly = FALSE) ) then
 #ifdef __FB_DOS__
-			asmfile = fbcDriverGetDosTempFileStem( *module->objfile, "module" )
+			asmfile = fbcDriverGetShortTempFileStem( *module->objfile, "module" )
 #else
-			asmfile += fbcDriverGetTempFileTag( )
+			if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_AMIGA ) then
+				asmfile = fbcDriverGetShortTempFileStem( *module->objfile, "module" )
+			else
+				asmfile += fbcDriverGetTempFileTag( )
+			end if
 #endif
 		end if
 	end if

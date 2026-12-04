@@ -26,6 +26,7 @@
 #include once "core/fbint.bi"
 #include once "parser/parser.bi"
 #include once "ast/ast.bi"
+#include once "tooling/semantic-constructs.bi"
 
 declare function fbSemanticModelEnabled( ) as integer
 declare sub fbSemanticModelExportTemporaryDestructorForRange _
@@ -103,6 +104,8 @@ sub cWithStmtBegin( )
 	'' Since we're only accepting UDTs anyways, we don't even need that many
 	'' checks. An UDT expression will always be a var/deref in the end.
 	expr = cExpression( @semantic_source_range )
+	dim as longint semantic_receiver_expression = 0
+	if( expr <> NULL ) then semantic_receiver_expression = expr->semantic_expression
 	if( expr = NULL ) then
 		errReport( FB_ERRMSG_EXPECTEDIDENTIFIER )
 		'' error recovery: fake a var
@@ -200,6 +203,9 @@ sub cWithStmtBegin( )
 	stk->with.sym = sym
 	stk->with.is_ptr = is_ptr
 	stk->scopenode = scopenode
+	if( (stk <> NULL) and (scopenode <> NULL) ) then _
+		fbSemanticModelWithReceiverInput(stk->semantic_identity, semantic_receiver_expression, _
+			stk->with.sym, stk->with.is_ptr, scopenode->sym)
 end sub
 
 '' WithStmtEnd  =  END WITH .

@@ -31,6 +31,7 @@ FBCALL FBSTRING_ACCESS    *fb_CurDir           ( void );
 FBCALL FBSTRING_ACCESS    *fb_ExePath          ( void );
 FBCALL int          fb_Shell            ( FBSTRING_ACCESS *program );
        int          fb_hShell           ( char *program );
+       int          fb_hAmigaShellAsync ( char *program );
 FBCALL int          fb_Run              ( FBSTRING_ACCESS *program, FBSTRING_ACCESS *args );
 FBCALL int          fb_Chain            ( FBSTRING_ACCESS *program );
 FBCALL int          fb_Exec             ( FBSTRING_ACCESS *program, FBSTRING_ACCESS *args );

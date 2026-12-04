@@ -46,6 +46,7 @@ declare sub fbSemanticModelTypeAliasDeclaration(byval subject as FBSYMBOL ptr, b
 #include once "tooling/semantic-recovery.bi"
 
 declare function fbSemanticModelFullEnabled( ) as integer
+declare function fbSemanticModelBindingCount( ) as longint
 
 declare sub fbSemanticModelArrayDimensionInput _
 	( byval upper as ASTNODE ptr, byref route as const string, byval dimension as integer, _
@@ -995,6 +996,11 @@ private function hVarInit _
 	'' Reference? Must be initialized with a var/deref, not an arbitrary initializer
 	if( symbIsRef( sym ) ) then
 		assert( symbIsRef( sym ) )
+		'' Keep the original reference expression and its parser observations before
+		'' ByRef lowering replaces the AST with an address-based initializer.
+		dim as longint semantic_first_expression = fbSemanticModelExpressionCheckpoint( )
+		dim as longint semantic_first_binding = fbSemanticModelBindingCount( )
+		dim as longint semantic_first_detail = fbSemanticModelInitializerDetailCheckpoint( )
 
 		var expr = cVarOrDeref( FB_VAREXPROPT_ISEXPR )
 		if( expr = NULL ) then
@@ -1003,6 +1009,13 @@ private function hVarInit _
 			hSkipStmt( )
 			exit function
 		end if
+		dim as longint semantic_last_expression = fbSemanticModelExpressionCheckpoint( )
+		dim as longint semantic_last_binding = fbSemanticModelBindingCount( )
+		dim as longint semantic_last_detail = fbSemanticModelInitializerDetailCheckpoint( )
+		dim as string semantic_initializer_mode = "reference"
+		fbSemanticModelDeclarationInitializer(sym, semantic_initializer_mode, _
+			semantic_first_expression, semantic_last_expression, expr->semantic_expression, _
+			semantic_first_binding, semantic_last_binding, semantic_first_detail, semantic_last_detail)
 
 		return hCheckAndBuildByrefInitializer( sym, expr )
 	end if
@@ -1449,8 +1462,22 @@ private function hEmitVarDecl _
 		assign_initree = NULL
 
 		if( hIsAssignToken( lexGetToken( ) ) ) then
+			'' Array bounds and sibling declarations were parsed before this point;
+			'' capture only the selected initializer's expression and binding range.
+			dim as longint semantic_first_expression = fbSemanticModelExpressionCheckpoint( )
+			dim as longint semantic_first_binding = fbSemanticModelBindingCount( )
+			dim as longint semantic_first_detail = fbSemanticModelInitializerDetailCheckpoint( )
 			semantic_initializer_kind = 2
 			initree = hVarInit( sym, is_declared, semantic_site, semantic_initializer_kind )
+			if( (sym <> NULL) and (semantic_initializer_kind >= 2) and (symbIsRef(sym) = FALSE) ) then
+				dim as longint semantic_last_expression = fbSemanticModelExpressionCheckpoint( )
+				dim as longint semantic_last_binding = fbSemanticModelBindingCount( )
+				dim as longint semantic_last_detail = fbSemanticModelInitializerDetailCheckpoint( )
+				dim as string semantic_initializer_mode = "copy"
+				fbSemanticModelDeclarationInitializer(sym, semantic_initializer_mode, _
+					semantic_first_expression, semantic_last_expression, 0, _
+					semantic_first_binding, semantic_last_binding, semantic_first_detail, semantic_last_detail)
+			end if
 			if( hSimpleScalarInitializer(sym, initree) ) then semantic_initializer_kind = 3
 			fbSemanticModelScalarStringDeclaration(sym, initree, token, semantic_site)
 
@@ -2498,6 +2525,11 @@ private sub cAutoVarDecl( byval baseattrib as FB_SYMBATTRIB )
 		dim expr as ASTNODE ptr
 		dim as integer semantic_literal_scope
 		semantic_literal_scope = fbSemanticModelBeginLiteralInitializer(FB_SEM_LITERAL_VARIABLE)
+		'' The new symbol and its declaration binding are emitted after parsing;
+		'' keep them outside this one initializer's source-reference interval.
+		dim as longint semantic_first_expression = fbSemanticModelExpressionCheckpoint( )
+		dim as longint semantic_first_binding = fbSemanticModelBindingCount( )
+		dim as longint semantic_first_detail = fbSemanticModelInitializerDetailCheckpoint( )
 		var is_byref = (attrib and FB_SYMBATTRIB_REF) orelse (sym andalso symbIsRef( sym ))
 		if( is_byref ) then
 			'' Reference; must be initialized with a var/deref, not an arbitrary expression
@@ -2517,6 +2549,10 @@ private sub cAutoVarDecl( byval baseattrib as FB_SYMBATTRIB )
 					"parser/declarations/parser-decl-var.bas", __LINE__)
 			end if
 		end if
+		dim as longint semantic_last_expression = fbSemanticModelExpressionCheckpoint( )
+		dim as longint semantic_last_binding = fbSemanticModelBindingCount( )
+		dim as longint semantic_last_detail = fbSemanticModelInitializerDetailCheckpoint( )
+		dim as longint semantic_root_expression = expr->semantic_expression
 
 		'' Determine var's dtype based on the initializer expression
 		var dtype = expr->dtype
@@ -2567,6 +2603,12 @@ private sub cAutoVarDecl( byval baseattrib as FB_SYMBATTRIB )
 		fbSemanticModelEndLiteralInitializer(semantic_literal_scope, sym)
 
 		if( sym <> NULL ) then
+			dim as string semantic_initializer_mode = iif(is_byref, "reference", "copy")
+			fbSemanticModelDeclarationInitializer(sym, semantic_initializer_mode, _
+				semantic_first_expression, semantic_last_expression, semantic_root_expression, _
+				semantic_first_binding, semantic_last_binding, semantic_first_detail, semantic_last_detail)
+			if( is_byref = FALSE ) then _
+				fbSemanticModelAssignmentTarget(semantic_root_expression, sym, dtype, subtype, "initializer")
 			'' Keep the actual name site, including nonphysical macro origins.
 			'' Diagnostic fallback coordinates must not become binding ranges.
 			fbSemanticModelExportBinding(sym, semantic_site, TRUE)
