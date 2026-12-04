@@ -36,7 +36,7 @@ die() {
 
 install_test_tools_deb() {
 	DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-		bash gcc g++ make python3 xz-utils xvfb xdotool xterm x11-utils \
+		bash gcc g++ make procps python3 xz-utils xvfb xdotool xterm x11-utils \
 		libx11-dev libxext-dev libxpm-dev libxrandr-dev libxrender-dev \
 		libgl-dev libglu1-mesa-dev libgl1-mesa-dri
 }
@@ -64,7 +64,7 @@ install_freebasic_apk() {
 	[[ -n "$compiler_package" ]] || die "FreeBASIC APK not found in $FBC_PACKAGE_DIR"
 	apk update
 	apk add --no-cache --allow-untrusted "$compiler_package"
-	apk add --no-cache bash gcc g++ make python3 xz xvfb xdotool xterm \
+	apk add --no-cache bash gcc g++ make procps python3 xz xvfb xdotool xterm \
 		xorg-server mesa mesa-gl mesa-dri-gallium glu libx11-dev libxext-dev \
 		libxpm-dev libxrandr-dev libxrender-dev
 }
@@ -77,11 +77,11 @@ install_freebasic_rpm() {
 	if command -v zypper >/dev/null 2>&1; then
 		zypper --non-interactive refresh
 		zypper --non-interactive install --allow-unsigned-rpm "$compiler_package" \
-			bash gcc gcc-c++ make python3 xz xorg-x11-server-Xvfb xdotool xterm \
+			bash gcc gcc-c++ make procps python3 xz xorg-x11-server-Xvfb xdotool xterm \
 			xorg-x11-utils libX11-devel libXext-devel libXpm-devel libXrandr-devel \
 			libXrender-devel Mesa-libGL-devel Mesa-libGLU-devel Mesa-dri-drivers
 	else
-		dnf install -y "$compiler_package" bash gcc gcc-c++ make python3 xz \
+		dnf install -y "$compiler_package" bash gcc gcc-c++ make procps-ng python3 xz \
 			xorg-x11-server-Xvfb xdotool xterm xorg-x11-utils libX11-devel \
 			libXext-devel libXpm-devel libXrandr-devel libXrender-devel \
 			mesa-libGL-devel mesa-libGLU-devel mesa-dri-drivers
@@ -95,7 +95,7 @@ install_freebasic_arch() {
 	[[ -n "$compiler_package" ]] || die "FreeBASIC Arch package not found in $FBC_PACKAGE_DIR"
 	pacman -Sy --noconfirm
 	pacman -U --noconfirm "$compiler_package"
-	pacman -S --noconfirm --needed bash gcc make python xz xorg-server-xvfb \
+	pacman -S --noconfirm --needed bash gcc make procps-ng python xz xorg-server-xvfb \
 		xdotool xterm xorg-xdpyinfo libx11 libxext libxpm libxrandr libxrender \
 		mesa glu
 }
@@ -109,7 +109,7 @@ install_freebasic_slack() {
 	command -v slackpkg >/dev/null 2>&1 || \
 		die "Slackware base image does not provide slackpkg for X11 test dependencies"
 	slackpkg update
-	slackpkg install xorg-server xterm python3 xz xdotool
+	slackpkg install xorg-server xterm procps python3 xz xdotool
 }
 
 case "$FBC_FAMILY" in
@@ -134,6 +134,12 @@ tar -C /tiko \
 	-cf - . | tar -C /tmp/tiko-source -xf -
 
 cd /tmp/tiko-source
+# QEMU's instruction emulation makes GCC optimization prohibitively slow on
+# the large generated C unit.  Keep FreeBASIC's own -O2 setting and disable
+# only GCC optimization for emulated builds; native builds retain GCC -O2.
+if [[ "$(uname -m)" != "x86_64" ]]; then
+	export TIKO_GCC_OPT_LEVEL=0
+fi
 ./_compile.sh 2>&1 | tee /out/tiko-build.log
 
 python3 /repo/build_scripts/tiko-patches/package-linux.py \

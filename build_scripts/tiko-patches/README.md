@@ -209,3 +209,19 @@ The `.tar.xz` contains the executable, runtime assets, settings, notices, and
 an installer. The installed editor uses the system's FreeBASIC compiler for
 F5. The build and F5 smoke run should use the target architecture and an active
 graphics display; console profiles require an available terminal emulator.
+
+
+The matrix runner reads the Linux rows from the FreeBASIC package matrix. It
+creates one `--rm` Docker container per target, installs the matching local
+FreeBASIC package, builds and installs Tiko, and sends F5 to both test programs
+under Xvfb. It records package checksums, test evidence, logs, and resumable
+success markers under `out/tiko`:
+
+```sh
+python3 build_scripts/tiko-patches/build-linux-matrix.py --list
+python3 build_scripts/tiko-patches/build-linux-matrix.py --target deb:debian:trixie:amd64
+python3 build_scripts/tiko-patches/build-linux-matrix.py --family deb
+```
+
+The Linux runner excludes the BSD and Haiku VM rows; those require the existing
+OS-specific VM builders and their native package formats.

@@ -63,7 +63,7 @@ def copy_required(source_root: Path, package_root: Path) -> None:
 		destination = package_root / relative_name
 		destination.parent.mkdir(parents=True, exist_ok=True)
 		if source.is_dir():
-			shutil.copytree(source, destination, symlinks=True)
+			shutil.copytree(source, destination, symlinks=True, ignore=shutil.ignore_patterns("*.exe"))
 		else:
 			shutil.copy2(source, destination)
 

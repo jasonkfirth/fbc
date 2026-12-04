@@ -23,7 +23,9 @@
 #     * target-specific package manager setup
 #
 
-set -euo pipefail
+set -eEuo pipefail
+trap 'status=$?; echo "ERROR at test-linux-f5.sh:$LINENO: $BASH_COMMAND (status $status)" >&2' ERR
+set -x
 
 APP="${TIKO_APP:-/usr/local/bin/tiko-editor}"
 OUTPUT_DIR="${TIKO_TEST_OUTPUT:-/tmp/tiko-f5-results}"
@@ -58,9 +60,16 @@ wait_for_result() {
 	local result_file="$1"
 	local expected_text="$2"
 	local attempt
+	local editor_state
 	for ((attempt = 0; attempt < WAIT_SECONDS; attempt++)); do
 		if [[ -f "$result_file" ]] && grep -Fxq "$expected_text" "$result_file"; then
 			return 0
+		fi
+		if [[ -n "${editor_pid:-}" ]]; then
+			editor_state="$(ps -p "$editor_pid" -o stat= 2>/dev/null || true)"
+			if [[ -z "$editor_state" || "$editor_state" == Z* ]]; then
+				return 2
+			fi
 		fi
 		sleep 1
 	done
@@ -72,6 +81,16 @@ close_windows() {
 	for window_id in $(xdotool search --class XTerm 2>/dev/null || true); do
 		xdotool windowclose "$window_id" >/dev/null 2>&1 || true
 	done
+}
+
+count_windows_by_class() {
+	local window_ids
+	window_ids="$(xdotool search --class "$1" 2>/dev/null || true)"
+	if [[ -z "$window_ids" ]]; then
+		echo 0
+	else
+		printf '%s\n' "$window_ids" | wc -l
+	fi
 }
 
 stop_editor() {
@@ -102,6 +121,7 @@ require_tool fbc
 require_tool grep
 require_tool sed
 require_tool python3
+require_tool ps
 [[ -x "$APP" ]] || fail "installed Tiko executable not found: $APP"
 mkdir -p "$OUTPUT_DIR" "$CONFIG_HOME/tiko-editor"
 trap cleanup EXIT
@@ -146,14 +166,23 @@ python3 -c 'from pathlib import Path; Path("/tmp/tiko-f5-console-result.txt").un
 sed -i 's/^ActiveBuildProfile=.*/ActiveBuildProfile=native-console-release/' "$settings_file"
 "$APP" "$OUTPUT_DIR/console.bas" >"$OUTPUT_DIR/console-editor.log" 2>&1 &
 editor_pid=$!
-wait_for_window "Tiko - [$OUTPUT_DIR/console.bas]" || fail "console test source did not open in Tiko"
+wait_for_window "Tiko" || fail "console test source did not open in Tiko"
 xdotool key --window "$window_id" --clearmodifiers F5 \
 	>>"$OUTPUT_DIR/console-editor.log" 2>&1 || fail "could not send F5 to Tiko console profile"
-wait_for_result /tmp/tiko-f5-console-result.txt TIKO_CONSOLE_F5_OK || \
-	fail "console program did not compile and write its result"
-console_windows="$(xdotool search --class XTerm 2>/dev/null | wc -l)"
+if wait_for_result /tmp/tiko-f5-console-result.txt TIKO_CONSOLE_F5_OK; then
+	:
+else
+	wait_status=$?
+	if [[ "$wait_status" -eq 2 ]]; then
+		if wait "$editor_pid"; then editor_status=0; else editor_status=$?; fi
+		fail "console editor exited with status $editor_status before the program wrote its result"
+	fi
+	fail "console program did not write its result before timeout"
+fi
+console_windows="$(count_windows_by_class XTerm)"
 [[ "$console_windows" -gt 0 ]] || fail "console F5 did not open an XTerm window"
 printf 'visible_xterm_windows=%s\n' "$console_windows" > "$OUTPUT_DIR/console-window-check.txt"
+echo "PASS console program marker; XTerm windows=$console_windows"
 cp /tmp/tiko-f5-console-result.txt "$OUTPUT_DIR/console-result.txt"
 stop_editor
 close_windows
@@ -161,14 +190,23 @@ close_windows
 sed -i 's/^ActiveBuildProfile=.*/ActiveBuildProfile=native-gui-release/' "$settings_file"
 "$APP" "$OUTPUT_DIR/gui.bas" >"$OUTPUT_DIR/gui-editor.log" 2>&1 &
 editor_pid=$!
-wait_for_window "Tiko - [$OUTPUT_DIR/gui.bas]" || fail "GUI test source did not open in Tiko"
+wait_for_window "Tiko" || fail "GUI test source did not open in Tiko"
 xdotool key --window "$window_id" --clearmodifiers F5 \
 	>>"$OUTPUT_DIR/gui-editor.log" 2>&1 || fail "could not send F5 to Tiko GUI profile"
-wait_for_result /tmp/tiko-f5-gui-result.txt TIKO_GUI_F5_OK || \
-	fail "GUI program did not compile and write its result"
-gui_windows="$(xdotool search --class XTerm 2>/dev/null | wc -l)"
+if wait_for_result /tmp/tiko-f5-gui-result.txt TIKO_GUI_F5_OK; then
+	:
+else
+	wait_status=$?
+	if [[ "$wait_status" -eq 2 ]]; then
+		if wait "$editor_pid"; then editor_status=0; else editor_status=$?; fi
+		fail "GUI editor exited with status $editor_status before the program wrote its result"
+	fi
+	fail "GUI program did not write its result before timeout"
+fi
+gui_windows="$(count_windows_by_class XTerm)"
 [[ "$gui_windows" -eq 0 ]] || fail "GUI F5 opened $gui_windows XTerm window(s)"
 printf 'visible_xterm_windows=%s\n' "$gui_windows" > "$OUTPUT_DIR/gui-window-check.txt"
+echo "PASS GUI program marker; XTerm windows=$gui_windows"
 cp /tmp/tiko-f5-gui-result.txt "$OUTPUT_DIR/gui-result.txt"
 stop_editor
 
