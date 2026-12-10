@@ -34,6 +34,9 @@ CACHE_DIR="$WORKROOT/cache"
 RUN_DIR="$WORKROOT/run"
 LOG_DIR="$WORKROOT/logs"
 ARCHIVE_DIR="$ROOT/out/openbsd/x86-64"
+TIKO_ROOT="${TIKO_ROOT:-}"
+TIKO_PACKAGE_DIR="${TIKO_PACKAGE_DIR:-$ROOT/out/packages/openbsd/7.8/x86_64}"
+TIKO_TEST_WAIT_SECONDS="${TIKO_TEST_WAIT_SECONDS:-300}"
 
 RELEASE="7.8"
 ARCH="amd64"
@@ -276,7 +279,8 @@ install_base_vm() {
 
 	if [ -f "$cached_disk" ] && [ -f "$cached_key" ] && [ -f "$cached_key.pub" ]; then
 		msg "Reusing cached OpenBSD base VM"
-		cp --reflink=auto "$cached_disk" "$disk"
+		# Keep the cache read-only and avoid copying its multi-gigabyte disk.
+		qemu-img create -f qcow2 -F qcow2 -b "$cached_disk" "$disk" >/dev/null
 		cp "$cached_key" "$key"
 		cp "$cached_key.pub" "$key.pub"
 		chmod 600 "$key"
@@ -571,7 +575,8 @@ pkg_add -I \
 	gmake \
 	libffi \
 	python-3.12.11 \
-	rsync-3.4.1
+	rsync-3.4.1 \
+	xdotool
 
 mkdir -p /home/fbc/work
 chown -R fbc:fbc /home/fbc/work
@@ -1136,8 +1141,13 @@ grep -q '^sfx-driver=OpenBSD sndio' /home/fbc/work/smoke/sfx.out || fail "sfx sm
 	fail "sfx smoke wrote stderr"
 }
 
-run_fbctests
-run_exampleageddon
+# This literal guest script expands the Tiko-only flag when it runs.
+if [ "${TIKO_PACKAGE_ONLY:-0}" -eq 1 ]; then
+	echo "==> skipping repeat fbctests and exampleageddon in Tiko package qualification"
+else
+	run_fbctests
+	run_exampleageddon
+fi
 
 echo "==> TEST PASSED"
 EOF
@@ -1151,20 +1161,29 @@ test_package_in_vm() {
 	local port="$2"
 	local pkg="$3"
 	local runner="$vm_dir/test-freebasic-openbsd.sh"
+	local tiko_package_only=0
+	[ -n "$TIKO_ROOT" ] && tiko_package_only=1
 
 	msg "Preparing OpenBSD package test"
 	install_guest_tools "$key" "$port"
 	ssh_guest "$key" "$port" "mkdir -p /home/fbc/work/package"
 	scp_to_guest "$key" "$port" "$pkg" "/home/fbc/work/package/"
+	msg "Copying FreeBASIC package smoke-test sources to OpenBSD"
 	send_tests_tree "$key" "$port"
-	send_exampleageddon_tree "$key" "$port"
+	if [ -z "$TIKO_ROOT" ]; then
+		send_exampleageddon_tree "$key" "$port"
+	fi
 
 	write_test_runner "$runner"
 	scp_to_guest "$key" "$port" "$runner" "/home/fbc/work/test-freebasic-openbsd.sh"
 
-	msg "Running OpenBSD package smoke tests and fbctests"
+	if [ -n "$TIKO_ROOT" ]; then
+		msg "Running OpenBSD package smoke tests for Tiko qualification"
+	else
+		msg "Running OpenBSD package smoke tests and fbctests"
+	fi
 	if ! ssh_guest "$key" "$port" \
-			"FBCTESTS_JOBS='$FBCTESTS_JOBS' FBCTESTS_UNIT_ARGS='$FBCTESTS_UNIT_ARGS' EXAMPLEAGEDDON_JOBS='$EXAMPLEAGEDDON_JOBS' EXAMPLEAGEDDON_COMPILE_TIMEOUT='$EXAMPLEAGEDDON_COMPILE_TIMEOUT' EXAMPLEAGEDDON_RUN_TIMEOUT='$EXAMPLEAGEDDON_RUN_TIMEOUT' bash -s" <<'EOF'
+			"TIKO_PACKAGE_ONLY='$tiko_package_only' FBCTESTS_JOBS='$FBCTESTS_JOBS' FBCTESTS_UNIT_ARGS='$FBCTESTS_UNIT_ARGS' EXAMPLEAGEDDON_JOBS='$EXAMPLEAGEDDON_JOBS' EXAMPLEAGEDDON_COMPILE_TIMEOUT='$EXAMPLEAGEDDON_COMPILE_TIMEOUT' EXAMPLEAGEDDON_RUN_TIMEOUT='$EXAMPLEAGEDDON_RUN_TIMEOUT' bash -s" <<'EOF'
 set -euo pipefail
 
 log=/home/fbc/work/freebasic-openbsd-test.log
@@ -1187,16 +1206,124 @@ EOF
 	then
 		rm -f "$LOG_DIR/freebasic-openbsd-test.log"
 		scp_from_guest "$key" "$port" "/home/fbc/work/freebasic-openbsd-test.log" "$LOG_DIR/" || true
-		scp_from_guest "$key" "$port" "/home/fbc/work/exampleageddon/report.md" "$vm_dir/exampleageddon-report.md" || true
-		scp_from_guest "$key" "$port" "/home/fbc/work/exampleageddon/results.csv" "$vm_dir/exampleageddon-results.csv" || true
+		if [ -z "$TIKO_ROOT" ]; then
+			scp_from_guest "$key" "$port" "/home/fbc/work/exampleageddon/report.md" "$vm_dir/exampleageddon-report.md" || true
+			scp_from_guest "$key" "$port" "/home/fbc/work/exampleageddon/results.csv" "$vm_dir/exampleageddon-results.csv" || true
+		fi
 		tail -n 220 "$LOG_DIR/freebasic-openbsd-test.log" >&2 || true
 		die "OpenBSD package smoke tests or fbctests failed"
 	fi
 
 	rm -f "$LOG_DIR/freebasic-openbsd-test.log"
 	scp_from_guest "$key" "$port" "/home/fbc/work/freebasic-openbsd-test.log" "$LOG_DIR/"
-	scp_from_guest "$key" "$port" "/home/fbc/work/exampleageddon/report.md" "$vm_dir/exampleageddon-report.md"
-	scp_from_guest "$key" "$port" "/home/fbc/work/exampleageddon/results.csv" "$vm_dir/exampleageddon-results.csv"
+	if [ -z "$TIKO_ROOT" ]; then
+		scp_from_guest "$key" "$port" "/home/fbc/work/exampleageddon/report.md" "$vm_dir/exampleageddon-report.md"
+		scp_from_guest "$key" "$port" "/home/fbc/work/exampleageddon/results.csv" "$vm_dir/exampleageddon-results.csv"
+	fi
+}
+
+test_tiko_package_in_vm() {
+	local vm_dir="$1"
+	local key="$RUN_DIR/id_ed25519"
+	local port="$2"
+	local package_dir="$TIKO_PACKAGE_DIR"
+	local archive_remote archive_name marker_path
+
+	[ -d "$TIKO_ROOT" ] || die "TIKO_ROOT is not a directory: $TIKO_ROOT"
+	[ -f "$TIKO_ROOT/src/tiko.bas" ] || die "TIKO_ROOT does not contain src/tiko.bas"
+	msg "Building, packaging, installing, and F5-testing Tiko on OpenBSD"
+	mkdir -p "$package_dir/evidence"
+	ssh_guest "$key" "$port" \
+		"rm -rf /home/fbc/work/tiko-source && mkdir -p /home/fbc/work/tiko-source"
+	rsync -a --delete \
+		--exclude='.git/' --exclude='bin/' --exclude='toolchains/' \
+		--exclude='screenshots/' --exclude='tests/' --exclude='tools/' \
+		-e "$(rsync_ssh "$key" "$port")" \
+		"$TIKO_ROOT/" "$GUEST_USER@127.0.0.1:/home/fbc/work/tiko-source/"
+	scp_to_guest "$key" "$port" \
+		"$ROOT/build_scripts/tiko-patches/package-bsd-native.py" "/home/fbc/work/package-tiko.py"
+	scp_to_guest "$key" "$port" \
+		"$ROOT/build_scripts/tiko-patches/test-linux-f5.sh" "/home/fbc/work/test-tiko-f5.sh"
+
+	if ! ssh_guest "$key" "$port" '/usr/local/bin/bash -s' <<'EOF'
+set -euo pipefail
+
+cd /home/fbc/work/tiko-source
+./_compile.sh > /home/fbc/work/tiko-build.log 2>&1
+rm -rf /home/fbc/work/tiko-package /tmp/tiko-package
+mkdir -p /home/fbc/work/tiko-package
+/usr/local/bin/python3.12 /home/fbc/work/package-tiko.py \
+	--source-root /home/fbc/work/tiko-source \
+	--output-dir /home/fbc/work/tiko-package \
+	--os openbsd \
+	--release 7.8 \
+	--arch x86_64
+
+archive="$(find /home/fbc/work/tiko-package -maxdepth 1 -type f \
+	-name 'tiko-editor-*.tgz' -print | head -n 1)"
+[ -n "$archive" ] || { echo "native Tiko package was not created" >&2; exit 1; }
+pkg_add -D unsigned "$archive"
+
+export TIKO_APP=/usr/local/bin/tiko-editor
+export TIKO_DEFAULT_SETTINGS=/usr/local/lib/tiko-editor/tiko_native.ini
+export TIKO_TEST_OUTPUT=/home/fbc/work/tiko-package/evidence
+export TIKO_TEST_CONFIG_HOME=/tmp/tiko-test-config
+export TIKO_TEST_HOME=/tmp/tiko-test-home
+export TIKO_TARGET_LABEL=vm:openbsd:7.8:x86_64
+export TIKO_TEST_WAIT_SECONDS=${TIKO_TEST_WAIT_SECONDS:-300}
+export TIKO_PYTHON_BIN=/usr/local/bin/python3.12
+bash /home/fbc/work/test-tiko-f5.sh
+EOF
+	then
+		scp_from_guest "$key" "$port" /home/fbc/work/tiko-build.log "$package_dir/" || true
+		tail -n 160 "$package_dir/tiko-build.log" >&2 2>/dev/null || true
+		die "OpenBSD Tiko build, install, or F5 qualification failed"
+	fi
+
+	archive_remote="$(ssh_guest "$key" "$port" \
+		"find /home/fbc/work/tiko-package -maxdepth 1 -type f -name 'tiko-editor-*.tgz' -print | head -n 1")"
+	[ -n "$archive_remote" ] || die "OpenBSD Tiko archive path was not returned"
+	archive_name="$(basename "$archive_remote")"
+	scp_from_guest "$key" "$port" "$archive_remote" "$package_dir/"
+	scp_from_guest "$key" "$port" "$archive_remote.sha256" "$package_dir/"
+	scp_from_guest "$key" "$port" /home/fbc/work/tiko-build.log "$package_dir/"
+	for evidence_name in F5-results.txt console-result.txt console-window-check.txt \
+		gui-result.txt gui-window-check.txt freebasic-version.txt console.bas gui.bas \
+		console-editor.log gui-editor.log xvfb.log; do
+		scp_from_guest "$key" "$port" \
+			"/home/fbc/work/tiko-package/evidence/$evidence_name" "$package_dir/evidence/"
+	done
+
+	marker_path="$ROOT/out/tiko/logs/vm-success/vm__openbsd__7.8__x86_64.json"
+	mkdir -p "$(dirname "$marker_path")"
+	python3 - "$ROOT" "$package_dir/$archive_name" "$marker_path" <<'PYTHON'
+import hashlib
+import json
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+archive = Path(sys.argv[2]).resolve()
+marker = Path(sys.argv[3])
+digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+checksum = archive.with_suffix(archive.suffix + ".sha256")
+if not checksum.is_file() or digest not in checksum.read_text(encoding="ascii"):
+	raise SystemExit("OpenBSD Tiko package checksum verification failed")
+evidence = archive.parent / "evidence"
+required = ("F5-results.txt", "console-result.txt", "console-window-check.txt",
+	"gui-result.txt", "gui-window-check.txt")
+missing = [name for name in required if not (evidence / name).is_file()]
+if missing:
+	raise SystemExit("missing OpenBSD Tiko evidence: " + ", ".join(missing))
+marker.write_text(json.dumps({
+	"target": "vm:openbsd:7.8:x86_64",
+	"image": "OpenBSD 7.8 amd64 VM",
+	"archive": str(archive.relative_to(root)),
+	"sha256": digest,
+	"completed_utc": datetime.now(timezone.utc).isoformat(),
+}, indent=2) + "\n", encoding="utf-8")
+PYTHON
 }
 
 verify_audio_capture() {
@@ -1274,7 +1401,12 @@ archive_results() {
 	local base
 
 	mkdir -p "$ARCHIVE_DIR"
-	cp -f "$pkg" "$ARCHIVE_DIR/"
+	base="$(basename "$pkg")"
+	if [ "$pkg" -ef "$ARCHIVE_DIR/$base" ]; then
+		:
+	else
+		cp -f "$pkg" "$ARCHIVE_DIR/"
+	fi
 
 	for log in "$LOG_DIR"/freebasic-openbsd-*.log; do
 		[ -f "$log" ] || continue
@@ -1293,7 +1425,6 @@ archive_results() {
 		cp -f "$RUN_DIR/test/exampleageddon-results.csv" "$ARCHIVE_DIR/"
 	fi
 
-	base="$(basename "$pkg")"
 	(
 		cd "$ARCHIVE_DIR"
 		sha256sum "$base" > SHA256SUMS
@@ -1338,6 +1469,9 @@ main() {
 	SSH_PORT="$(find_free_port 12022)"
 	test_dir="$(prepare_vm test "$SSH_PORT")"
 	test_package_in_vm "$test_dir" "$SSH_PORT" "$pkg"
+	if [ -n "$TIKO_ROOT" ]; then
+		test_tiko_package_in_vm "$test_dir" "$SSH_PORT"
+	fi
 	stop_vm "$test_dir"
 	verify_audio_capture "$test_dir/freebasic-openbsd-audio.wav" "$LOG_DIR/freebasic-openbsd-audio.log"
 	archive_results "$pkg"
@@ -1346,7 +1480,11 @@ main() {
 		rm -rf "$RUN_DIR"
 	fi
 
-	msg "OpenBSD package build and fbctests completed"
+	if [ -n "$TIKO_ROOT" ]; then
+		msg "OpenBSD Tiko package and F5 qualification completed"
+	else
+		msg "OpenBSD package build and fbctests completed"
+	fi
 	echo "Package: $ARCHIVE_DIR/$(basename "$pkg")"
 	echo "Install log: $ARCHIVE_DIR/freebasic-openbsd-install.log"
 	echo "Build log:   $ARCHIVE_DIR/freebasic-openbsd-build.log"

@@ -2,7 +2,7 @@
 +++ b/src/tiko.bas
 @@ -32,7 +32,7 @@
  #include once "win/shellapi.bi"
- #EndIf
+#EndIf
  
 -#If Defined(__FB_WIN32__) And Not Defined(TIKO_NO_MAIN)
 +#If Defined(__FB_WIN32__) And Not Defined(__FB_WINCE__) And Not Defined(TIKO_NO_MAIN)
@@ -17,7 +17,6 @@
 +#If Not Defined(__FB_WIN32__) Or Defined(__FB_WINCE__)
      If windowsTarget = 0 Then
          ' s gui and s console describe the Windows executable subsystem.
-         ' Keep these portable profiles intact on disk and omit only those
 @@ -5440,6 +5440,9 @@
      targetOptionText = tiko_BuildEffectiveOptions(buildProfileIndex)
      windowsTarget = IIf(tiko_BuildOptionSpan(targetOptionText, "-target win32", targetSpanStart, targetSpanLength) <> 0 OrElse _
@@ -206,3 +205,13 @@
      #Define OMAGUI_CLIPBOARD_WIN32
      #Include Once "src/backend/backend_windows.bi"
  #ElseIf Defined(OMAGUI_ENABLE_HOST_CLIPBOARD) AndAlso _
+
+--- a/src/tiko_native_instances.bi
++++ b/src/tiko_native_instances.bi
+@@ -116,4 +116,7 @@
+ #Else
+     If Left(argumentText, 1) = "/" Then isAbsolutePath = -1
++#If Defined(__FB_WINCE__)
++    If Left(argumentText, 1) = Chr(92) Then isAbsolutePath = -1
++#EndIf
+ #If Defined(__FB_AMIGA__) Or Defined(__FB_AROS__) Or Defined(__FB_RISCOS__)

@@ -60,6 +60,9 @@ HTTP_PORT=""
 PACKAGE_FILE=""
 TEST_ONLY=0
 KEEP_VM=0
+TIKO_ROOT=""
+TIKO_VERSION=""
+TIKO_PACKAGE_DIR="${TIKO_PACKAGE_DIR:-$ROOT/out/packages/netbsd/11.0/x86_64}"
 QEMU_ACCEL="${QEMU_ACCEL:-kvm}"
 QEMU_CPU="${QEMU_CPU:-host}"
 
@@ -76,6 +79,7 @@ Options:
   --dist-url URL         NetBSD distribution URL. Default: official release URL
   --package FILE         Existing NetBSD package to test.
   --test-only            Test --package without rebuilding FreeBASIC.
+  --tiko-root DIR        Also build, package, install, and F5-test local Tiko.
   --workroot DIR         Work directory. Default: out/netbsd-vm
   --archive-dir DIR      Final archive directory. Default: out/netbsd/x86-64
   --jobs N               Build jobs inside NetBSD. Default: host CPU count
@@ -100,6 +104,7 @@ while [ "$#" -gt 0 ]; do
 		--dist-url) DIST_URL="$2"; shift 2 ;;
 		--package) PACKAGE_FILE="$2"; shift 2 ;;
 		--test-only) TEST_ONLY=1; shift ;;
+		--tiko-root) TIKO_ROOT="$2"; shift 2 ;;
 		--workroot)
 			WORKROOT="$2"
 			TOOLS_DIR="$WORKROOT/tools"
@@ -139,6 +144,14 @@ case "$EXAMPLEAGEDDON_RUN_TIMEOUT" in ''|*[!0-9]*|0) die "--exampleageddon-run-t
 
 if [ "$TEST_ONLY" -eq 1 ] && [ -z "$PACKAGE_FILE" ]; then
 	die "--test-only requires --package"
+fi
+
+if [ -n "$TIKO_ROOT" ]; then
+	[ -f "$TIKO_ROOT/src/tiko.bas" ] || die "Tiko source tree is invalid: $TIKO_ROOT"
+	TIKO_ROOT="$(cd "$TIKO_ROOT" && pwd)"
+	TIKO_VERSION="$(sed -n 's/^Const TIKO_NATIVE_VERSION As String = "\([0-9.]*\)"/\1/p' \
+		"$TIKO_ROOT/src/tiko.bas" | tr -d '\r' | head -n 1)"
+	[ -n "$TIKO_VERSION" ] || die "could not read Tiko version from $TIKO_ROOT/src/tiko.bas"
 fi
 
 if [ -z "$DIST_URL" ]; then
@@ -184,6 +197,83 @@ check_host_tools() {
 	python3 - <<'PY'
 import pexpect
 PY
+}
+
+pkg_summary_entry() {
+	local url="$1"
+	local compression="$2"
+	local pkg_path="$3"
+	case "$compression" in
+		gz)
+			curl -fsSL "$url" | gzip -dc
+			;;
+		bz2)
+			curl -fsSL "$url" | bzip2 -dc
+			;;
+		*) return 2 ;;
+	esac | awk -v wanted="$pkg_path" '
+		BEGIN { RS = "" }
+		{
+			path = ""
+			name = ""
+			file = ""
+			size = ""
+			for (i = 1; i <= NF; i++) {
+				if ($i ~ /^PKGPATH=/) path = substr($i, 9)
+				if ($i ~ /^PKGNAME=/) name = substr($i, 9)
+				if ($i ~ /^FILE_NAME=/) file = substr($i, 11)
+				if ($i ~ /^FILE_SIZE=/) size = substr($i, 11)
+			}
+			if (path == wanted && name != "" && file != "" && size != "") {
+				found = name "|" file "|" size
+			}
+		}
+		END { if (found != "") print found }
+	'
+}
+
+resolve_pkg_repo() {
+	local summary_url
+	local repo current_gz current_bz candidate_year candidate_quarter candidate
+	local pkg_path
+	summary_url="$(curl -fsSIL -o /dev/null -w '%{url_effective}' \
+		"$PKG_REPO/pkg_summary.gz")" || die "could not resolve the NetBSD package repository"
+	case "$summary_url" in
+		*/pkg_summary.gz) PKG_REPO="${summary_url%/pkg_summary.gz}" ;;
+		*) die "unexpected NetBSD pkg_summary URL: $summary_url" ;;
+	esac
+	repo="$PKG_REPO"
+	for pkg_path in textproc/expat lang/python312; do
+		current_gz="$(pkg_summary_entry "$repo/pkg_summary.gz" gz "$pkg_path")"
+		current_bz="$(pkg_summary_entry "$repo/pkg_summary.bz2" bz2 "$pkg_path")"
+		if [ -n "$current_gz" ] && [ "$current_gz" = "$current_bz" ]; then
+			continue
+		fi
+		if [[ "$repo" =~ ^(.*\/[0-9]+\.[0-9]+)_([0-9]{4})Q([1-4])/All$ ]]; then
+			candidate_year="${BASH_REMATCH[2]}"
+			candidate_quarter="${BASH_REMATCH[3]}"
+			for _ in 1 2 3 4; do
+				candidate_quarter=$((candidate_quarter - 1))
+				if [ "$candidate_quarter" -eq 0 ]; then
+					candidate_year=$((candidate_year - 1))
+					candidate_quarter=4
+				fi
+				candidate="${BASH_REMATCH[1]}_${candidate_year}Q${candidate_quarter}/All"
+				current_gz="$(pkg_summary_entry "$candidate/pkg_summary.gz" gz "$pkg_path" 2>/dev/null || true)"
+				current_bz="$(pkg_summary_entry "$candidate/pkg_summary.bz2" bz2 "$pkg_path" 2>/dev/null || true)"
+				if [ -n "$current_gz" ] && [ "$current_gz" = "$current_bz" ]; then
+					PKG_REPO="$candidate"
+					repo="$candidate"
+					break
+				fi
+				candidate=""
+			done
+			[ -n "$candidate" ] || die "no consistent NetBSD pkgsrc repository found for $pkg_path"
+		else
+			die "NetBSD package summary formats disagree for $pkg_path"
+		fi
+	done
+	msg "NetBSD package repository: $PKG_REPO"
 }
 
 configure_qemu_acceleration() {
@@ -244,6 +334,13 @@ make_source_archive() {
 	msg "Packing source tree for NetBSD"
 	mkdir -p "$SERVE_DIR" "$UPLOAD_DIR" "$LOG_DIR" "$PACKAGE_DIR"
 	rm -f "$SERVE_DIR/freebasic-source.tar.gz"
+	if [ "$TEST_ONLY" -eq 1 ]; then
+		# Package testing only needs fbctests, examples, headers, and their
+		# runners. Avoid sending the compiler build tree into the VM's small root.
+		tar -czf "$SERVE_DIR/freebasic-source.tar.gz" \
+			-C "$ROOT" tests examples inc build_scripts
+		return 0
+	fi
 
 	tar -czf "$SERVE_DIR/freebasic-source.tar.gz" \
 		--exclude='./.git' \
@@ -264,6 +361,23 @@ make_source_archive() {
 		--exclude='*.o' \
 		--exclude='*.a' \
 		-C "$ROOT" .
+}
+
+make_tiko_source_archive() {
+	[ -n "$TIKO_ROOT" ] || return 0
+	msg "Packing local Tiko source for NetBSD"
+	tar -czf "$SERVE_DIR/tiko-source.tar.gz" \
+		--exclude='./.git' \
+		--exclude='./screenshots' \
+		--exclude='./tests' \
+		--exclude='./tools' \
+		--exclude='./toolchains' \
+		--exclude='./bin/tiko' \
+		--exclude='./bin/gdb' \
+		--exclude='./bin/ui-qa' \
+		-C "$TIKO_ROOT" .
+	cp "$ROOT/build_scripts/tiko-patches/package-bsd-native.py" \
+		"$SERVE_DIR/package-bsd-native.py"
 }
 
 write_upload_server() {
@@ -337,6 +451,13 @@ set -eu
 
 PATH="/usr/pkg/bin:/usr/pkg/sbin:/usr/X11R7/bin:/bin:/sbin:/usr/bin:/usr/sbin:\$PATH"
 export PATH
+if locale -a 2>/dev/null | grep -Fq 'C.UTF-8'; then
+	export LC_ALL=C.UTF-8
+elif locale -a 2>/dev/null | grep -Fq 'en_US.UTF-8'; then
+	export LC_ALL=en_US.UTF-8
+fi
+	locale -a > /tmp/tiko-locales.txt 2>&1 || true
+	locale charmap > /tmp/tiko-locale-charmap.txt 2>&1 || true
 export PKG_PATH="$PKG_REPO"
 export JOBS="$JOBS"
 
@@ -387,10 +508,11 @@ set -eu
 hostname fbc-netbsd
 dhcpcd -4 -t 30 wm0 || true
 
-ftp -o /tmp/freebasic-source.tar.gz "http://10.0.2.2:$HTTP_PORT/freebasic-source.tar.gz"
+mkdir -p /work/tmp
+ftp -o /work/tmp/freebasic-source.tar.gz "http://10.0.2.2:$HTTP_PORT/freebasic-source.tar.gz"
 rm -rf /work/freebasic-source
 mkdir -p /work/freebasic-source
-tar -xzf /tmp/freebasic-source.tar.gz -C /work/freebasic-source
+tar -xzf /work/tmp/freebasic-source.tar.gz -C /work/freebasic-source
 find /work/freebasic-source -exec chown -h root:wheel {} +
 
 cd /work/freebasic-source
@@ -426,6 +548,14 @@ EOF
 }
 
 write_guest_test_script() {
+	local tiko_enabled=0
+	local tiko_test_packages=""
+	local tiko_python_bin=""
+	if [ -n "$TIKO_ROOT" ]; then
+		tiko_enabled=1
+		tiko_test_packages="bash xterm xdotool"
+		tiko_python_bin="/usr/pkg/bin/python3.12"
+	fi
 	cat > "$SERVE_DIR/netbsd-test-run.sh" <<EOF
 #!/bin/sh
 set -eu
@@ -438,6 +568,8 @@ export EXAMPLEAGEDDON_JOBS="$EXAMPLEAGEDDON_JOBS"
 export EXAMPLEAGEDDON_COMPILE_TIMEOUT="$EXAMPLEAGEDDON_COMPILE_TIMEOUT"
 export EXAMPLEAGEDDON_RUN_TIMEOUT="$EXAMPLEAGEDDON_RUN_TIMEOUT"
 export SFXLIB_OSS_DEVICE="/dev/sound0"
+TIKO_ENABLED="$tiko_enabled"
+TIKO_PYTHON_BIN="$tiko_python_bin"
 
 log=/tmp/freebasic-netbsd-test.log
 rm -f "\$log"
@@ -637,6 +769,7 @@ fi
 mkdir -p /usr/pkg/etc/pkgin
 printf '%s\n' "\$PKG_PATH" > /usr/pkg/etc/pkgin/repositories.conf
 
+rm -f /var/db/pkgin/pkg_summary.gz /var/db/pkgin/pkg_summary.bz2
 run_retry pkgin -y update
 run_retry pkgin -y install \\
 	bash \\
@@ -650,18 +783,20 @@ run_retry pkgin -y install \\
 	ncurses \\
 	pkgconf \\
 	python312 \\
-	rsync
+	rsync \\
+	$tiko_test_packages
 
-ftp -o /tmp/freebasic-source.tar.gz "http://10.0.2.2:$HTTP_PORT/freebasic-source.tar.gz"
+mkdir -p /work/tmp
+ftp -o /work/tmp/freebasic-source.tar.gz "http://10.0.2.2:$HTTP_PORT/freebasic-source.tar.gz"
 rm -rf /work/freebasic-source
 mkdir -p /work/freebasic-source
-tar -xzf /tmp/freebasic-source.tar.gz -C /work/freebasic-source
+tar -xzf /work/tmp/freebasic-source.tar.gz -C /work/freebasic-source
 
 pkg_url="http://10.0.2.2:$HTTP_PORT/upload/$NETBSD_PACKAGE_BASENAME"
-ftp -o "/tmp/$NETBSD_PACKAGE_BASENAME" "\$pkg_url"
+ftp -o "/work/tmp/$NETBSD_PACKAGE_BASENAME" "\$pkg_url"
 
 pkg_delete freebasic >/dev/null 2>&1 || true
-run pkg_add "/tmp/$NETBSD_PACKAGE_BASENAME"
+run pkg_add "/work/tmp/$NETBSD_PACKAGE_BASENAME"
 
 command -v fbc
 fbc -version
@@ -918,8 +1053,50 @@ grep -qx 'sfx-end' /work/smoke/sfx.out || fail "sfx smoke did not finish"
 	fail "sfx smoke wrote stderr"
 }
 
-run_fbctests
-run_exampleageddon
+if [ "\$TIKO_ENABLED" -eq 0 ]; then
+	run_fbctests
+	run_exampleageddon
+else
+	echo "==> skipping repeat fbctests and exampleageddon in Tiko package-only qualification"
+fi
+
+if [ "\$TIKO_ENABLED" -eq 1 ]; then
+	stop_xvfb
+	rm -rf /work/tiko-source /work/tiko-package
+	mkdir -p /work/tiko-source /work/tiko-package
+	ftp -o /tmp/tiko-source.tar.gz "http://10.0.2.2:$HTTP_PORT/tiko-source.tar.gz"
+	tar -xzf /tmp/tiko-source.tar.gz -C /work/tiko-source
+	ftp -o /work/package-tiko.py "http://10.0.2.2:$HTTP_PORT/package-bsd-native.py"
+	cd /work/tiko-source
+	TIKO_TARGET_ARCH=x86_64 sh ./_compile.sh > /work/tiko-build.log 2>&1
+	"\$TIKO_PYTHON_BIN" /work/package-tiko.py \
+		--source-root /work/tiko-source \
+		--output-dir /work/tiko-package \
+		--os netbsd --release "$RELEASE" --arch x86_64
+	package="\$(find /work/tiko-package -maxdepth 1 -type f -name 'tiko-editor-*.tgz' | head -n 1)"
+	[ -n "\$package" ] || fail "native Tiko package was not created"
+	pkg_add "\$package"
+	mkdir -p /work/tiko-f5-results
+	if ! env \
+		TIKO_APP=/usr/pkg/bin/tiko-editor \
+		TIKO_DEFAULT_SETTINGS=/usr/pkg/lib/tiko-editor/tiko_native.ini \
+		TIKO_TEST_OUTPUT=/work/tiko-f5-results \
+		TIKO_TEST_CONFIG_HOME=/tmp/tiko-f5-config \
+		TIKO_TARGET_LABEL=vm:netbsd:$RELEASE:x86_64 \
+		TIKO_TEST_WAIT_SECONDS=300 \
+		TIKO_PYTHON_BIN=/usr/pkg/bin/python3.12 \
+		bash /work/freebasic-source/build_scripts/tiko-patches/test-linux-f5.sh \
+		> /work/tiko-f5-test.log 2>&1; then
+		cat /work/tiko-f5-test.log >&2
+		fail "NetBSD Tiko F5 qualification failed"
+	fi
+	cat /work/tiko-f5-test.log
+	upload "\$package" "\$(basename "\$package")"
+	upload "\$package.sha256" "\$(basename "\$package").sha256"
+	upload /work/tiko-build.log tiko-build.log
+	tar -czf /work/tiko-f5-evidence.tar.gz -C /work tiko-f5-results tiko-f5-test.log
+	upload /work/tiko-f5-evidence.tar.gz tiko-f5-evidence.tar.gz
+fi
 
 echo "==> TEST PASSED"
 ) > "\$log" 2>&1 &
@@ -1087,7 +1264,12 @@ archive_results() {
 	local base
 
 	mkdir -p "$ARCHIVE_DIR"
-	cp -f "$pkg" "$ARCHIVE_DIR/"
+	base="$(basename "$pkg")"
+	if [ "$pkg" -ef "$ARCHIVE_DIR/$base" ]; then
+		:
+	else
+		cp -f "$pkg" "$ARCHIVE_DIR/"
+	fi
 
 	for log in "$LOG_DIR"/freebasic-netbsd-*.log; do
 		[ -f "$log" ] || continue
@@ -1106,7 +1288,6 @@ archive_results() {
 		cp -f "$UPLOAD_DIR/freebasic-netbsd-exampleageddon-results.csv" "$ARCHIVE_DIR/exampleageddon-results.csv"
 	fi
 
-	base="$(basename "$pkg")"
 	(
 		cd "$ARCHIVE_DIR"
 		sha256sum "$base" > SHA256SUMS
@@ -1127,6 +1308,7 @@ trap cleanup EXIT
 
 main() {
 	check_host_tools
+	resolve_pkg_repo
 	configure_qemu_acceleration
 	install_anita
 	resolve_package_file
@@ -1151,8 +1333,9 @@ main() {
 
 	start_upload_server
 	make_source_archive
+	make_tiko_source_archive
 
-	local pkg uploaded_pkg
+	local pkg uploaded_pkg tiko_pkg tiko_package_dir tiko_sha tiko_marker
 
 	if [ "$TEST_ONLY" -eq 1 ]; then
 		cp -f "$PACKAGE_FILE" "$UPLOAD_DIR/"
@@ -1174,16 +1357,47 @@ main() {
 		install_base_vm
 	fi
 
-	run_guest_script "package smoke tests and fbctests" "netbsd-test-run.sh" \
+	if [ -n "$TIKO_ROOT" ]; then
+		run_guest_script "package smoke tests for Tiko qualification" "netbsd-test-run.sh" \
+			"$LOG_DIR/freebasic-netbsd-test-console.log" "$RUN_DIR/netbsd-audio.wav"
+	else
+		run_guest_script "package smoke tests and fbctests" "netbsd-test-run.sh" \
 		"$LOG_DIR/freebasic-netbsd-test-console.log" "$RUN_DIR/netbsd-audio.wav"
+	fi
 
 	wait_for_upload 'freebasic-netbsd-test.log' test-log >/dev/null
-	wait_for_upload 'freebasic-netbsd-exampleageddon-report.md' exampleageddon-report >/dev/null
-	wait_for_upload 'freebasic-netbsd-exampleageddon-results.csv' exampleageddon-results >/dev/null
+	if [ -z "$TIKO_ROOT" ]; then
+		wait_for_upload 'freebasic-netbsd-exampleageddon-report.md' exampleageddon-report >/dev/null
+		wait_for_upload 'freebasic-netbsd-exampleageddon-results.csv' exampleageddon-results >/dev/null
+	fi
 	if [ -f "$UPLOAD_DIR/freebasic-netbsd-build.log" ]; then
 		cp -f "$UPLOAD_DIR/freebasic-netbsd-build.log" "$LOG_DIR/"
 	fi
 	cp -f "$UPLOAD_DIR/freebasic-netbsd-test.log" "$LOG_DIR/"
+
+	if [ -n "$TIKO_ROOT" ]; then
+		tiko_pkg="$(wait_for_upload 'tiko-editor-*.tgz' 'Tiko package')"
+		tiko_package_dir="$TIKO_PACKAGE_DIR"
+		mkdir -p "$tiko_package_dir/evidence"
+		cp -f "$tiko_pkg" "$tiko_package_dir/"
+		sha256sum "$tiko_package_dir/$(basename "$tiko_pkg")" \
+			> "$tiko_package_dir/$(basename "$tiko_pkg").sha256"
+		tar -xzf "$UPLOAD_DIR/tiko-f5-evidence.tar.gz" -C "$tiko_package_dir/evidence"
+		tiko_sha="$(sha256sum "$tiko_pkg" | awk '{ print $1 }')"
+		tiko_marker="$ROOT/out/tiko/logs/vm-success/vm__netbsd__${RELEASE}__x86_64.json"
+		mkdir -p "$(dirname "$tiko_marker")"
+		cat > "$tiko_marker" <<EOF
+{
+	"target": "vm:netbsd:$RELEASE:x86_64",
+	"image": "NetBSD $RELEASE amd64 VM",
+	"archive": "$(realpath --relative-to="$ROOT" "$tiko_package_dir/$(basename "$tiko_pkg")")",
+	"sha256": "$tiko_sha",
+	"f5_console": "passed",
+	"f5_gui": "passed",
+	"completed_utc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+EOF
+	fi
 
 	verify_audio_capture "$RUN_DIR/netbsd-audio.wav" "$LOG_DIR/freebasic-netbsd-audio.log"
 	archive_results "$pkg"
@@ -1192,7 +1406,11 @@ main() {
 		rm -rf "$RUN_DIR"
 	fi
 
-	msg "NetBSD package build and fbctests completed"
+	if [ -n "$TIKO_ROOT" ]; then
+		msg "NetBSD Tiko package and F5 qualification completed"
+	else
+		msg "NetBSD package build and fbctests completed"
+	fi
 	echo "Package: $ARCHIVE_DIR/$(basename "$pkg")"
 	echo "Archive: $ARCHIVE_DIR"
 	echo "Install log: $ARCHIVE_DIR/freebasic-netbsd-install.log"

@@ -52,9 +52,20 @@ PROGRAM="wince-emulator-runner.exe"
 PROGRAM_ARGUMENTS=""
 COMPLETION_FILE=""
 LOG_STEM="wm6-arm-program"
+OPEN_FILE=""
 BOOT_SECONDS=24
 RUN_SECONDS=12
 BOOT_ONLY=0
+SEND_F5=0
+COMPILE_BRIDGE=0
+F5_DELAY_SECONDS=10
+BRIDGE_COMPILER=""
+CEGCC_DOCKER_MOUNT=()
+BRIDGE_COMPILER_HOST="${WINCE_TIKO_BRIDGE_COMPILER:-$ROOT/out/wince/tiko-refresh-20261206/cross-sdk-r5/FreeBASIC-1.20.6-r5-wince-arm-cross-linux-x86_64/bin/fbc-wince-arm}"
+BRIDGE_TOOL_PREFIX="${WINCE_TIKO_BRIDGE_TOOL_PREFIX:-/opt/cegcc-arm/bin/arm-mingw32ce-}"
+BRIDGE_SCRIPT="${WINCE_TIKO_BRIDGE_SCRIPT:-/repo/build_scripts/wince/tiko-fbc-host-bridge.py}"
+BRIDGE_RELATIVE_ROOT="${WINCE_TIKO_BRIDGE_RELATIVE_ROOT:-tiko-refresh-20261206/Tiko}"
+CEGCC_HOST_ROOT="${WINCE_TIKO_CEGCC_ROOT:-}"
 
 ##############################################################################
 # Helpers
@@ -81,17 +92,31 @@ Options:
                      is allowed, for example oma/OMA-Behold/OMA-Behold.exe.
                      Default: wince-emulator-runner.exe
   --arguments TEXT   Command-line arguments passed to the guest executable.
+  --open-file PATH   Open a source file in Tiko after launch, using CERF input.
   --completion NAME  Shared file whose appearance ends the run wait early.
   --log-stem NAME    Base name for the CERF log and screenshot.
                      Default: wm6-arm-program
   --boot-seconds N   Shell initialization wait. Default: 24
   --run-seconds N    Guest execution wait. Default: 12
+  --send-f5          Send F5 to the guest after launching the program.
+                     Wait 10 seconds after launch before sending the key.
+  --compile-bridge   Cross-compile guest F5 requests through the mounted
+                     local FreeBASIC and CeGCC packages.
   --boot-only        Capture the booted shell and exit without launching a
                      guest executable.
   -h, --help         Show this help.
 
 The CERF tree defaults to out/wince/emulator/cerf. Override it with
 WINCE_CERF_ROOT and override the container image with WINCE_EMULATOR_IMAGE.
+The host compiler bridge can use package contents by setting
+WINCE_TIKO_BRIDGE_COMPILER, WINCE_TIKO_CEGCC_ROOT,
+WINCE_TIKO_BRIDGE_SCRIPT, and WINCE_TIKO_BRIDGE_RELATIVE_ROOT.
+WINCE_TIKO_BRIDGE_COMPILER is a repository path; the other bridge paths are
+interpreted inside the emulator container.
+The bridge can use packaged tools by setting WINCE_TIKO_BRIDGE_COMPILER to the
+host-side fbc-wince-arm path, WINCE_TIKO_CEGCC_ROOT to its CeGCC directory,
+WINCE_TIKO_BRIDGE_SCRIPT to the guest-share script path, and
+WINCE_TIKO_BRIDGE_RELATIVE_ROOT to the Tiko package directory under the share.
 EOF
 }
 
@@ -109,6 +134,11 @@ while [ "$#" -gt 0 ]; do
         --arguments)
             require_value "$1" "${2-}"
             PROGRAM_ARGUMENTS="$2"
+            shift 2
+            ;;
+        --open-file)
+            require_value "$1" "${2-}"
+            OPEN_FILE="$2"
             shift 2
             ;;
         --completion)
@@ -133,6 +163,14 @@ while [ "$#" -gt 0 ]; do
             ;;
         --boot-only)
             BOOT_ONLY=1
+            shift
+            ;;
+        --send-f5)
+            SEND_F5=1
+            shift
+            ;;
+        --compile-bridge)
+            COMPILE_BRIDGE=1
             shift
             ;;
         -h|--help)
@@ -160,6 +198,9 @@ case "$PROGRAM_ARGUMENTS" in
     *$'\n'*|*$'\r'*)
         die "--arguments must not contain line breaks"
         ;;
+esac
+case "$OPEN_FILE" in
+    *$'\n'*|*$'\r'*) die "--open-file must not contain line breaks" ;;
 esac
 
 case "$COMPLETION_FILE" in
@@ -193,6 +234,27 @@ command -v docker >/dev/null 2>&1 || die "docker is required"
 [ -f "$CERF_ROOT/cerf.exe" ] || die "CERF executable not found"
 [ -f "$CERF_ROOT/roms-wince-arm.bin" ] || die "Windows CE ARM ROM not found"
 [ -d "$CERF_ROOT/share" ] || die "CERF guest-additions share is not prepared"
+if [ "$COMPILE_BRIDGE" -eq 1 ]; then
+    [ -x "$BRIDGE_COMPILER_HOST" ] ||
+        die "Windows CE ARM host compiler is missing: $BRIDGE_COMPILER_HOST"
+    case "$BRIDGE_COMPILER_HOST" in
+        "$ROOT"/*)
+            BRIDGE_COMPILER="/repo/${BRIDGE_COMPILER_HOST#"$ROOT"/}"
+            ;;
+        *)
+            die "host compiler must be below the repository root: $BRIDGE_COMPILER_HOST"
+            ;;
+    esac
+    if [ -n "$CEGCC_HOST_ROOT" ]; then
+        [ -d "$CEGCC_HOST_ROOT" ] ||
+            die "packaged CeGCC toolchain is missing: $CEGCC_HOST_ROOT"
+        [ -x "$CEGCC_HOST_ROOT/bin/arm-mingw32ce-gcc" ] ||
+            die "packaged CeGCC ARM compiler is missing"
+        CEGCC_DOCKER_MOUNT=(-v "$CEGCC_HOST_ROOT:/opt/cegcc-arm:ro")
+    else
+        CEGCC_DOCKER_MOUNT=()
+    fi
+fi
 if [ "$BOOT_ONLY" -eq 0 ]; then
 	[ -f "$CERF_ROOT/share/$PROGRAM" ] ||
 		die "guest executable not found: $CERF_ROOT/share/$PROGRAM"
@@ -206,10 +268,18 @@ mkdir -p "$CERF_ROOT/logs"
 
 docker run --rm -i \
     -v "$CERF_ROOT:/cerf" \
+    -v "$ROOT:/repo:ro" \
+    -v "$ROOT/out/wince:/wince:ro" \
+    "${CEGCC_DOCKER_MOUNT[@]}" \
     -e DISPLAY=:99 \
+    -e WINCE_TIKO_BRIDGE_COMPILER="${BRIDGE_COMPILER:-}" \
+    -e WINCE_TIKO_BRIDGE_TOOL_PREFIX="$BRIDGE_TOOL_PREFIX" \
+    -e WINCE_TIKO_BRIDGE_SCRIPT="$BRIDGE_SCRIPT" \
+    -e WINCE_TIKO_BRIDGE_RELATIVE_ROOT="$BRIDGE_RELATIVE_ROOT" \
     "$EMULATOR_IMAGE" \
     bash -s -- "$PROGRAM" "$LOG_STEM" "$BOOT_SECONDS" "$RUN_SECONDS" \
-	"$PROGRAM_ARGUMENTS" "$COMPLETION_FILE" "$BOOT_ONLY" <<'CONTAINER_SCRIPT'
+	"$PROGRAM_ARGUMENTS" "$COMPLETION_FILE" "$BOOT_ONLY" "$SEND_F5" \
+	"$F5_DELAY_SECONDS" "$OPEN_FILE" "$COMPILE_BRIDGE" <<'CONTAINER_SCRIPT'
 set -euo pipefail
 
 program="$1"
@@ -219,11 +289,21 @@ run_seconds="$4"
 program_arguments="$5"
 completion_file="$6"
 boot_only="$7"
+send_f5="$8"
+f5_delay_seconds="$9"
+open_file="${10}"
+compile_bridge="${11}"
 xvfb_pid=""
 wine_pid=""
+bridge_pid=""
 
 cleanup() {
     local attempt
+
+    if [ -n "$bridge_pid" ] && kill -0 "$bridge_pid" 2>/dev/null; then
+        kill "$bridge_pid" 2>/dev/null || true
+        wait "$bridge_pid" 2>/dev/null || true
+    fi
 
     if [ -n "$wine_pid" ] && kill -0 "$wine_pid" 2>/dev/null; then
         kill "$wine_pid" 2>/dev/null || true
@@ -284,6 +364,16 @@ sleep "$boot_seconds"
 if [ "$boot_only" -eq 1 ]; then
     import -window "$main_window" "/cerf/logs/${log_stem}.png"
     exit 0
+fi
+
+if [ "$compile_bridge" -eq 1 ]; then
+    python3 "$WINCE_TIKO_BRIDGE_SCRIPT" \
+        --share /cerf/share \
+        --relative-root "$WINCE_TIKO_BRIDGE_RELATIVE_ROOT" \
+        --compiler "$WINCE_TIKO_BRIDGE_COMPILER" \
+        --tool-prefix "$WINCE_TIKO_BRIDGE_TOOL_PREFIX" \
+        >"/cerf/logs/${log_stem}-fbc-bridge.log" 2>&1 &
+    bridge_pid="$!"
 fi
 
 # CERF 6.7 places Task Manager in the Guest Additions status icon menu.
@@ -347,6 +437,73 @@ import -window "$task_window" "/cerf/logs/${log_stem}-task.png"
 # obscures the guest display and can flash through framebuffer updates.
 xdotool windowunmap "$task_window" 2>/dev/null
 xdotool windowactivate "$main_window" 2>/dev/null || true
+
+if [ -n "$open_file" ]; then
+	open_directory="${open_file%\\*}"
+	open_leaf="${open_file##*\\}"
+	if [ "$open_directory" = "$open_file" ] || [ -z "$open_leaf" ]; then
+		echo "ERROR: --open-file must name a file with a directory" >&2
+		exit 1
+	fi
+	sleep 8
+	xdotool mousemove --window "$main_window" 24 56 2>/dev/null
+	xdotool mousedown 1 2>/dev/null
+	sleep 0.2
+	xdotool mouseup 1 2>/dev/null
+	sleep 1
+	xdotool mousemove --window "$main_window" 80 107 2>/dev/null
+	xdotool mousedown 1 2>/dev/null
+	sleep 0.2
+	xdotool mouseup 1 2>/dev/null
+	sleep 2
+	import -window "$main_window" "/cerf/logs/${log_stem}-open-dialog.png" || true
+	# Tiko's Windows CE file dialog uses separate location and filename fields.
+	xdotool mousemove --window "$main_window" 300 143 2>/dev/null
+	xdotool mousedown 1 2>/dev/null
+	sleep 0.2
+	xdotool mouseup 1 2>/dev/null
+	xdotool key --window "$main_window" ctrl+a 2>/dev/null
+	xdotool type --window "$main_window" --delay 50 "$open_directory" 2>/dev/null
+	sleep 3
+	import -window "$main_window" "/cerf/logs/${log_stem}-open-location.png" || true
+	xdotool mousemove --window "$main_window" 600 143 2>/dev/null
+	xdotool mousedown 1 2>/dev/null
+	sleep 0.2
+	xdotool mouseup 1 2>/dev/null
+	sleep 2
+	import -window "$main_window" "/cerf/logs/${log_stem}-open-folder.png" || true
+	case "${open_leaf,,}" in
+		gui.bas|console.bas) ;;
+		*)
+			echo "ERROR: CE file-dialog automation supports gui.bas and console.bas" >&2
+			exit 1
+			;;
+	esac
+	# Selecting a fixed row breaks when a prior compile leaves an EXE in the
+	# directory. Use the dialog's Name field so the requested source stays exact.
+	xdotool mousemove --window "$main_window" 400 419 2>/dev/null
+	xdotool mousedown 1 2>/dev/null
+	sleep 0.2
+	xdotool mouseup 1 2>/dev/null
+	xdotool key --window "$main_window" ctrl+a 2>/dev/null
+	xdotool type --window "$main_window" --delay 50 "$open_leaf" 2>/dev/null
+	sleep 1
+	import -window "$main_window" "/cerf/logs/${log_stem}-open-selected.png" || true
+	xdotool mousemove --window "$main_window" 492 473 2>/dev/null
+	xdotool mousedown 1 2>/dev/null
+	sleep 0.2
+	xdotool mouseup 1 2>/dev/null
+	sleep 3
+	printf '%s\n' "$open_file" > "/cerf/logs/${log_stem}.open-file"
+fi
+
+if [ "$send_f5" -eq 1 ]; then
+	sleep "$f5_delay_seconds"
+	xdotool windowactivate "$main_window" 2>/dev/null || true
+	xdotool key --window "$main_window" F5 2>/dev/null
+	printf 'F5 sent after %s seconds\n' "$f5_delay_seconds" \
+		> "/cerf/logs/${log_stem}.f5"
+fi
 
 if [ -n "$completion_file" ]; then
     for attempt in $(seq 1 "$run_seconds"); do

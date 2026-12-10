@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import bz2
 from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path
 import struct
@@ -43,6 +44,12 @@ MAX_PATH_BYTES = 4096
 MAX_PACKAGE_ENTRIES = 10000
 MAX_UINT32 = (1 << 32) - 1
 EXECUTABLE_PATH = b"Tiko/Tiko"
+README_PATH = b"Tiko/README.txt"
+AROS_ARCHES = {
+    "x86_64": (2, 1, 62),
+    "arm": (1, 1, 40),
+    "m68k": (1, 2, 4),
+}
 
 
 @dataclass(frozen=True)
@@ -118,10 +125,32 @@ def parse_package(data: bytes) -> list[PackageEntry]:
     return entries
 
 
-def create_package(data: bytes, entries: list[PackageEntry], executable: bytes) -> bytes:
+def validate_aros_executable(executable: bytes, arch: str) -> None:
+    if len(executable) < 52 or executable[:4] != b"\x7fELF":
+        raise SystemExit("Tiko executable is not an ELF file")
+    expected_class, expected_data, expected_machine = AROS_ARCHES[arch]
+    if executable[4] != expected_class or executable[5] != expected_data:
+        raise SystemExit(f"Tiko executable has the wrong ELF format for AROS {arch}")
+    endian = "<" if executable[5] == 1 else ">"
+    elf_type, elf_machine = struct.unpack_from(endian + "HH", executable, 16)
+    if executable[7] != 15 or elf_type != 1 or elf_machine != expected_machine:
+        raise SystemExit(f"Tiko executable is not an AROS {arch} relocatable ELF")
+
+
+def create_package(
+    data: bytes,
+    entries: list[PackageEntry],
+    executable: bytes,
+    embedded_readme: bytes,
+) -> bytes:
     output_size = PKG_HEADER_SIZE
     for entry in entries:
-        payload_size = len(executable) if entry.path == EXECUTABLE_PATH else entry.payload_size
+        if entry.path == EXECUTABLE_PATH:
+            payload_size = len(executable)
+        elif entry.path == README_PATH:
+            payload_size = len(embedded_readme)
+        else:
+            payload_size = entry.payload_size
         output_size += 4 + align_path_length(len(entry.path)) + 1 + 4 + payload_size
     if output_size > MAX_PACKAGE_BYTES or output_size > MAX_UINT32:
         raise ValueError("updated PKG exceeds the configured size limit")
@@ -135,6 +164,8 @@ def create_package(data: bytes, entries: list[PackageEntry], executable: bytes) 
 
         if entry.path == EXECUTABLE_PATH:
             payload = executable
+        elif entry.path == README_PATH:
+            payload = embedded_readme
         else:
             payload = data[
                 entry.payload_offset:entry.payload_offset + entry.payload_size
@@ -181,11 +212,36 @@ def write_zip(
         parse_package(verified_pkg)
 
 
+def update_checksum_manifest(output_dir: Path, files: list[Path]) -> None:
+    manifest_path = output_dir / "SHA256SUMS"
+    replaced_names = {path.name for path in files}
+    lines: dict[str, str] = {}
+    if manifest_path.is_file():
+        for line in manifest_path.read_text(encoding="ascii").splitlines():
+            fields = line.split(maxsplit=1)
+            if len(fields) == 2:
+                digest, filename = fields
+                filename = filename.lstrip("* ")
+                if filename not in replaced_names:
+                    lines[filename] = digest
+    for path in files:
+        lines[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+
+    content = "".join(f"{digest}  {filename}\n" for filename, digest in sorted(lines.items()))
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="ascii", dir=output_dir, delete=False
+    ) as stream:
+        stream.write(content)
+        temporary_path = Path(stream.name)
+    os.replace(temporary_path, manifest_path)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-package", required=True, type=Path)
     parser.add_argument("--executable", required=True, type=Path)
     parser.add_argument("--readme", required=True, type=Path)
+    parser.add_argument("--arch", choices=tuple(AROS_ARCHES), default="x86_64")
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument(
         "--dependency-package",
@@ -215,12 +271,8 @@ def main() -> int:
         raise SystemExit("Tiko executable is empty")
     if len(executable) > MAX_PACKAGE_BYTES:
         raise SystemExit("Tiko executable exceeds the 64 MiB safety limit")
-    if len(executable) < 20 or executable[:4] != b"\x7fELF":
-        raise SystemExit("Tiko executable is not an ELF file")
-    elf_type, elf_machine = struct.unpack_from("<HH", executable, 16)
-    if (executable[4] != 2 or executable[5] != 1 or
-            elf_type != 1 or elf_machine != 62):
-        raise SystemExit("Tiko executable is not an AROS x86_64 relocatable ELF")
+    validate_aros_executable(executable, args.arch)
+    embedded_readme = readme_path.read_bytes()
 
     compressed_input = base_package.read_bytes()
     try:
@@ -228,11 +280,14 @@ def main() -> int:
     except OSError as error:
         raise SystemExit(f"could not decompress the base PKG: {error}") from error
     entries = parse_package(package_data)
-    updated_package = create_package(package_data, entries, executable)
+    updated_package = create_package(
+        package_data, entries, executable, embedded_readme
+    )
     parse_package(updated_package)
 
-    zip_name = f"Tiko-Editor-{args.version}-aros-x86_64.zip"
-    pkg_path = output_dir / "Tiko.pkg"
+    zip_name = f"Tiko-Editor-{args.version}-aros-{args.arch}.zip"
+    pkg_name = "Tiko.pkg" if args.arch == "x86_64" else f"Tiko-{args.arch}.pkg"
+    pkg_path = output_dir / pkg_name
     zip_path = output_dir / zip_name
 
     with tempfile.TemporaryDirectory(prefix=".tiko-aros-package-", dir=output_dir) as temp_name:
@@ -243,9 +298,11 @@ def main() -> int:
         write_zip(temp_zip, temp_pkg, readme_path, dependency_packages)
         os.replace(temp_pkg, pkg_path)
         os.replace(temp_zip, zip_path)
+    update_checksum_manifest(output_dir, [pkg_path, zip_path])
 
     print(f"AROS package updated: {pkg_path}")
     print(f"AROS ZIP ready: {zip_path}")
+    print(f"AROS architecture: {args.arch}")
     print(f"Replaced Tiko/Tiko with {len(executable)} bytes across {len(entries)} package files.")
     print(f"Bundled {len(dependency_packages)} dependency packages.")
     return 0

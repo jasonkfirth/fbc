@@ -22,15 +22,15 @@
  
  #If Defined(__FB_AROS__)
      ' The AROS Shell supports > and >>, while *> is passed to the command.
-@@ -5684,6 +5697,40 @@
+@@ -5686,6 +5688,39 @@
          ' Run detaches NewShell so completion comes from the status marker.
--        shellCommand = "C:Run <NIL: >NIL: C:NewShell " & _
+-        shellCommand = "Run <NIL: >NIL: NewShell " & _
 -            quotedNativeConsoleWindow & " FROM " & quotedCommandScriptPath
 +#If Defined(__FB_AMIGA__)
 +        shellCommand = "NewShell " & quotedNativeConsoleWindow & _
 +            " FROM " & quotedCommandScriptPath
 +#Else
-+        shellCommand = "C:Run <NIL: >NIL: C:NewShell " & _
++        shellCommand = "Run <NIL: >NIL: NewShell " & _
 +            quotedNativeConsoleWindow & " FROM " & quotedCommandScriptPath
 +#EndIf
 +    ElseIf nativeRunAfterBuild <> 0 Then
@@ -66,7 +66,7 @@
 +        shellCommand = "C:Run <NIL: >NIL: C:Execute " & _
 +            quotedCommandScriptPath
 +#EndIf
-@@ -5751,7 +5798,7 @@
+@@ -5756,7 +5791,7 @@
      task->sourceDocument = sourceDocument
      task->commandResult = 0
      task->finished = 0
@@ -75,7 +75,7 @@
      task->nativeAsync = 0
      task->nativeStartTime = 0
      task->runAsGui = tiko_BuildUsesGuiSubsystem(targetOptionText)
-@@ -5761,7 +5808,7 @@
+@@ -5766,7 +5801,11 @@
  #If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
      task->nativeAsync = -1
      task->nativeStartTime = Timer
@@ -89,7 +89,7 @@
 +#Else
 +    task->commandResult = Shell(task->shellCommand)
 +#EndIf
-@@ -5777,11 +5824,19 @@
+@@ -5782,11 +5821,15 @@
          tiko_FinishBuildTask(task)
          Return
      End If

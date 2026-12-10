@@ -1371,28 +1371,37 @@ int main(int argc, char **argv)
         write_test_marker("Tiko:amiga-f5-key-sent", "sent\n");
     }
 
-    if (strcmp(mode, "terminal") == 0 || strcmp(mode, "toolbar-run") == 0) {
-        if (wait_for_tiko_console_window()) {
-            write_test_marker("Tiko:amiga-f5-console-window-ready", "ready\n");
-            write_test_marker("Tiko:amiga-f5-console-window-front", "front\n");
-        } else {
-            write_test_marker("Tiko:amiga-f5-console-window-missing", "missing\n");
-        }
-    } else if (strcmp(mode, "gfxlib") == 0) {
-        if (wait_for_tiko_console_window())
-            write_test_marker("Tiko:amiga-f5-graphical-console-window-unexpected",
-                              "unexpected\n");
-        else
-            write_test_marker("Tiko:amiga-f5-graphical-no-console-window",
-                              "no console window\n");
-    }
-
     /* A marker written by the sample proves that compilation and execution
        both completed. A missing marker bounds the test to five minutes. */
     for (attempt = 0; attempt < AMIGA_F5_TIMEOUT_POLLS; ++attempt) {
         BPTR marker = Lock((CONST_STRPTR)marker_path, SHARED_LOCK);
         if (marker != 0) {
             UnLock(marker);
+            /* F5 starts compilation asynchronously, so inspect console
+               windows only after the sample has had time to launch. */
+            if (strcmp(mode, "terminal") == 0 ||
+                strcmp(mode, "toolbar-run") == 0) {
+                if (wait_for_tiko_console_window()) {
+                    write_test_marker(
+                        "Tiko:amiga-f5-console-window-ready", "ready\n");
+                    write_test_marker(
+                        "Tiko:amiga-f5-console-window-front", "front\n");
+                } else {
+                    write_test_marker(
+                        "Tiko:amiga-f5-console-window-missing", "missing\n");
+                    return 20;
+                }
+            } else if (strcmp(mode, "gfxlib") == 0) {
+                if (wait_for_tiko_console_window()) {
+                    write_test_marker(
+                        "Tiko:amiga-f5-graphical-console-window-unexpected",
+                        "unexpected\n");
+                    return 20;
+                }
+                write_test_marker(
+                    "Tiko:amiga-f5-graphical-no-console-window",
+                    "no console window\n");
+            }
             for (;;) Delay(100);
         }
         Delay(AMIGA_F5_POLL_TICKS);

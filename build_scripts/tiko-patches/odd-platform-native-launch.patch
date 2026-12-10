@@ -21,7 +21,7 @@
      task->startDebugging = startDebugging
      tiko_ActiveCommandTask = task
  
-@@ -6007,6 +6009,298 @@
+@@ -6039,6 +6041,330 @@
  End Function
  #EndIf
  
@@ -193,6 +193,23 @@
 +#EndIf
 +
 +#If Defined(__FB_WINCE__)
++Private Function tiko_WinCERelativePath( _
++    ByVal filename As String, ByVal workingDirectory As String _
++) As String
++
++    Dim As Integer directoryLength = Len(workingDirectory)
++
++    If filename = "" OrElse workingDirectory = "" Then Return filename
++    If LCase(Left(filename, directoryLength)) <> _
++       LCase(workingDirectory) Then Return filename
++    If Len(filename) = directoryLength Then Return "."
++    If Mid(filename, directoryLength + 1, 1) <> Chr(92) AndAlso _
++       Mid(filename, directoryLength + 1, 1) <> "/" Then Return filename
++
++    Return Mid(filename, directoryLength + 2)
++
++End Function
++
 +Private Function tiko_LaunchExecutableInWinCEConsole( _
 +    ByVal executablePath As String, ByVal runArguments As String, _
 +    ByVal cleanupExecutable As String, ByVal cleanupSource As String _
@@ -203,12 +220,15 @@
 +    Dim As String commandPath = _
 +        Chr(92) & "Windows" & Chr(92) & "cmd.exe"
 +    Dim As String runDirectory
++    Dim As String relativeExecutablePath
 +    Dim As String quotedExecutable
++    Dim As String quotedRunDirectory
 +    Dim As String quotedCleanupExecutable
 +    Dim As String quotedCleanupSource
 +    Dim As String quotedScript
 +    Dim As String parameterText
 +    Dim As String scriptPath
++    Dim As String relativeScriptPath
 +    Dim As String scriptText
 +    Dim As WString * 260 wideCommandPath
 +    Dim As WString * 30001 wideParameters
@@ -220,27 +240,38 @@
 +       tiko_NativeFileExists(commandPath) = 0 Then Return 0
 +
 +    runDirectory = tiko_ProjectDirectory(executablePath)
-+    quotedExecutable = tiko_QuoteShellArgument(executablePath)
-+    If runDirectory = "" OrElse quotedExecutable = "" Then Return 0
++    relativeExecutablePath = tiko_WinCERelativePath( _
++        executablePath, runDirectory _
++    )
++    quotedExecutable = tiko_QuoteShellArgument(relativeExecutablePath)
++    quotedRunDirectory = tiko_QuoteShellArgument(runDirectory)
++    If runDirectory = "" OrElse quotedExecutable = "" OrElse _
++       quotedRunDirectory = "" Then Return 0
 +
 +    If cleanupExecutable <> "" Then
 +        cleanupExecutable = tiko_RunAbsolutePath(cleanupExecutable)
-+        quotedCleanupExecutable = tiko_QuoteShellArgument(cleanupExecutable)
++        quotedCleanupExecutable = tiko_QuoteShellArgument( _
++            tiko_WinCERelativePath(cleanupExecutable, runDirectory) _
++        )
 +        If cleanupExecutable = "" OrElse _
 +           quotedCleanupExecutable = "" Then Return 0
 +    End If
 +    If cleanupSource <> "" Then
 +        cleanupSource = tiko_RunAbsolutePath(cleanupSource)
-+        quotedCleanupSource = tiko_QuoteShellArgument(cleanupSource)
++        quotedCleanupSource = tiko_QuoteShellArgument( _
++            tiko_WinCERelativePath(cleanupSource, runDirectory) _
++        )
 +        If cleanupSource = "" OrElse _
 +           quotedCleanupSource = "" Then Return 0
 +    End If
 +
 +    scriptPath = tiko_MakeTemporaryPath("bat")
-+    quotedScript = tiko_QuoteShellArgument(scriptPath)
++    relativeScriptPath = tiko_WinCERelativePath(scriptPath, runDirectory)
++    quotedScript = tiko_QuoteShellArgument(relativeScriptPath)
 +    If scriptPath = "" OrElse quotedScript = "" Then Return 0
 +
 +    scriptText = "@echo off" & Chr(13) & Chr(10) & _
++        "cd " & quotedRunDirectory & Chr(13) & Chr(10) & _
 +        quotedExecutable & runArguments & Chr(13) & Chr(10) & _
 +        "echo." & Chr(13) & Chr(10) & _
 +        "echo Program exited with status %errorlevel%" & _
@@ -249,7 +280,8 @@
 +        scriptText &= "del " & quotedCleanupExecutable & Chr(13) & Chr(10)
 +    If quotedCleanupSource <> "" Then _
 +        scriptText &= "del " & quotedCleanupSource & Chr(13) & Chr(10)
-+    scriptText &= "del " & quotedScript & Chr(13) & Chr(10)
++    scriptText &= "del " & _
++        tiko_QuoteShellArgument(relativeScriptPath) & Chr(13) & Chr(10)
 +    If tiko_SaveFile(scriptPath, scriptText, errorText) = 0 Then Return 0
 +
 +    parameterText = "/k " & quotedScript
@@ -320,7 +352,7 @@
  Private Function tiko_LaunchExecutableInTerminal( _
      ByVal executablePath As String, ByVal runArguments As String, _
      ByVal cleanupExecutable As String, ByVal cleanupSource As String _
-@@ -6047,7 +6341,11 @@
+@@ -6082,7 +6408,11 @@
          Each terminal receives a shell wrapper that owns the Quick Run files.
          Keep them available until the user dismisses the program output.
      '/
@@ -333,7 +365,7 @@
      batchPath = tiko_MakeTemporaryPath("bat")
      If batchPath = "" Then Return 0
      quotedBatch = tiko_QuoteShellArgument(batchPath)
-@@ -6090,6 +6388,10 @@
+@@ -6121,6 +6449,10 @@
      Return tiko_LaunchExecutableInAmigaConsole( _
          executablePath, runArguments, cleanupExecutable, cleanupSource _
      )
@@ -344,7 +376,7 @@
  #Else
      Dim As String terminalPrefix = tiko_RunTerminalPrefix()
      Dim As String quotedScript
-@@ -6149,6 +6451,63 @@
+@@ -6181,6 +6513,63 @@
      End If
  
      tiko_RunOwnsCleanup = 0
@@ -408,7 +440,7 @@
      If tiko_RunViaTerminalEnabled <> 0 AndAlso runAsGui = 0 Then
          If tiko_LaunchExecutableInTerminal( _
              executablePath, runArguments, cleanupExecutable, cleanupSource _
-@@ -6164,6 +6523,11 @@
+@@ -6196,6 +6585,11 @@
  #If Defined(__FB_DARWIN__)
          tiko_SetStatus("Could not open Terminal for the compiled program")
          Return
@@ -420,10 +452,7 @@
  #EndIf
      End If
  
-@@ -6289,15 +6653,11 @@
-         tiko_SetStatus("The command line arguments are invalid")
-         Return
-     End If
+@@ -6324,8 +6718,4 @@
 -#If Defined(__FB_DARWIN__)
      Dim As Integer runAsGui = tiko_BuildUsesGuiSubsystem( _
          tiko_BuildEffectiveOptions(buildProfileIndex) _
@@ -432,9 +461,6 @@
 -#Else
 -    tiko_RunExecutable(executablePath, arguments)
 -#EndIf
- 
- End Sub
- 
 --- a/src/tiko_native_build_profiles.bi
 +++ b/src/tiko_native_build_profiles.bi
 @@ -1080,17 +1080,13 @@

@@ -54,7 +54,12 @@ PKG_PROXY_PORT=""
 HOST_FILE_SERVER_PORT=""
 HOST_FILE_SERVER_PID=""
 KEEP_VM=0
+RESUME_VM=0
+RESUME_BUILD=0
+NO_BUILD=0
+SKIP_FREEBASIC_TESTS=0
 PREPARE_DEPENDENCIES_ONLY=0
+ALLOW_IMAGE_UPDATE=0
 GUEST_DISPLAY=""
 GUEST_XAUTHORITY=""
 GUEST_HTTP_HOST_PORT=""
@@ -87,9 +92,16 @@ Options:
   --ssh-port N         Host SSH forward port. Default: auto
   --pkg-proxy-port N   Host package proxy port. Default: auto
   --keep-vm            Keep VM run artifacts on success.
+  --resume-vm          Reuse the existing VM overlay if it uses the same base image.
+  --resume-build       Reuse the source tree and build outputs in the resumed VM.
+  --no-build           Repackage and verify the staged build without recompiling.
+  --skip-freebasic-tests
+                       Skip compiler smoke tests, fbctests, and Exampleageddon.
   --prepare-dependencies-only
                        Cache compiler/runtime files and GNU Make source without
                        starting, stopping, or changing a VM.
+  --allow-image-update Permit package incorporation updates when the cloud
+                       image is older than the OpenIndiana package repository.
   --ttya               Force ttya build path (use console command channel).
   -h, --help           Show this help.
 EOF
@@ -124,7 +136,12 @@ while [ "$#" -gt 0 ]; do
 		--pkg-proxy-port) PKG_PROXY_PORT="$2"; shift 2 ;;
 		--ttya) FORCE_TTYA_BUILD=1; shift ;;
 		--keep-vm) KEEP_VM=1; shift ;;
+		--resume-vm) RESUME_VM=1; shift ;;
+		--resume-build) RESUME_BUILD=1; shift ;;
+		--no-build) NO_BUILD=1; shift ;;
+		--skip-freebasic-tests) SKIP_FREEBASIC_TESTS=1; shift ;;
 		--prepare-dependencies-only) PREPARE_DEPENDENCIES_ONLY=1; shift ;;
+		--allow-image-update) ALLOW_IMAGE_UPDATE=1; shift ;;
 		-h|--help) usage; exit 0 ;;
 		*) die "unknown option: $1" ;;
 	esac
@@ -132,6 +149,8 @@ done
 
 case "$JOBS" in ''|*[!0-9]*|0) die "--jobs must be a positive integer" ;; esac
 case "$CPUS" in ''|*[!0-9]*|0) die "--cpus must be a positive integer" ;; esac
+[ "$RESUME_BUILD" -eq 0 ] || [ "$RESUME_VM" -eq 1 ] || die "--resume-build requires --resume-vm"
+[ "$NO_BUILD" -eq 0 ] || [ "$RESUME_BUILD" -eq 1 ] || die "--no-build requires --resume-vm and --resume-build"
 
 require_tool() {
 	command -v "$1" >/dev/null 2>&1 || die "required tool not found: $1"
@@ -314,6 +333,38 @@ prepare_disk() {
 	local disk="$RUN_DIR/illumos.qcow2"
 	local src="$IMAGE_FILE"
 	local src_format="raw"
+	local resume_status=0
+
+	if [ "$RESUME_VM" -eq 1 ]; then
+		[ -s "$disk" ] || die "--resume-vm requested but no VM overlay exists: $disk"
+		python3 - "$disk" "$src" <<'PY' || resume_status=$?
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+disk_path = Path(sys.argv[1]).resolve(strict=True)
+base_path = Path(sys.argv[2]).resolve(strict=True)
+info = json.loads(
+    subprocess.check_output(
+        ["qemu-img", "info", "--output=json", str(disk_path)], text=True
+    )
+)
+backing_name = info.get("backing-filename")
+if not backing_name:
+    raise SystemExit("existing VM overlay has no backing image")
+
+backing_path = Path(backing_name)
+if not backing_path.is_absolute():
+    backing_path = disk_path.parent / backing_path
+if backing_path.resolve(strict=True) != base_path:
+    raise SystemExit("existing VM overlay uses a different base image")
+PY
+		[ "$resume_status" -eq 0 ] || die "cannot resume the existing VM overlay"
+		msg "Reusing existing VM overlay $disk" >&2
+		printf '%s\n' "$disk"
+		return 0
+	fi
 
 	case "$src" in
 		*.qcow2) src_format="qcow2" ;;
@@ -335,7 +386,9 @@ write_seed_iso() {
 	mkdir -p "$seed_dir"
 
 	{
-		printf '#cloud-config\n'
+		# The OpenIndiana metadata agent requires the blank line after the
+		# cloud-config marker before it reads the user configuration.
+		printf '#cloud-config\n\n'
 		printf 'ssh_pwauth: false\n'
 		printf 'disable_root: false\n'
 		printf 'users:\n'
@@ -347,9 +400,22 @@ write_seed_iso() {
 	} > "$seed_dir/user-data"
 
 	printf 'instance-id: freebasic-illumos\nlocal-hostname: freebasic-illumos\n' > "$seed_dir/meta-data"
+	cat > "$seed_dir/network-config" <<'EOF'
+version: 1
+config:
+  - type: physical
+    name: net0
+    mac_address: "52:54:00:12:34:56"
+    subnets:
+      - type: dhcp4
+  - type: nameserver
+    address: [10.0.2.3]
+    search: []
+EOF
 
 	xorriso -as mkisofs -quiet -volid cidata -joliet -rock \
-		-output "$iso" "$seed_dir/user-data" "$seed_dir/meta-data"
+		-output "$iso" "$seed_dir/user-data" "$seed_dir/meta-data" \
+		"$seed_dir/network-config"
 
 	printf '%s\n' "$iso"
 }
@@ -375,7 +441,7 @@ start_vm() {
 		-drive "file=$iso,media=cdrom,if=ide,readonly=on" \
 		-boot order=c \
 	-netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22" \
-		-device virtio-net-pci,netdev=net0 \
+		-device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
 		-audiodev "wav,id=audio0,path=$AUDIO_WAV" \
 		-device "ES1370,audiodev=audio0" \
 		-display none \
@@ -403,7 +469,9 @@ import time
 from urllib.parse import quote, unquote
 
 UPSTREAM = "mirror.math.princeton.edu"
-UPSTREAM_LIMIT = threading.BoundedSemaphore(2)
+# IPS downloads each package payload object separately; keep several mirror
+# requests in flight so first-time package installs do not serialize on latency.
+UPSTREAM_LIMIT = threading.BoundedSemaphore(8)
 LEGACY_DIRECTORIES = {"index", "file", "pkg", "tmp", "trans", "catalog"}
 VERSION_PATHS = {
     "/pub/openindiana/hipster/versions/0",
@@ -1546,10 +1614,54 @@ fi
 PY
 }
 
+prepare_illumos_bootstrap_sources() {
+	local bootstrap_dir="$ROOT/bootstrap/illumos-x86_64"
+	local bootstrap_fbc="${ILLUMOS_BOOTSTRAP_FBC:-}"
+	local make_program=""
+	local candidate
+
+	if [ -z "$bootstrap_fbc" ]; then
+		for candidate in "$ROOT/bin/fbc" "$ROOT/fbc"; do
+			if [ -x "$candidate" ]; then
+				bootstrap_fbc="$candidate"
+				break
+			fi
+		done
+	fi
+	if [ -z "$bootstrap_fbc" ]; then
+		bootstrap_fbc="$(command -v fbc 2>/dev/null || true)"
+	fi
+	[ -x "$bootstrap_fbc" ] || die "a host-runnable FreeBASIC compiler is needed to emit illumos bootstrap sources"
+
+	if command -v gmake >/dev/null 2>&1; then
+		make_program="$(command -v gmake)"
+	elif command -v make >/dev/null 2>&1; then
+		make_program="$(command -v make)"
+	else
+		die "GNU Make is required to emit illumos bootstrap sources"
+	fi
+
+	msg "Emitting illumos bootstrap sources with $bootstrap_fbc"
+	"$make_program" -j1 bootstrap-emit \
+		TARGET_TRIPLET=x86_64-pc-illumos \
+		HOST_OS=linux \
+		HOST_ARCH=x86_64 \
+		HOST_TRIPLET=x86_64-pc-linux-gnu \
+		AVAILABLE_FBC="$bootstrap_fbc"
+	find "$bootstrap_dir" -maxdepth 1 -type f -name '*.c' -print -quit | grep -q . ||
+		die "illumos bootstrap emission produced no C sources"
+}
+
 pack_source() {
 	local tarball="$RUN_DIR/freebasic-source.tar.gz"
 
+	if [ "$RESUME_BUILD" -eq 1 ]; then
+		msg "Reusing the guest source tree and build outputs"
+		return 0
+	fi
+
 	msg "Packing source tree"
+	prepare_illumos_bootstrap_sources
 	rm -f "$tarball"
 	tar -czf "$tarball" \
 		--no-same-owner \
@@ -1571,11 +1683,13 @@ pack_source() {
 		mk \
 		src \
 		tests \
-		bootstrap/linux-x86_64
+		bootstrap/linux-x86_64 \
+		bootstrap/illumos-x86_64
 }
 
 run_guest_build() {
 	local guest_env
+	local guest_build_command
 	local guest_extract_cmd
 	local guest_build_dir
 	local guest_build_root
@@ -1588,6 +1702,19 @@ run_guest_build() {
 	local artifact_log="$LOG_DIR/ttya-artifacts.log"
 
 	guest_env="ILLUMOS_PKG_PROXY=http://10.0.2.2:${PKG_PROXY_PORT} NATIVE_JOBS=${JOBS}"
+	guest_build_command="bash build_scripts/illumos-build-freebasic.sh"
+	if [ "$NO_BUILD" -eq 1 ]; then
+		guest_build_command="$guest_build_command --no-build"
+	fi
+	if [ "$SKIP_FREEBASIC_TESTS" -eq 1 ]; then
+		guest_env="$guest_env ILLUMOS_SKIP_FREEBASIC_TESTS=1"
+	fi
+	if [ "$RESUME_BUILD" -eq 1 ]; then
+		guest_env="$guest_env ILLUMOS_SKIP_PKG_REFRESH=1"
+	fi
+	if [ "$ALLOW_IMAGE_UPDATE" -eq 1 ]; then
+		guest_env="$guest_env ILLUMOS_ALLOW_IMAGE_UPDATE=1"
+	fi
 	[ -n "$HOST_FILE_SERVER_PID" ] || start_host_file_server
 	if prepare_gnu_make_source; then
 		stage_cached_dependency "$CACHE_DIR/make-${FBC_GMAKE_BOOTSTRAP_VERSION:-4.4.1}.tar.gz"
@@ -1652,15 +1779,32 @@ CMD
 	guest_extract_cmd="${guest_extract_cmd//__GUEST_BUILD_DIR__/$guest_build_dir}"
 
 	if [ "$guest_mode" = "ssh" ]; then
-		msg "Uploading source"
-		ssh_illumos "rm -rf ${guest_build_dir} && mkdir -p ${guest_build_dir}"
-		scp_to_illumos "$RUN_DIR/freebasic-source.tar.gz" root@127.0.0.1:${guest_build_dir}/source.tar.gz
-		SSH_TIMEOUT=14400 ssh_illumos "$guest_extract_cmd"
-		SSH_TIMEOUT=14400 ssh_illumos "[ -f ${guest_build_dir}/build_scripts/illumos-build-freebasic.sh ] || mkdir -p ${guest_build_dir}/build_scripts"
-		if ! SSH_TIMEOUT=14400 ssh_illumos "[ -f ${guest_build_dir}/build_scripts/illumos-build-freebasic.sh ]"; then
-			msg "Illumos guest missing build script; copying build script tree from host"
-			scp_to_illumos -r "$ROOT/build_scripts/" root@127.0.0.1:${guest_build_dir}/build_scripts/
-			SSH_TIMEOUT=14400 ssh_illumos "chmod +x ${guest_build_dir}/build_scripts/illumos-build-freebasic.sh"
+		if [ "$RESUME_BUILD" -eq 1 ]; then
+			msg "Updating the build script in the existing guest tree"
+			SSH_TIMEOUT=30 ssh_illumos \
+				"[ -f ${guest_build_dir}/GNUmakefile ] && [ -f ${guest_build_dir}/build_scripts/illumos-build-freebasic.sh ]" ||
+				die "--resume-build requested but the guest source tree is missing"
+			scp_to_illumos "$ROOT/build_scripts/illumos-build-freebasic.sh" \
+				root@127.0.0.1:${guest_build_dir}/build_scripts/illumos-build-freebasic.sh
+			scp_to_illumos "$ROOT/src/rtlib/drivers/solaris/fb_private_console.h" \
+				root@127.0.0.1:${guest_build_dir}/src/rtlib/drivers/solaris/fb_private_console.h
+			scp_to_illumos "$ROOT/mk/bootstrap/bootstrap-core.mk" \
+				root@127.0.0.1:${guest_build_dir}/mk/bootstrap/bootstrap-core.mk
+			scp_to_illumos "$ROOT/mk/toolchain-flags.mk" \
+				root@127.0.0.1:${guest_build_dir}/mk/toolchain-flags.mk
+			SSH_TIMEOUT=14400 ssh_illumos \
+				"chmod +x ${guest_build_dir}/build_scripts/illumos-build-freebasic.sh"
+		else
+			msg "Uploading source"
+			ssh_illumos "rm -rf ${guest_build_dir} && mkdir -p ${guest_build_dir}"
+			scp_to_illumos "$RUN_DIR/freebasic-source.tar.gz" root@127.0.0.1:${guest_build_dir}/source.tar.gz
+			SSH_TIMEOUT=14400 ssh_illumos "$guest_extract_cmd"
+			SSH_TIMEOUT=14400 ssh_illumos "[ -f ${guest_build_dir}/build_scripts/illumos-build-freebasic.sh ] || mkdir -p ${guest_build_dir}/build_scripts"
+			if ! SSH_TIMEOUT=14400 ssh_illumos "[ -f ${guest_build_dir}/build_scripts/illumos-build-freebasic.sh ]"; then
+				msg "Illumos guest missing build script; copying build script tree from host"
+				scp_to_illumos -r "$ROOT/build_scripts/" root@127.0.0.1:${guest_build_dir}/build_scripts/
+				SSH_TIMEOUT=14400 ssh_illumos "chmod +x ${guest_build_dir}/build_scripts/illumos-build-freebasic.sh"
+			fi
 		fi
 	else
 		msg "Preparing source directory in guest via ttya"
@@ -1696,12 +1840,12 @@ tar -tzf source.tar.gz >/dev/null 2>&1 || {
 			# successful VM build.
 			#
 			set +e
-			SSH_TIMEOUT=14400 ssh_illumos "cd ${guest_build_dir} && $guest_env bash build_scripts/illumos-build-freebasic.sh" \
+			SSH_TIMEOUT=14400 ssh_illumos "cd ${guest_build_dir} && $guest_env $guest_build_command" \
 				2>&1 | tee "$build_log"
 			guest_status=${PIPESTATUS[0]}
 			set -e
 		else
-			if ! run_ttya_command "cd ${guest_build_dir} && $guest_env bash build_scripts/illumos-build-freebasic.sh" 14400 "$build_log"; then
+			if ! run_ttya_command "cd ${guest_build_dir} && $guest_env $guest_build_command" 14400 "$build_log"; then
 				return 1
 			fi
 		fi
@@ -1943,8 +2087,14 @@ main() {
 	fi
 
 	check_host_tools
-	rm -rf "$RUN_DIR"
-	mkdir -p "$RUN_DIR" "$LOG_DIR" "$ARCHIVE_DIR"
+	if [ "$RESUME_VM" -eq 1 ]; then
+		[ -d "$RUN_DIR" ] || die "--resume-vm requested but the VM run directory is missing: $RUN_DIR"
+		[ -s "$RUN_DIR/illumos.qcow2" ] || die "--resume-vm requested but no VM overlay exists: $RUN_DIR/illumos.qcow2"
+		mkdir -p "$LOG_DIR" "$ARCHIVE_DIR"
+	else
+		rm -rf "$RUN_DIR"
+		mkdir -p "$RUN_DIR" "$LOG_DIR" "$ARCHIVE_DIR"
+	fi
 	rm -f \
 		"$AUDIO_WAV" \
 		"$LOG_DIR/build.log" \
@@ -1987,7 +2137,14 @@ main() {
 	pack_source
 	run_guest_build || exit 1
 	cleanup_vm
-	verify_audio_capture "$AUDIO_WAV" "$LOG_DIR/freebasic-illumos-audio.log"
+	if [ "$SKIP_FREEBASIC_TESTS" -eq 1 ]; then
+		cat > "$LOG_DIR/freebasic-illumos-audio.log" <<'EOF'
+result=SKIPPED
+reason=FreeBASIC qualification was skipped for the Tiko package build
+EOF
+	else
+		verify_audio_capture "$AUDIO_WAV" "$LOG_DIR/freebasic-illumos-audio.log"
+	fi
 	cp "$AUDIO_WAV" "$ARCHIVE_DIR/freebasic-illumos-audio.wav"
 	cp "$LOG_DIR/freebasic-illumos-audio.log" "$ARCHIVE_DIR/freebasic-illumos-audio.log"
 

@@ -12,6 +12,7 @@
 ''
 ''     - establish CERF shared storage as the logical test directory
 ''     - parse the standard fbcunit command-line options
+''     - dispatch child invocations used by the shared SHELL regression
 ''     - run registered suites and write the requested XML report
 ''     - return failure when tests or report creation fail
 ''
@@ -24,9 +25,11 @@
 ''
 
 #include once "fbcunit.bi"
+#include once "shell-child-mode.bi"
 
 '' Windows CE has no process current-directory API.  The target runtime
 '' emulates CHDIR, while CERF exposes all staged tests under this mount.
+if( fbctests_shell_child_mode() <> 0 ) then end 0
 if chdir( "\Storage Card" ) <> 0 then end 2
 
 '' -------------------------------------------------------------------------

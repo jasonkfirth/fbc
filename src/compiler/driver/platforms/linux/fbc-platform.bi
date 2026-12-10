@@ -222,6 +222,10 @@ private sub fbcLinuxPlatformAddDefaultLibs( )
 	fbcAddDefLib( "m" )
 	fbcAddDefLib( "dl" )
 	fbcAddDefLib( "pthread" )
+	if( (fbGetCpuFamily( ) = FB_CPUFAMILY_ARM) and (fbIs64bit( ) = FALSE) ) then
+		'' ARMv5 cannot implement 64-bit atomics inline; gfxlib3 uses libatomic.
+		fbcAddDefLib( "atomic" )
+	end if
 	fbcAddDefLib( "gcc" )
 
 	'' Link libgcc_eh if it exists (it depends on the gcc build)

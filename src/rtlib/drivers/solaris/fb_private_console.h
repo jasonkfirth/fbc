@@ -64,7 +64,7 @@ typedef struct FBCONSOLE
 	void (*gfx_exit)(void);
 } FBCONSOLE;
 
-extern FBCONSOLE fb_console_context;
+extern FBCONSOLE fb_console_context FB_C_SYMBOL("__fb_con");
 
 void fb_hRecheckCursorPos( void );
 void fb_hRecheckConsoleSize( int requery_cursorpos );

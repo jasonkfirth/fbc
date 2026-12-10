@@ -19,6 +19,7 @@ Set FreeBASIC$Dir <Obey$Dir>
 If "<FreeBASICbin$Path>" = "" Then Set Run$Path <Run$Path>,FreeBASICbin:
 Set FreeBASICbin$Path <FreeBASIC$Dir>.bin.
 Set UnixEnv$fbc$sfix "bas:bi:c:asm:s:o:a:x"
+If "<UnixEnv$ld$sfix>" = "<UnixEnv$gcc$sfix>" Then Set UnixEnv$ld$sfix "<UnixEnv$ld$sfix>:a"
 Set fbc$heap ""
 
 | end of !Boot

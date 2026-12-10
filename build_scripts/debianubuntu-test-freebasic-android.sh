@@ -138,6 +138,19 @@ fail() {
     exit 1
 }
 
+verify_universal_apk() {
+    local apk="$1"
+    local abi
+    local entries
+
+    entries="$(aapt list "$apk")" || fail "aapt could not list APK contents: $apk"
+    for abi in armeabi-v7a arm64-v8a x86_64; do
+        if ! grep -Fxq "lib/$abi/libfreebasicapp.so" <<< "$entries"; then
+            fail "APK is missing its $abi NativeActivity library: $apk"
+        fi
+    done
+}
+
 export DEBIAN_FRONTEND=noninteractive
 export ANDROID_HOME=/usr/lib/android-sdk
 export ANDROID_SDK_ROOT=/usr/lib/android-sdk
@@ -182,6 +195,9 @@ run fbc-android --target-api 24 --package org.freebasic.smoke.sfx --label FBSfx 
 [ -f console.apk ] || fail "console.apk was not produced"
 [ -f gfx.apk ] || fail "gfx.apk was not produced"
 [ -f sfx.apk ] || fail "sfx.apk was not produced"
+verify_universal_apk console.apk
+verify_universal_apk gfx.apk
+verify_universal_apk sfx.apk
 
 cp -av console.apk gfx.apk sfx.apk /apk-out/
 

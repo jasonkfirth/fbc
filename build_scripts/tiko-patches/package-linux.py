@@ -21,6 +21,11 @@ def parse_args() -> argparse.Namespace:
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument("--source-root", required=True, type=Path)
 	parser.add_argument("--output-dir", required=True, type=Path)
+	parser.add_argument(
+		"--os", choices=("auto", "linux", "freebsd", "netbsd", "openbsd", "dragonfly",
+			"solaris", "illumos"), default="auto",
+		help="target OS; auto treats BSD and illumos distro names as OS names",
+	)
 	parser.add_argument("--distro", required=True)
 	parser.add_argument("--release", required=True)
 	parser.add_argument("--arch", required=True)
@@ -68,9 +73,16 @@ def copy_required(source_root: Path, package_root: Path) -> None:
 			shutil.copy2(source, destination)
 
 
-def write_install_files(package_root: Path, distro: str, release: str, arch: str, version: str) -> None:
+def write_install_files(
+	package_root: Path, os_name: str, distro: str, release: str, arch: str,
+	version: str,
+) -> None:
+	target_label = (
+		f"{distro} {release} {arch}" if os_name == "linux"
+		else f"{os_name} {release} {arch}"
+	)
 	(package_root / "PACKAGE.txt").write_text(
-		f"Tiko Editor {version}\nLinux package target: {distro} {release} {arch}\n"
+		f"Tiko Editor {version}\nUnix package target: {target_label}\n"
 		"Install FreeBASIC separately to use F5 compiler integration.\n",
 		encoding="utf-8",
 	)
@@ -103,14 +115,25 @@ def main() -> None:
 	for value in (args.distro, args.release, args.arch):
 		if re.fullmatch(r"[A-Za-z0-9._+-]+", value) is None:
 			raise SystemExit(f"invalid package target component: {value}")
+	os_name = args.os
+	if os_name == "auto":
+		if args.distro in (
+			"freebsd", "netbsd", "openbsd", "dragonfly", "solaris", "illumos"
+		):
+			os_name = args.distro
+		else:
+			os_name = "linux"
 
 	output_dir.mkdir(parents=True, exist_ok=True)
-	package_name = f"Tiko-Editor-{version}-linux-{args.distro}-{args.release}-{args.arch}"
+	if os_name == "linux":
+		package_name = f"Tiko-Editor-{version}-linux-{args.distro}-{args.release}-{args.arch}"
+	else:
+		package_name = f"Tiko-Editor-{version}-{os_name}-{args.release}-{args.arch}"
 	archive_path = output_dir / f"{package_name}.tar.xz"
 	with tempfile.TemporaryDirectory(prefix="tiko-linux-package-", dir=output_dir) as temporary:
 		stage = Path(temporary) / package_name
 		copy_required(source_root, stage)
-		write_install_files(stage, args.distro, args.release, args.arch, version)
+		write_install_files(stage, os_name, args.distro, args.release, args.arch, version)
 		with tarfile.open(archive_path, "w:xz", preset=6) as archive:
 			archive.add(stage, arcname=package_name, recursive=True)
 

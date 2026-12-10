@@ -44,6 +44,12 @@
      End Select
  
      Return outputPath
+@@ -5477,3 +5495,3 @@
+ #If Defined(__FB_WIN32__)
+-    If Left(filename, 1) = "/" OrElse _
+-       Left(filename, 2) = Chr(92) & Chr(92) Then Return filename
++    If Left(filename, 1) = "/" OrElse _
++       Left(filename, 1) = Chr(92) Then Return filename
 @@ -5482,6 +5492,13 @@
      If Len(filename) >= 2 AndAlso Mid(filename, 2, 1) = ":" Then _
          Return ""
@@ -241,17 +247,12 @@
  
 --- a/src/tiko_native_session.bi
 +++ b/src/tiko_native_session.bi
-@@ -365,7 +365,9 @@
-     tiko_CompactMenusEnabled = 0
-     tiko_CheckUpdatesEnabled = -1
-     tiko_DisableCompileBeep = 0
--#If Defined(__FB_DARWIN__) And Not Defined(__FB_IOS__)
+@@ -368,2 +368,4 @@
+-#If Defined(__FB_DARWIN__)
 +#If (Defined(__FB_DARWIN__) And Not Defined(__FB_IOS__)) Or _
 +    Defined(__FB_AROS__) Or Defined(__FB_AMIGA__) Or _
 +    Defined(__FB_RISCOS__) Or Defined(__FB_WINCE__)
      tiko_RunViaTerminalEnabled = -1
- #Else
-     tiko_RunViaTerminalEnabled = 0
 --- a/src/omaGUI-main/src/backend/backend_gfxlib.bas
 +++ b/src/omaGUI-main/src/backend/backend_gfxlib.bas
 @@ -1937,6 +1937,24 @@
@@ -356,16 +357,21 @@
 
 --- a/src/tiko_native_compiler.bi
 +++ b/src/tiko_native_compiler.bi
-@@ -79,7 +79,9 @@
- Private Function tiko_CompilerAbsolutePath( _
-     ByRef candidatePath As Const String _
- ) As String
- 
+@@ -83,1 +83,3 @@
      Dim As Integer isAbsolute
 +    Dim As Integer volumeSeparatorPosition
 +    Dim As Integer pathSeparatorPosition
- 
-@@ -93,3 +95,12 @@
+@@ -86,7 +88,7 @@
+ #If Defined(__FB_WIN32__)
+-    If Left(candidatePath, 1) = "/" OrElse _
+-       Left(candidatePath, 2) = Chr(92) & Chr(92) Then isAbsolute = -1
++    If Left(candidatePath, 1) = "/" OrElse _
++       Left(candidatePath, 1) = Chr(92) Then isAbsolute = -1
+     If Len(candidatePath) >= 3 AndAlso _
+        Mid(candidatePath, 2, 1) = ":" AndAlso _
+        (Mid(candidatePath, 3, 1) = "/" OrElse _
+         Mid(candidatePath, 3, 1) = Chr(92)) Then isAbsolute = -1
+@@ -93,3 +94,12 @@
  #Else
      If Left(candidatePath, 1) = "/" Then isAbsolute = -1
 +#If Defined(__FB_AMIGA__) Or Defined(__FB_AROS__) Or Defined(__FB_RISCOS__)

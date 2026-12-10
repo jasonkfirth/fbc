@@ -12,6 +12,48 @@
 #define ENTER_UTF8  "\033%G"
 #define EXIT_UTF8   "\033%@"
 
+/* Canonical TTY echo bypasses fb_ConsolePrintBufferEx. Keep SCREEN()'s
+   character and attribute planes in sync without echoing the bytes again. */
+void fb_hConsoleUpdateBuffer( const void *buffer, size_t length )
+{
+	size_t available, available_length, offset;
+	const unsigned char *text = (const unsigned char *)buffer;
+	size_t index;
+	int character;
+
+	if( buffer == NULL && length != 0 )
+		return;
+	if( !fb_console_context.inited )
+		return;
+
+	BG_LOCK();
+	available = fb_hConsoleBufferSpan( &offset );
+	available_length = length;
+	if( available < available_length )
+		available_length = available;
+	if( available_length != 0 ) {
+		memcpy( fb_console_context.char_buffer + offset, buffer, available_length );
+		memset( fb_console_context.attr_buffer + offset,
+		        (unsigned char)(fb_console_context.fg_color |
+		                        (fb_console_context.bg_color << 4)), available_length );
+	}
+
+	for( index = 0; index < length; ++index ) {
+		character = text[index];
+		if( character == 0 )
+			character = 32;
+
+		if( character == 10 || fb_console_context.cur_x >= fb_console_context.w - 1 ) {
+			fb_console_context.cur_x = 1;
+			if( fb_console_context.cur_y < fb_console_context.h )
+				fb_console_context.cur_y++;
+		} else {
+			fb_console_context.cur_x++;
+		}
+	}
+	BG_UNLOCK();
+}
+
 void fb_ConsolePrintBufferEx( const void *buffer, size_t len, int mask )
 {
 	size_t avail, avail_len, offset;

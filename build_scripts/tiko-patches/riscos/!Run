@@ -1,0 +1,19 @@
+| Project: Tiko Editor for RISC OS
+| File: !Run
+| Purpose: Start the packaged editor from the Filer.
+| Responsibilities: activate the installed compiler and share its source layout.
+| This file contains no compiler installation or build commands.
+
+Set Tiko$Dir <Obey$Dir>
+If "<GCC$Dir>" = "" Then IfThere <Tiko$Dir>.^.!GCC.!Boot Then Obey <Tiko$Dir>.^.!GCC.!Boot
+If "<GCC$Dir>" <> "" Then Obey <GCC$Dir>.!Run
+IfThere <Tiko$Dir>.^.!FreeBASIC.!Boot Then Obey <Tiko$Dir>.^.!FreeBASIC.!Boot
+
+| UnixLib reads this setting at process startup. Both programs must map
+| example.bas to bas.example so a source saved by Tiko is visible to FBC.
+If "<UnixEnv$fbc$sfix>" <> "" Then Set UnixEnv$Tiko$sfix <UnixEnv$fbc$sfix>
+WimpSlot -min 32M
+Dir <Tiko$Dir>
+Run <Tiko$Dir>.bin.Tiko
+
+| end of !Run

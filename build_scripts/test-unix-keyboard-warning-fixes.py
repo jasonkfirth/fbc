@@ -35,7 +35,8 @@ def main():
         'x11-keycode-values': (['normal', 'null', 'zero-count', 'range', 'stale'], []),
         'linux-keyboard-values': (['console-bytes', 'ioctl-failure', 'X11-bits'],
             ['-Wl,--wrap=read', '-Wl,--wrap=ioctl', '-Wl,--wrap=kill']),
-        'unix-readstr-values': (['capacity', 'bytes', 'negative', 'editing'],
+        'unix-readstr-values': (['capacity', 'bytes', 'negative', 'editing',
+            'utf8-editing'],
             ['-Wl,--wrap=fgets', '-Wl,--wrap=fputc'])}
     inputs = [Path(__file__), *[ROOT / 'tests/rtlib' / (name + '.c') for name in fixtures],
         *[native / name for name in ('drivers/unix/scancodes_x11.c',

@@ -33,8 +33,9 @@ Const WINCE_PROBE_SCRIPT As String = _
     Chr(92) & "Storage Card" & Chr(92) & "tiko-console-probe.bat"
 Const WINCE_PROBE_RESULT As String = _
     Chr(92) & "Storage Card" & Chr(92) & "tiko-console-probe.txt"
-Const WINCE_PROBE_OUTPUT As String = _
-    Chr(92) & "Storage Card" & Chr(92) & "tiko-console-window-ok.txt"
+Const WINCE_TIKO_OUTPUT_DIRECTORY As String = _
+    Chr(92) & "Storage Card" & Chr(92) & _
+    "tiko-refresh-20261206" & Chr(92) & "Tiko"
 
 Dim As Integer fileNumber = FreeFile
 Dim As Integer shellResult
@@ -54,9 +55,9 @@ If Open(WINCE_CONSOLE_PATH For Binary Access Read As #fileNumber) = 0 Then
     resultFile = FreeFile
     If Open(WINCE_PROBE_SCRIPT For Output As #resultFile) = 0 Then
         Print #resultFile, "@echo off"
-        Print #resultFile, "echo TIKO_CE_CONSOLE_WINDOW_OK"
-        Print #resultFile, "echo TIKO_CE_CONSOLE_WINDOW_OK > """ & _
-            WINCE_PROBE_OUTPUT & """"
+        Print #resultFile, "echo Starting the Tiko console smoke program"
+        Print #resultFile, Chr(34) & WINCE_TIKO_OUTPUT_DIRECTORY & _
+            Chr(92) & "untitled_tiko.exe" & Chr(34)
         Close #resultFile
 
         commandPath = WINCE_CONSOLE_PATH

@@ -512,6 +512,14 @@ endif
 # layer provides only the dispatch point and generic toolchain realization.
 -include $(mkpath)/$(TARGET_OS)/toolchain-flags.mk
 
+ifneq ($(filter solaris illumos,$(TARGET_OS)),)
+ifneq ($(CROSS_BUILD),yes)
+# OpenIndiana keeps libffi's headers under its versioned ISA-specific include
+# directory; use the package's metadata rather than assuming /usr/include.
+TOOLCHAIN_CFLAGS += $(strip $(shell pkg-config --cflags libffi 2>/dev/null))
+endif
+endif
+
 
 ifeq ($(TARGET_OS),win32)
 

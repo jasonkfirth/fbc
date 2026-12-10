@@ -728,6 +728,14 @@ EOF
 	[ -f "$STAGEDIR/fbc-android.exe" ] || fail "staged fbc-android wrapper is missing"
 	[ -x "$STAGEDIR/lib/freebasic-android/bin/fbc-android-compiler.exe" ] ||
 		fail "staged fbc-android compiler is missing"
+	for required_target in android-arm android-aarch64 android-x86_64; do
+		case " $ANDROID_TARGET_KEYS " in
+			*" $required_target "*) ;;
+			*) fail "Android ABI list is missing required target $required_target" ;;
+		esac
+		[ -d "$STAGEDIR/lib/freebasic-android/$required_target" ] ||
+			fail "staged Android runtime is missing for $required_target"
+	done
 }
 
 ##############################################################################
@@ -1208,7 +1216,7 @@ the Android emulator and configured system image too:
 
 Use fbc-android.cmd from cmd.exe or PowerShell:
 
-    fbc-android.cmd --target-api 35 --package org.example.hello hello.bas
+    fbc-android.cmd --universal --target-api 35 --package org.example.hello hello.bas
 
 For games that load files from the current directory, add the game folder as
 APK assets.  The Android launcher exposes those files at the program's working
@@ -1506,12 +1514,19 @@ EOF
 @echo off
 call "$dist_win\\setup-android-sdk.cmd" --accept-google-android-sdk-terms
 if errorlevel 1 exit /b %ERRORLEVEL%
-call "$dist_win\\fbc-android.cmd" --target-api 35 --assets "$validate_win\\assets" --package org.freebasic.validate "$validate_win\\hello.bas" -x "$validate_win\\hello.apk"
+call "$dist_win\\fbc-android.cmd" --universal --target-api 35 --assets "$validate_win\\assets" --package org.freebasic.validate "$validate_win\\hello.bas" -x "$validate_win\\hello.apk"
 exit /b %ERRORLEVEL%
 EOF
 
 	run cmd.exe //C "$(cygpath -aw "$validate_cmd")"
 	[ -f "$validate_dir/hello.apk" ] || fail "packaged fbc-android did not produce hello.apk"
+	local apk_entries
+	apk_entries="$(unzip -Z1 "$validate_dir/hello.apk")" || fail "could not list packaged universal APK"
+	for abi in armeabi-v7a arm64-v8a x86_64; do
+		if ! grep -Fxq "lib/$abi/libfreebasicapp.so" <<< "$apk_entries"; then
+			fail "packaged universal APK is missing ABI $abi"
+		fi
+	done
 }
 
 ##############################################################################

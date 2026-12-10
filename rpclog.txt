@@ -1,0 +1,18 @@
+localtime: 2026-12-08 21:01:24
+   gmtime: 2026-12-09 02:01:24
+RPCEmu 0.9.5 [DYNAREC NO_DEBUG]
+Build: 64-bit binary
+Compiler: GCC version 15.2.0
+OS: SysName = Linux
+OS: Release = 7.0.0-43-generic
+OS: Version = #43-Ubuntu SMP PREEMPT_DYNAMIC Fri Oct 23 13:25:25 UTC 2026
+OS: Machine = x86_64
+QT5: 5.15.18
+Number of screens: 1
+Primary screen: eDP-1
+Information for screen: eDP-1
+ Resolution: 1366 x 768
+ Colour depth: 24
+Working Directory: /home/jkfirth/fbc
+FATAL: Could not open ROM files directory './roms/': No such file or directory
+

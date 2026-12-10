@@ -491,6 +491,11 @@ def stage_batch(args, controller, records, batch):
     shutil.copy2(controller, boot / 'C/fb-runner')
     for name in ('list', 'cat'):
         shutil.copy2(args.output / ('fb-' + name), boot / ('C/fb-' + name))
+    if args.system_c_dir is not None:
+        for name in ('Execute', 'Run', 'NewShell'):
+            command = args.system_c_dir / name
+            if command.is_file():
+                shutil.copy2(command, boot / 'C' / name)
     (boot / 'S/Startup-Sequence').write_text('C:fb-runner\n')
     lines = []
     for record in records:
@@ -700,6 +705,9 @@ def main():
     parser.add_argument('--workbench-libs', type=Path,
                         default=os.environ.get('AMIGA_WORKBENCH_LIBS'),
                         help='Licensed Workbench LIBS directory for native compiler probes')
+    parser.add_argument('--system-c-dir', type=Path,
+                        default=os.environ.get('AMIGA_SYSTEM_C_DIR'),
+                        help='AmigaOS C: directory to stage for SHELL tests')
     parser.add_argument('--accuracy', type=int, choices=(-1, 0, 1), default=0,
                         help='FS-UAE accuracy; 0 permits accelerated CPU execution')
     parser.add_argument('--jit', action='store_true', help='Enable FS-UAE integer CPU JIT')
@@ -712,6 +720,17 @@ def main():
         parser.error('Counts and timeouts must be positive')
     args.output = (args.output or ROOT / 'out/amiga' / args.mode).resolve()
     args.toolchain_root = args.toolchain_root.resolve()
+    if args.system_c_dir is not None:
+        args.system_c_dir = args.system_c_dir.resolve()
+        if not args.system_c_dir.is_dir():
+            parser.error('--system-c-dir must name an existing AmigaOS C directory')
+    requested_dirs = {name for name in args.dirs.split(',') if name}
+    if (args.mode == 'fbctests' and
+            (not requested_dirs or 'command-sweep' in requested_dirs)):
+        if args.system_c_dir is None:
+            parser.error('fbctests command-sweep requires --system-c-dir or AMIGA_SYSTEM_C_DIR')
+        if not (args.system_c_dir / 'Execute').is_file():
+            parser.error('--system-c-dir must contain the AmigaDOS Execute command')
     if args.native_compiler is not None:
         if args.mode != 'probes' or not args.native_compiler.is_file():
             parser.error('--native-compiler requires probes mode and an existing native binary')

@@ -147,6 +147,9 @@ configure_pkg_proxy() {
     echo "==> configuring OpenIndiana package proxy"
     for origin_url in "${origin_urls[@]}"; do
         if pkg set-publisher --no-refresh -G '*' -M '*' -g "$origin_url" openindiana.org; then
+            if [ "${ILLUMOS_SKIP_PKG_REFRESH:-0}" = "1" ]; then
+                return 0
+            fi
             if pkg refresh openindiana.org >/tmp/pkg-refresh.log 2>&1; then
                 return 0
             else
@@ -155,6 +158,9 @@ configure_pkg_proxy() {
             fi
         fi
         if pkg set-publisher --no-refresh -g "$origin_url" openindiana.org; then
+            if [ "${ILLUMOS_SKIP_PKG_REFRESH:-0}" = "1" ]; then
+                return 0
+            fi
             if pkg refresh openindiana.org >/tmp/pkg-refresh.log 2>&1; then
                 return 0
             else
@@ -163,6 +169,9 @@ configure_pkg_proxy() {
             fi
         fi
         if pkg set-publisher --no-refresh -O "$origin_url" openindiana.org; then
+            if [ "${ILLUMOS_SKIP_PKG_REFRESH:-0}" = "1" ]; then
+                return 0
+            fi
             if pkg refresh openindiana.org >/tmp/pkg-refresh.log 2>&1; then
                 return 0
             else
@@ -439,6 +448,8 @@ BOOTSTRAP_DIR="$ROOT/bootstrap/illumos-${FBC_ARCH}"
 FMRI="pkg://local/lang/freebasic@${FBVERSION},${OSREL}-${REV}"
 
 GCC_PKG_CANDIDATES=(
+	developer/gcc-15
+	developer/gcc-14
 	developer/clang-20
 	developer/clang-19
 	developer/clang-18
@@ -463,8 +474,6 @@ GCC_PKG_CANDIDATES=(
 	developer/gcc-48
 	developer/gcc-47
 	developer/clang-21
-	developer/gcc-14
-	developer/gcc-15
 	developer/gcc-16
 	ooce/developer/gcc-16
 	developer/gcc15
@@ -537,7 +546,7 @@ resolve_gcc_package() {
 
 	for pkg in "${GCC_PKG_CANDIDATES[@]}"; do
 		for candidate_full in "$pkg" "pkg://openindiana.org/$pkg"; do
-			if pkg list -H "$candidate_full" >/dev/null 2>&1; then
+			if pkg list -H --no-refresh "$candidate_full" >/dev/null 2>&1; then
 				GCC_PKG="$pkg"
 				return 0
 			fi
@@ -1017,6 +1026,57 @@ bootstrap_gnu_make() {
 		rm -rf "$workdir"
 		return 1
 	fi
+	if ! python3 - "$srcdir" <<'PY'
+from pathlib import Path
+import sys
+
+source_root = Path(sys.argv[1])
+replacements = (
+    (
+        "lib/fnmatch.c",
+        "extern char *getenv ();",
+        "extern char *getenv (const char *name);",
+        1,
+    ),
+    (
+        "src/getopt.h",
+        "/* Many other libraries have conflicting prototypes for getopt, with\n"
+        "   differences in the consts, in stdlib.h.  To avoid compilation\n"
+        "   errors, only prototype getopt for the GNU C library.  */",
+        "/* illumos exposes the POSIX getopt prototype through its system headers. */",
+        1,
+    ),
+    (
+        "src/getopt.h",
+        "extern int getopt ();",
+        "extern int getopt (int argc, char *const *argv, const char *shortopts);",
+        2,
+    ),
+    (
+        "src/getopt.c",
+        "extern char *getenv ();",
+        "extern char *getenv (const char *name);",
+        1,
+    ),
+)
+
+for relative_path, old_text, new_text, expected_count in replacements:
+    source_path = source_root / relative_path
+    source_text = source_path.read_text(encoding="utf-8")
+    if source_text.count(old_text) != expected_count:
+        raise SystemExit(
+            f"GNU Make compatibility text changed unexpectedly: {relative_path}"
+        )
+    source_path.write_text(
+        source_text.replace(old_text, new_text),
+        encoding="utf-8",
+    )
+PY
+	then
+		echo "ERROR: could not apply the illumos GNU Make compatibility fixes"
+		rm -rf "$workdir"
+		return 1
+	fi
 
 	bootstrap_ldflags="${LDFLAGS:-} -L/usr/lib/amd64 -L/usr/lib -Wl,-R,/usr/lib/amd64 -Wl,-R,/usr/lib"
 	if ! (
@@ -1056,29 +1116,29 @@ ensure_gcc_dependency() {
 	local c
 	local install_output
 
-	if [ -n "$GCC_PKG" ] && pkg list -H "$GCC_PKG" >/dev/null 2>&1; then
+	if [ -n "$GCC_PKG" ] && pkg list -H --no-refresh "$GCC_PKG" >/dev/null 2>&1; then
 		return 0
 	fi
-	if compiler_binary_present; then
+	if resolve_gcc_binary; then
 		resolve_gcc_package || true
-		echo "INFO: installed compiler binary found; skipping compiler package probes" >&2
+		echo "INFO: installed compiler can link; skipping compiler package probes" >&2
 		return 0
 	fi
 	for c in "${GCC_PKG_CANDIDATES[@]}"; do
-            if printf 'y\n' | pkg install --accept "$c" >"/tmp/freebasic-gcc-install.out" 2>&1; then
-                GCC_PKG="$c"
-                return 0
-            fi
-            if grep -q 'No updates necessary for this image' /tmp/freebasic-gcc-install.out 2>/dev/null; then
-                if compiler_binary_present; then
-                    GCC_PKG="$c"
-                    return 0
-                fi
-            fi
-            install_output="$(sed -n '1,40p' /tmp/freebasic-gcc-install.out 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]\+/ /g')"
-            echo "INFO: compiler dependency candidate failed: $c" >&2
-            echo "  $install_output" >&2
-        done
+		if ! printf 'y\n' | pkg install --accept --no-refresh "$c" >"/tmp/freebasic-gcc-install.out" 2>&1; then
+			if ! grep -q 'No updates necessary for this image' /tmp/freebasic-gcc-install.out 2>/dev/null; then
+				install_output="$(sed -n '1,40p' /tmp/freebasic-gcc-install.out 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]\+/ /g')"
+				echo "INFO: compiler dependency candidate failed: $c" >&2
+				echo "  $install_output" >&2
+				continue
+			fi
+		fi
+		if resolve_gcc_binary; then
+			GCC_PKG="$c"
+			return 0
+		fi
+		echo "INFO: compiler package did not provide a linkable compiler: $c" >&2
+	done
 	return 1
 }
 
@@ -1091,6 +1151,7 @@ STAGE="$BUILDROOT/stage"
 OUT="$ROOT/out"
 OUT_ILLUMOS="$OUT/illumos/${OSREL}/${ARCH}"
 REPO="$OUT_ILLUMOS/repo"
+PACKAGE_ARCHIVE="$OUT_ILLUMOS/freebasic-${FBVERSION}-${REV}-${FBC_ARCH}.p5p"
 MANIFEST="$BUILDROOT/manifest.p5m"
 PREFIX="/usr/local"
 
@@ -1113,8 +1174,8 @@ install_pkg_with_fallback() {
 
 	for candidate in "${candidates[@]}"; do
 		[ -z "$candidate" ] && continue
-		if pkg list -H "$candidate" >/dev/null 2>&1 ||
-			pkg list -H "pkg://$namespace/$candidate" >/dev/null 2>&1; then
+		if pkg list -H --no-refresh "$candidate" >/dev/null 2>&1 ||
+			pkg list -H --no-refresh "pkg://$namespace/$candidate" >/dev/null 2>&1; then
 			echo "INFO: dependency package already installed: $candidate" >&2
 			return 0
 		fi
@@ -1122,7 +1183,7 @@ install_pkg_with_fallback() {
 			"$candidate" \
 			"pkg://$namespace/$candidate"; do
 			[ -z "$candidate_try" ] && continue
-                if printf 'y\n' | pkg install --accept "$candidate_try" >"/tmp/freebasic-pkg-install.out" 2>&1; then
+                if printf 'y\n' | pkg install --accept --no-refresh "$candidate_try" >"/tmp/freebasic-pkg-install.out" 2>&1; then
                     echo "INFO: installed dependency package: $candidate_try" >&2
                     rc=0
                     return 0
@@ -1150,8 +1211,8 @@ manifest_dependency_fmri() {
 
 	for candidate in "${candidates[@]}"; do
 		[ -z "$candidate" ] && continue
-		if pkg list -H "$candidate" >/dev/null 2>&1 ||
-			pkg list -H "pkg://openindiana.org/$candidate" >/dev/null 2>&1; then
+		if pkg list -H --no-refresh "$candidate" >/dev/null 2>&1 ||
+			pkg list -H --no-refresh "pkg://openindiana.org/$candidate" >/dev/null 2>&1; then
 			printf '%s\n' "$candidate"
 			return 0
 		fi
@@ -1373,13 +1434,13 @@ PY
 
 prefer_gnu_userland_tools() {
 	#
-	# OpenIndiana images can expose the historical illumos utilities before
-	# the GNU tools.  Prefer an existing GNU coreutils installation, but do not
-	# make it a build dependency.  The FreeBASIC build has portable fallbacks,
-	# and older images may be unable to satisfy a current coreutils package
-	# under their incorporation locks.
+	# OpenIndiana exposes historical utilities in /usr/bin. FreeBASIC's archive
+	# rules need GNU xargs for their bounded object batches, so prefer the
+	# package-provided GNU tools when both packages are installed.
 	#
-	if [ -x /usr/gnu/bin/sort ] && /usr/gnu/bin/sort -V /dev/null >/dev/null 2>&1; then
+	if [ -x /usr/gnu/bin/sort ] &&
+		[ -x /usr/gnu/bin/xargs ] &&
+		/usr/gnu/bin/sort -V /dev/null >/dev/null 2>&1; then
 		PATH="/usr/gnu/bin:$PATH"
 		export PATH
 	fi
@@ -1389,6 +1450,9 @@ prefer_gnu_userland_tools() {
 # images cannot install its Guile dependency under their incorporation locks,
 # so bootstrap_gnu_make() provides the reliable source-build fallback.
 PKGS_BUILD_REQUIRED=(
+	file/gnu-coreutils
+	file/gnu-findutils
+	system/header/header-audio
     "developer/build/pkg-config|pkgconfig"
     library/ncurses
     library/libffi
@@ -1398,7 +1462,10 @@ PKGS_BUILD_REQUIRED=(
     "x11/library/libxrender|ooce/x11/library/libxrender"
     "x11/library/libxrandr|ooce/x11/library/libxrandr"
     "x11/library/libxi|ooce/x11/library/libxi"
+    "x11/library/libxfixes|ooce/x11/library/libxfixes"
     "x11/library/libxcb|ooce/x11/library/libxcb"
+	x11/header/xproto
+	system/header/header-audio
 )
 
 PKGS_RUNTIME=(
@@ -1410,6 +1477,7 @@ PKGS_RUNTIME=(
     "x11/library/libxrender|ooce/x11/library/libxrender"
     "x11/library/libxrandr|ooce/x11/library/libxrandr"
     "x11/library/libxi|ooce/x11/library/libxi"
+    "x11/library/libxfixes|ooce/x11/library/libxfixes"
     "x11/library/libxcb|ooce/x11/library/libxcb"
 )
 
@@ -1424,12 +1492,16 @@ ensure_build_swap
 raise_build_resource_limits
 
 echo "==> sampling package namespace for required prefixes"
-pkg list -Ha pkg://openindiana.org/developer/build/pkg-config 2>/dev/null | sed -n '1,40p' || true
-pkg list -Ha pkg://openindiana.org/x11/library/libx11 2>/dev/null | sed -n '1,40p' || true
-pkg list -Ha pkg://openindiana.org/library/ncurses 2>/dev/null | sed -n '1,40p' || true
+pkg list -Ha --no-refresh pkg://openindiana.org/developer/build/pkg-config 2>/dev/null | sed -n '1,40p' || true
+pkg list -Ha --no-refresh pkg://openindiana.org/x11/library/libx11 2>/dev/null | sed -n '1,40p' || true
+pkg list -Ha --no-refresh pkg://openindiana.org/library/ncurses 2>/dev/null | sed -n '1,40p' || true
 
 echo "==> installing dependencies"
-pkg refresh || true
+if [ "${ILLUMOS_SKIP_PKG_REFRESH:-0}" = "1" ]; then
+	echo "INFO: using the cached IPS catalog for this resumed build"
+else
+	pkg refresh || true
+fi
 prefer_gnu_userland_tools || true
 install_crt_objects_from_archive || true
 echo "==> searching compiler packages"
@@ -1512,7 +1584,12 @@ if [ "$no_run_if_empty" -eq 1 ] && [ ! -s "$tmp" ]; then
 	exit 0
 fi
 
-exec /usr/bin/xargs "${filtered[@]}" < "$tmp"
+xargs_program="/usr/gnu/bin/xargs"
+if [ ! -x "$xargs_program" ]; then
+	echo "ERROR: GNU xargs is required to archive FreeBASIC objects on illumos" >&2
+	exit 127
+fi
+exec "$xargs_program" "${filtered[@]}" < "$tmp"
 EOF
 cat > "$TOOL_WRAPPER_DIR/as" <<'EOF'
 #!/usr/bin/env bash
@@ -1603,7 +1680,7 @@ PY
 
 if ! command -v python3 >/dev/null 2>&1; then
 	for p in runtime/python-39 runtime/python-311 runtime/python-312; do
-			printf 'y\n' | pkg install --accept "$p" >/dev/null 2>&1 || true
+			printf 'y\n' | pkg install --accept --no-refresh "$p" >/dev/null 2>&1 || true
 			command -v python3 >/dev/null 2>&1 && break
 	done
 fi
@@ -1741,21 +1818,54 @@ if [ "$DO_PACKAGE" -eq 1 ]; then
 
     pkgrepo -s "$REPO" add-publisher local >/dev/null 2>&1 || true
 
-    echo "==> publishing"
-    pkgsend -s "file://$REPO" publish -d "$STAGE" "$MANIFEST"
+    package_manifest_dir="$REPO/publisher/local/pkg/lang%2Ffreebasic"
+    already_published=0
+    if [ -d "$package_manifest_dir" ]; then
+        for published_manifest in "$package_manifest_dir/"*; do
+            [ -f "$published_manifest" ] || continue
+            if grep -Fq "set name=pkg.fmri value=$FMRI" "$published_manifest"; then
+                already_published=1
+                break
+            fi
+        done
+    fi
+
+    if [ "$already_published" -eq 1 ]; then
+        echo "==> reusing the already published package"
+    else
+        echo "==> publishing"
+        pkgsend -s "file://$REPO" publish -d "$STAGE" "$MANIFEST"
+    fi
 	prepare_static_repository_layout
 
-    echo "==> package dependencies"
-    pkg contents -r -g "file://$REPO" -t depend "$FMRI"
+    echo "==> creating native IPS archive"
+    package_archive_tmp="$PACKAGE_ARCHIVE.tmp"
+    rm -f "$package_archive_tmp"
+    pkgrecv -s "file://$REPO" -a -d "$package_archive_tmp" "$FMRI"
+    [ -s "$package_archive_tmp" ] || {
+        echo "ERROR: pkgrecv did not create a FreeBASIC IPS archive"
+        exit 1
+    }
+    mv "$package_archive_tmp" "$PACKAGE_ARCHIVE"
+    sha256sum "$PACKAGE_ARCHIVE" > "$PACKAGE_ARCHIVE.sha256"
 
-    echo "==> installing from repo"
-    pkg set-publisher -g "file://$REPO" local >/dev/null 2>&1 || true
-    pkg refresh >/dev/null 2>&1 || true
-    printf 'y\n' | pkg install "$FMRI" || { echo "ERROR: install failed"; exit 1; }
+    echo "==> installing from the native IPS archive"
+    if pkg list -H --no-refresh "$FMRI" >/dev/null 2>&1; then
+        echo "INFO: FreeBASIC package is already installed"
+    elif ! printf 'y\n' | pkg install --no-refresh -g "$PACKAGE_ARCHIVE" "$FMRI"; then
+        echo "ERROR: install failed"
+        exit 1
+    fi
+    pkg verify "$FMRI"
+    pkg list -Hv --no-refresh "$FMRI"
 
     ##############################################################################
     # Tests
     ##############################################################################
+
+    if [ "${ILLUMOS_SKIP_FREEBASIC_TESTS:-0}" = "1" ]; then
+        echo "==> skipping FreeBASIC qualification as requested"
+    else
 
     echo "==> writing smoke tests"
 
@@ -2045,6 +2155,7 @@ fi
         --exampleageddon-jobs 1 \
         --exampleageddon-compile-timeout "${EXAMPLEAGEDDON_COMPILE_TIMEOUT:-180}" \
         --exampleageddon-run-timeout "${EXAMPLEAGEDDON_RUN_TIMEOUT:-10}"
+    fi
 
 else
     echo "==> --no-package specified"

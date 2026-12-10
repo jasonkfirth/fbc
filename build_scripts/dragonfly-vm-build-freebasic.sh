@@ -38,6 +38,9 @@ UPLOAD_DIR="$RUN_DIR/upload"
 LOG_DIR="$WORKROOT/logs"
 PACKAGE_DIR="$WORKROOT/packages"
 ARCHIVE_DIR="$ROOT/out/dragonfly/x86-64"
+TIKO_ROOT="${TIKO_ROOT:-}"
+TIKO_PACKAGE_DIR="${TIKO_PACKAGE_DIR:-$ROOT/out/packages/dragonfly/6.4.2/x86_64}"
+TIKO_TEST_WAIT_SECONDS="${TIKO_TEST_WAIT_SECONDS:-300}"
 
 RELEASE="6.4.2"
 IMAGE_URL=""
@@ -245,7 +248,10 @@ make_source_archive() {
 		--exclude='./.git' \
 		--exclude='./out' \
 		--exclude='./build' \
-		--exclude='./.build*' \
+		--exclude='./.build-alpine' \
+		--exclude='./.build-rpm' \
+		--exclude='./.build-msdos' \
+		--exclude='./.build-debianubuntu-xbox-nxdk' \
 		--exclude='./OMA' \
 		--exclude='./OMA_old' \
 		--exclude='./remote_probe_temp' \
@@ -254,12 +260,36 @@ make_source_archive() {
 		--exclude='./FreeBASIC-*-source-bootstrap-*' \
 		--exclude='./win95' \
 		--exclude='./winCE' \
+		--exclude='./AmigaOS' \
+		--exclude='./stage' \
+		--exclude='./lib' \
+		--exclude='./lib64' \
+		--exclude='./.maketests-host' \
 		--exclude='./bin/fbc*' \
 		--exclude='./bootstrap/fbc*' \
-		--exclude='*/obj' \
+		--exclude='*/obj/' \
 		--exclude='*.o' \
 		--exclude='*.a' \
 		-C "$ROOT" .
+}
+
+make_tiko_source_archive() {
+	[ -n "$TIKO_ROOT" ] || return 0
+	[ -d "$TIKO_ROOT" ] || die "TIKO_ROOT is not a directory: $TIKO_ROOT"
+	[ -f "$TIKO_ROOT/src/tiko.bas" ] || die "TIKO_ROOT does not contain src/tiko.bas"
+
+	msg "Packing Tiko source tree for DragonFly"
+	tar -czf "$SERVE_DIR/tiko-source.tar.gz" \
+		--exclude='./.git' \
+		--exclude='./bin' \
+		--exclude='./toolchains' \
+		--exclude='./screenshots' \
+		--exclude='./tests' \
+		--exclude='./tools' \
+		-C "$TIKO_ROOT" .
+	cp "$ROOT/build_scripts/tiko-patches/package-bsd-native.py" \
+		"$SERVE_DIR/package-bsd-native.py"
+	cp "$ROOT/build_scripts/tiko-patches/test-linux-f5.sh" "$SERVE_DIR/test-tiko-f5.sh"
 }
 
 write_upload_server() {
@@ -440,6 +470,57 @@ collect_guest_logs() {
 	done
 }
 
+archive_tiko_results() {
+	local archive_file archive_name marker_path evidence_name
+
+	[ -n "$TIKO_ROOT" ] || return 0
+archive_file="$(find "$UPLOAD_DIR" -maxdepth 1 -type f -name 'tiko-editor-*.pkg' | sort | tail -n 1)"
+	[ -n "$archive_file" ] && [ -f "$archive_file" ] || die "DragonFly Tiko archive was not uploaded"
+	archive_name="$(basename "$archive_file")"
+	mkdir -p "$TIKO_PACKAGE_DIR/evidence"
+	cp -f "$archive_file" "$TIKO_PACKAGE_DIR/"
+	cp -f "$archive_file.sha256" "$TIKO_PACKAGE_DIR/"
+	cp -f "$UPLOAD_DIR/tiko-build.log" "$TIKO_PACKAGE_DIR/"
+	for evidence_name in F5-results.txt console-result.txt console-window-check.txt \
+		gui-result.txt gui-window-check.txt freebasic-version.txt console.bas gui.bas \
+		console-editor.log gui-editor.log; do
+		[ -f "$UPLOAD_DIR/tiko-evidence/$evidence_name" ] || die "missing DragonFly Tiko evidence: $evidence_name"
+		cp -f "$UPLOAD_DIR/tiko-evidence/$evidence_name" "$TIKO_PACKAGE_DIR/evidence/"
+	done
+
+	marker_path="$ROOT/out/tiko/logs/vm-success/vm__dragonfly__${RELEASE}__x86_64.json"
+	mkdir -p "$(dirname "$marker_path")"
+	python3 - "$ROOT" "$TIKO_PACKAGE_DIR/$archive_name" "$marker_path" "$RELEASE" <<'PYTHON'
+import hashlib
+import json
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+archive = Path(sys.argv[2]).resolve()
+marker = Path(sys.argv[3])
+release = sys.argv[4]
+digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+checksum = archive.with_suffix(archive.suffix + ".sha256")
+if not checksum.is_file() or digest not in checksum.read_text(encoding="ascii"):
+	raise SystemExit("DragonFly Tiko package checksum verification failed")
+evidence = archive.parent / "evidence"
+required = ("F5-results.txt", "console-result.txt", "console-window-check.txt",
+	"gui-result.txt", "gui-window-check.txt")
+missing = [name for name in required if not (evidence / name).is_file()]
+if missing:
+	raise SystemExit("missing DragonFly Tiko evidence: " + ", ".join(missing))
+marker.write_text(json.dumps({
+	"target": f"vm:dragonfly:{release}:x86_64",
+	"image": "DragonFly x86_64 live VM",
+	"archive": str(archive.relative_to(root)),
+	"sha256": digest,
+	"completed_utc": datetime.now(timezone.utc).isoformat(),
+}, indent=2) + "\n", encoding="utf-8")
+PYTHON
+}
+
 write_guest_build_script() {
 	cat > "$SERVE_DIR/dragonfly-build-run.sh" <<EOF
 #!/bin/sh
@@ -475,7 +556,7 @@ set -eu
 hostname fbc-dragonfly
 dhclient em0 || true
 
-newfs -U /dev/ad1s0
+newfs /dev/ad1s0
 mkdir -p /work
 mount /dev/ad1s0 /work
 
@@ -530,6 +611,66 @@ EOF
 }
 
 write_guest_test_script() {
+	local tiko_test_script=""
+	local tiko_package_only=0
+	[ -n "$TIKO_ROOT" ] && tiko_package_only=1
+	if [ -n "$TIKO_ROOT" ]; then
+		tiko_test_script="$(cat <<'TIKO_TEST_SCRIPT'
+echo "==> building and F5-testing Tiko"
+mkdir -p /work/tiko-source /work/tiko-package
+fetch -o /work/tmp/tiko-source.tar.gz "http://10.0.2.2:@HTTP_PORT@/tiko-source.tar.gz"
+tar -xzf /work/tmp/tiko-source.tar.gz -C /work/tiko-source
+fetch -o /work/package-bsd-native.py "http://10.0.2.2:@HTTP_PORT@/package-bsd-native.py"
+fetch -o /work/test-tiko-f5.sh "http://10.0.2.2:@HTTP_PORT@/test-tiko-f5.sh"
+cd /work/tiko-source
+if ! ./_compile.sh > /work/tiko-build.log 2>&1; then
+    cat /work/tiko-build.log || true
+    upload /work/tiko-build.log tiko-build.log
+    fail "Tiko compilation failed"
+fi
+python_bin="$(command -v python3 || command -v python3.11)"
+"$python_bin" /work/package-bsd-native.py \
+    --source-root /work/tiko-source \
+    --output-dir /work/tiko-package \
+    --os dragonfly \
+    --release DRAGONFLY_RELEASE \
+    --arch x86_64
+archive="$(find /work/tiko-package -maxdepth 1 -type f -name 'tiko-editor-*.pkg' -print | head -n 1)"
+[ -n "$archive" ] || fail "native Tiko package was not created"
+pkg add -f "$archive"
+
+export TIKO_APP=/usr/local/bin/tiko-editor
+export TIKO_DEFAULT_SETTINGS=/usr/local/lib/tiko-editor/tiko_native.ini
+export TIKO_TEST_OUTPUT=/work/tiko-package/evidence
+export TIKO_TEST_CONFIG_HOME=/tmp/tiko-test-config
+export TIKO_TEST_HOME=/tmp/tiko-test-home
+export TIKO_TARGET_LABEL=vm:dragonfly:DRAGONFLY_RELEASE:x86_64
+export TIKO_TEST_WAIT_SECONDS=DRAGONFLY_TIKO_WAIT
+export TIKO_USE_EXTERNAL_X11_SERVER=1
+export TIKO_PYTHON_BIN="$python_bin"
+if ! bash /work/test-tiko-f5.sh; then
+    cat /work/tiko-package/evidence/console-editor.log 2>/dev/null || true
+    cat /work/tiko-package/evidence/gui-editor.log 2>/dev/null || true
+    fail "Tiko F5 qualification failed"
+fi
+
+archive_name="$(basename "$archive")"
+upload "$archive" "$archive_name"
+upload "$archive.sha256" "$archive_name.sha256"
+upload /work/tiko-build.log tiko-build.log
+for evidence_name in F5-results.txt console-result.txt console-window-check.txt \
+    gui-result.txt gui-window-check.txt freebasic-version.txt console.bas gui.bas \
+    console-editor.log gui-editor.log; do
+    [ -f "/work/tiko-package/evidence/$evidence_name" ] || fail "missing DragonFly Tiko evidence: $evidence_name"
+    upload "/work/tiko-package/evidence/$evidence_name" "tiko-evidence/$evidence_name"
+done
+TIKO_TEST_SCRIPT
+)"
+		tiko_test_script="${tiko_test_script//DRAGONFLY_RELEASE/$RELEASE}"
+		tiko_test_script="${tiko_test_script//DRAGONFLY_TIKO_WAIT/$TIKO_TEST_WAIT_SECONDS}"
+		tiko_test_script="${tiko_test_script//@HTTP_PORT@/$HTTP_PORT}"
+	fi
+
 	cat > "$SERVE_DIR/dragonfly-test-run.sh" <<EOF
 #!/bin/sh
 set -eu
@@ -540,6 +681,7 @@ export FBCTESTS_JOBS="$FBCTESTS_JOBS"
 export EXAMPLEAGEDDON_JOBS="$EXAMPLEAGEDDON_JOBS"
 export EXAMPLEAGEDDON_COMPILE_TIMEOUT="$EXAMPLEAGEDDON_COMPILE_TIMEOUT"
 export EXAMPLEAGEDDON_RUN_TIMEOUT="$EXAMPLEAGEDDON_RUN_TIMEOUT"
+export TIKO_PACKAGE_ONLY="$tiko_package_only"
 export PKG_CACHEDIR="/work/pkg-cache"
 export TMPDIR="/work/tmp"
 export SFXLIB_OSS_DEVICE="/dev/dsp"
@@ -724,7 +866,7 @@ set -eu
 hostname fbc-dragonfly
 dhclient em0 || true
 
-newfs -U /dev/ad1s0
+newfs /dev/ad1s0
 mkdir -p /work
 mount /dev/ad1s0 /work
 
@@ -761,6 +903,8 @@ pkg install -y \\
 	ncurses \\
 	pkgconf \\
 	python311 \\
+	xdotool \\
+	xterm \\
 	xorg-vfbserver \\
 	xorgproto
 
@@ -990,8 +1134,14 @@ grep -qi '^sfx-driver=dragonfly oss' /work/smoke/sfx.out || fail "sfx smoke did 
 	fail "sfx smoke wrote stderr"
 }
 
-run_fbctests
-run_exampleageddon
+if [ "\$TIKO_PACKAGE_ONLY" -eq 1 ]; then
+	echo "==> skipping repeat fbctests and exampleageddon in Tiko package qualification"
+else
+	run_fbctests
+	run_exampleageddon
+fi
+
+${tiko_test_script}
 
 echo "==> TEST PASSED"
 ) > "\$log" 2>&1
@@ -1047,13 +1197,20 @@ test_package() {
 	guest_command="dhclient em0 || true; for n in 1 2 3 4 5 6 7 8 9 10; do ping -c 1 10.0.2.2 >/dev/null 2>&1 && break; sleep 2; done; fetch -o /tmp/dragonfly-test-run.sh http://10.0.2.2:$HTTP_PORT/dragonfly-test-run.sh && /bin/sh /tmp/dragonfly-test-run.sh; rc=\$?; echo exit_status=\${rc}=; halt -p"
 	mapfile -t qemu_cmd < <(qemu_args "$vm_dir" "$audio_wav")
 
-	msg "Running DragonFly package smoke tests and fbctests"
+	if [ -n "$TIKO_ROOT" ]; then
+		msg "Running DragonFly package smoke tests for Tiko qualification"
+	else
+		msg "Running DragonFly package smoke tests and fbctests"
+	fi
 	if ! run_qemu_guest_script \
 		"$console_log" "$guest_command" "${qemu_cmd[@]}"; then
 		collect_guest_logs
 		return 1
 	fi
 	collect_guest_logs
+	if [ -n "$TIKO_ROOT" ]; then
+		archive_tiko_results
+	fi
 }
 
 verify_audio_capture() {
@@ -1124,8 +1281,11 @@ PY
 
 archive_results() {
 	mkdir -p "$ARCHIVE_DIR"
-
-	cp -f "$PACKAGE_FILE" "$ARCHIVE_DIR/"
+	if [ "$PACKAGE_FILE" -ef "$ARCHIVE_DIR/$(basename "$PACKAGE_FILE")" ]; then
+		:
+	else
+		cp -f "$PACKAGE_FILE" "$ARCHIVE_DIR/"
+	fi
 	cp -f "$LOG_DIR/freebasic-dragonfly-build-console.log" "$ARCHIVE_DIR/" 2>/dev/null || true
 	cp -f "$LOG_DIR/freebasic-dragonfly-test-console.log" "$ARCHIVE_DIR/" 2>/dev/null || true
 	cp -f "$UPLOAD_DIR/freebasic-dragonfly-build.log" "$ARCHIVE_DIR/" 2>/dev/null || true
@@ -1165,6 +1325,7 @@ main() {
 	mkdir -p "$RUN_DIR" "$SERVE_DIR" "$UPLOAD_DIR" "$LOG_DIR" "$PACKAGE_DIR"
 
 	make_source_archive
+	make_tiko_source_archive
 
 	if [ "$TEST_ONLY" -eq 1 ]; then
 		copy_package_to_server "$PACKAGE_FILE"
@@ -1185,7 +1346,11 @@ main() {
 		rm -rf "$RUN_DIR/build" "$RUN_DIR/test"
 	fi
 
-	msg "DragonFly package build, fbctests, and Exampleageddon completed"
+	if [ -n "$TIKO_ROOT" ]; then
+		msg "DragonFly Tiko package and F5 qualification completed"
+	else
+		msg "DragonFly package build, fbctests, and Exampleageddon completed"
+	fi
 	echo "Package: $ARCHIVE_DIR/$(basename "$PACKAGE_FILE")"
 	echo "Archive: $ARCHIVE_DIR"
 	if [ -f "$ARCHIVE_DIR/freebasic-dragonfly-build.log" ]; then

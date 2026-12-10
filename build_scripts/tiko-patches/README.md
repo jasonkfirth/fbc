@@ -1,6 +1,6 @@
 # Tiko odd platform patches
 
-These patches target the Tiko Editor 1.3.2 source archive. Apply the eight
+These patches target the Tiko Editor 1.3.2 source archive. Apply the twelve
 patches from the extracted `Tiko-Editor-1.3.2` directory, in this order:
 
 ```sh
@@ -12,10 +12,14 @@ patch --binary -p1 < /path/to/odd-platform-amigados-launch.patch
 patch --binary -p1 < /path/to/odd-platform-native-launch.patch
 patch --binary -p1 < /path/to/odd-platform-amiga-f5-launch.patch
 patch --binary -p1 < /path/to/odd-platform-wince-compat.patch
+patch --binary -p1 < /path/to/odd-platform-wince-mips.patch
+patch --binary -p1 < /path/to/odd-platform-wince-host-bridge.patch
+patch --binary -p1 < /path/to/odd-platform-wince-console-launch.patch
+patch --binary -p1 < /path/to/odd-platform-riscos-f5.patch
 ```
 
-For AmigaOS builds, apply `odd-platform-amiga-display.patch` after these seven
-patches. It requests an 800x600 AGA display; gfxlib2 supplies the Intuition
+For AmigaOS builds, apply `odd-platform-amiga-display.patch` after the patches
+above. It requests an 800x600 AGA display; gfxlib2 supplies the Intuition
 size gadget and resize callback.
 
 The first patch sizes fixed windows from the public display, uses
@@ -24,6 +28,21 @@ handles AmigaDOS volume roots in the file picker and build/run paths, provides
 OS-specific Places, and sets usable startup sizes for RISC OS and Windows CE.
 The volume-startup patch preserves AmigaDOS, AROS, and RISC OS volume paths
 when Tiko receives an initial file on its command line.
+
+## Tiko package architecture matrix
+
+The odd-platform Tiko packages in `out/packages` cover each FreeBASIC target
+architecture supported by these operating systems:
+
+| Platform | CPU architectures | Package archives |
+| --- | --- | --- |
+| AmigaOS | m68k | `Tiko-Editor-1.3.2-amigaos-m68k.zip` |
+| AROS | x86_64, ARM, m68k | `Tiko-Editor-1.3.2-aros-x86_64.zip`, `Tiko-Editor-1.3.2-aros-arm.zip`, `Tiko-Editor-1.3.2-aros-m68k.zip` |
+| RISC OS | ARM | `Tiko-Editor-1.3.2-riscos-arm.zip` |
+| Windows CE | ARM, MIPS | `Tiko-Editor-1.3.2-wince-arm.zip`, `Tiko-Editor-1.3.2-wince-mips.zip` |
+
+AROS and Windows CE each have one checksum manifest beside their package ZIPs.
+The package helpers also write per-archive manifests for AmigaOS and Windows CE.
 
 ## Graphics support on the odd-platform targets
 
@@ -65,6 +84,8 @@ callbacks.
 The RISC OS driver keeps the Wimp title in an indirect text buffer, allowing
 OMAGUI's `WindowTitle` updates to change Tiko's title as the active document
 changes.
+Resizable RISC OS windows also expose Wimp's Toggle Size button to maximize
+the window and restore its previous size.
 RISC OS keeps one gfx page because Wimp does not provide the page-switching
 behavior used by other drivers; the backend selects that single-page mode.
 Fullscreen remains available through each driver's native mode handling, but
@@ -76,12 +97,19 @@ Run via terminal preference. On Windows CE, `cmd.exe` is an
 optional ROM component; if it is absent, Tiko reports that console runs need
 the component. Graphical programs launch without a console host.
 
+The MIPS CE Tiko build uses omaGUI's RTLib `GetAttr` path for structural root
+checks. The CE target has no desktop C runtime `_access` import library.
+The Pocket Console command processor starts at the storage root even when
+`ShellExecuteEx` supplies a working directory, and its `cd` command cannot
+resolve the quoted Storage Card path with spaces. The CE F5 batch therefore
+uses absolute paths for the batch, executable, and cleanup files.
+
 The AmigaDOS launch patch quotes command arguments with native double quotes,
 joins volume-root paths without inserting a slash after the colon, and uses
 native CLI commands for F5. F5 builds and runs console programs in a `NewShell`
-window. F5 starts `NewShell` through `C:Run`, so it works even when the current
-CLI has no command search path. The editor reads the build result from its
-status file instead of treating the shell launch result as the build result.
+window. F5 uses `Run` to detach `NewShell` while the editor checks the build
+status file. The current CLI search path must include `C:`, as it does after
+the standard AmigaOS startup sequence.
 Build-only actions run in a separate CLI and return the compiler status through
 a small file, keeping the editor responsive. Project builds use
 `C:Execute` command files so they can change into the project directory first.
@@ -120,7 +148,7 @@ python3 build_scripts/tiko-patches/package-amiga.py \
   --editor-root out/tiko-odd-platform-final/packages/amiga/Tiko \
   --native-config /path/to/Tiko-Editor-1.3.2/tiko_native.ini \
   --freebasic-package out/tiko-odd-platform-final/packages/amiga/compiler-package/FreeBASIC-1.20.6-1-AmigaOS-m68k.zip \
-  --output-dir out/tiko-odd-platform-final/packages/amiga
+  --output-dir out/packages/amiga
 ```
 
 The editor ZIP includes FreeBASIC 1.20.6-1, the AmigaOS runtime, headers, and
@@ -150,72 +178,110 @@ ZIP:
 
 ```sh
 python3 build_scripts/tiko-patches/package-aros.py \
-  --base-package out/tiko-odd-platform-final/packages/aros/Tiko.pkg \
+  --arch x86_64 \
+  --base-package out/packages/aros/Tiko.pkg \
   --executable out/tiko-odd-platform-final/aros/bin/tiko \
-  --readme out/tiko-odd-platform-final/packages/aros/README.txt \
+  --readme out/packages/aros/README.txt \
   --dependency-package out/aros/packages/FreeBASIC-1.20.6-r3-aros-x86_64.pkg \
   --dependency-package out/aros/packages/FreeBASIC-Developer-1.20.6-r1-aros-x86_64.pkg \
-  --output-dir out/tiko-odd-platform-final/packages/aros
+  --output-dir out/packages/aros
 ```
 
-The AROS ZIP includes the editor PKG plus the matching FreeBASIC and Developer
-PKGs. Install the FreeBASIC and Developer packages before using F5; the
-Developer package supplies the on-device compiler and linker tools.
+Use `--arch x86_64`, `--arch arm`, or `--arch m68k` with the matching
+executable and FreeBASIC/Developer dependency packages. AROS supports all three
+architectures in this package set. Install FreeBASIC and Developer before using
+F5; the Developer package supplies the on-device compiler and linker tools.
 
-The RISC OS package helper stages the AIF executable with the runtime assets.
+The RISC OS package helper stages the AIF executable, the runtime assets and
+the Filer's `!Run` launcher. Extract the ZIP into a drawer named `!Tiko` with
+an extractor that preserves RISC OS file types. Install the toolchain packages
+and launch `!Tiko` from the Filer. The launcher gives Tiko and the installed
+compiler the same UnixLib suffix mapping so they agree on where saved source
+files live.
 It gives the linker ELF a distinct RISC OS filename so it cannot shadow the
 case-insensitive AIF name:
 
 ```sh
 python3 build_scripts/tiko-patches/package-riscos.py \
   --source-root out/tiko-odd-platform-final/riscos \
-  --dependency-package out/riscos/packages-odd-cursor2/FreeBASIC_1.20.6-8.zip \
-  --dependency-package out/riscos/packages-odd-cursor2/GCC4_4.7.4-Rel6-8.zip \
-  --dependency-package out/riscos/packages-odd-cursor2/SharedUnixLibrary_1.16-8.zip \
-  --dependency-package out/riscos/packages-odd-cursor2/DRenderer_0.56-r-8.zip \
-  --output-dir out/tiko-odd-platform-final/packages/riscos
+  --dependency-package out/riscos/packages-odd-wheel/FreeBASIC_1.20.6-9.zip \
+  --dependency-package out/riscos/packages-odd-wheel/GCC4_4.7.4-Rel6-9.zip \
+  --dependency-package out/riscos/packages-odd-wheel/SharedUnixLibrary_1.16-9.zip \
+  --dependency-package out/riscos/packages-odd-wheel/DRenderer_0.56-r-9.zip \
+  --output-dir out/packages/riscos
 ```
 
 The RISC OS ZIP keeps these toolchain RiscPkg archives in its `toolchains`
 drawer with their RISC OS ZIP file type.
+Tiko builds through a background TaskWindow and reads the compiler log and
+return code from files. Console profiles then show a TaskWindow for the
+program. GUI profiles start the program directly through the Wimp.
 
-The Windows CE bundle includes the CE editor and its Linux-hosted ARM
-cross-SDK. The SDK requires the external CeGCC host tools and cannot run on a
-CE device, so local CE compilation remains unsupported. Console F5 also needs
-the image's optional `cmd.exe` component.
+The Windows CE packages include the CE editor and FBC bridge client for ARM and
+MIPS. ARM bundles the Linux-hosted ARM cross-SDK and pinned CeGCC host tools;
+MIPS bundles the Linux-hosted MIPS SDK and requires host Clang. The host bridge
+service compiles F5 requests through the shared Storage Card, so the source and
+project must be saved there and the service must be running on the Linux host.
+The editor launches GUI programs directly. Console F5 needs the image's
+optional Console Window component.
 
 ```sh
 python3 build_scripts/tiko-patches/package-wince.py \
+  --arch arm \
   --editor-root out/tiko-odd-platform-final/packages/wince/Tiko \
-  --cross-sdk out/wince/packages/compiler/FreeBASIC-1.20.6-r4-wince-arm-cross-linux-x86_64.zip \
-  --output-dir out/tiko-odd-platform-final/packages/wince
+  --cross-sdk out/wince/tiko-refresh-20261206/packages/compiler/FreeBASIC-1.20.6-r5-wince-arm-cross-linux-x86_64.zip \
+  --bridge-client out/wince/tiko-fbc-bridge.exe \
+  --host-bridge build_scripts/wince/tiko-fbc-host-bridge.py \
+  --cegcc-archive out/wince/packages/compiler/CeGCC-9.3.0-host-linux-x86_64.tar.xz \
+  --output-dir out/packages/wince
+
+python3 build_scripts/tiko-patches/package-wince.py \
+  --arch mips \
+  --editor-root out/wince/tiko-mips-build-20261209/editor-root \
+  --cross-sdk out/wince/packages/compiler/FreeBASIC-1.20.6-r6-wince-mips-cross-linux-x86_64.zip \
+  --bridge-client out/wince/tiko-mips-build-20261209/bin/tiko-fbc-bridge.exe \
+  --host-bridge build_scripts/wince/tiko-fbc-host-bridge.py \
+  --output-dir out/packages/wince
 ```
 
-## Linux archive package
+## Native Linux packages
 
-Compile Tiko with the FreeBASIC compiler installed in the target container, then
-create a target-labelled archive from that local build tree:
+The Linux matrix installs the matching local FreeBASIC package, creates the
+distribution's native Tiko package, installs it with that package manager, and
+checks console and graphical F5 behavior:
 
-```sh
-cd /path/to/tiko-editor
-./_compile.sh
-python3 /path/to/fbc/build_scripts/tiko-patches/package-linux.py \
-  --source-root /path/to/tiko-editor \
-  --output-dir /path/to/fbc/out/tiko/packages/linux/ubuntu/resolute/amd64 \
-  --distro ubuntu --release resolute --arch amd64
-```
+| FreeBASIC package family | Tiko package format |
+| --- | --- |
+| Debian, Ubuntu, Raspbian | `.deb` |
+| Alpine, postmarketOS | `.apk` |
+| Fedora, Rocky, AlmaLinux, openSUSE | `.rpm` |
+| Arch Linux | `.pkg.tar.*` package archive |
+| Slackware | `.txz` package with `install/slack-desc` |
 
-The `.tar.xz` contains the executable, runtime assets, settings, notices, and
-an installer. The installed editor uses the system's FreeBASIC compiler for
-F5. The build and F5 smoke run should use the target architecture and an active
-graphics display; console profiles require an available terminal emulator.
+Packages are staged under `out/packages/linux/<distro>/<release>/<arch>` and
+`out/packages/linux/SHA256SUMS` records the matrix packages. Each package
+depends on FreeBASIC 1.20.6 or newer for compiler integration and adds a
+`tiko-editor` command. Most families install the editor under
+`/opt/tiko-editor`; Alpine and postmarketOS use `/usr/lib/tiko-editor` because
+their package policy rejects files under `/opt`.
+The build and Tiko F5 checks use the target architecture and a virtual X11
+display; console profiles require a terminal emulator.
 
+Tiko selects gfxlib3 on x86_64 and ARM64. Other target architectures, including
+ARMv7 and armel, use gfxlib2. Gfxlib3 also requires a supported OS backend.
 
-The matrix runner reads the Linux rows from the FreeBASIC package matrix. It
-creates one `--rm` Docker container per target, installs the matching local
-FreeBASIC package, builds and installs Tiko, and sends F5 to both test programs
-under Xvfb. It records package checksums, test evidence, logs, and resumable
-success markers under `out/tiko`:
+The matrix runner reads its Linux rows from the FreeBASIC package matrix and
+pulls the image for each row's target architecture before creating a disposable
+Docker container. If a FreeBASIC build image exists only in the local Docker
+cache, the runner reuses it only after confirming its architecture metadata
+matches the target. This matters when one image tag is used for both 32-bit and
+64-bit Slackware rows. It compiles Tiko once per
+architecture and compatible libc baseline, then reuses that binary while it
+creates and installs each distro's native package. Every row still installs
+its local FreeBASIC package and runs both F5 checks under Xvfb. The source
+digest keys the binary cache under `out/tiko/cache/linux-binaries`; native
+packages and their aggregate checksum manifest go under `out/packages/linux`.
+Logs and resumable success markers stay under `out/tiko`:
 
 ```sh
 python3 build_scripts/tiko-patches/build-linux-matrix.py --list
@@ -225,3 +291,96 @@ python3 build_scripts/tiko-patches/build-linux-matrix.py --family deb
 
 The Linux runner excludes the BSD and Haiku VM rows; those require the existing
 OS-specific VM builders and their native package formats.
+
+## Other Unix package formats
+
+The BSD VM builders create and install the operating system's package-manager
+format. FreeBSD and DragonFly use pkg packages (`.pkg`). OpenBSD and NetBSD
+package tools use `.tgz` filenames, but these archives contain the package
+metadata their `pkg_add` commands require; they are not portable file bundles.
+Haiku uses native `.hpkg` packages installed with `pkgman`.
+
+| Platform | Native Tiko format | Output directory |
+| --- | --- | --- |
+| FreeBSD | pkg `.pkg` | `out/packages/freebsd/<release>/x86_64` |
+| DragonFly BSD | pkg `.pkg` | `out/packages/dragonfly/<release>/x86_64` |
+| OpenBSD | package `.tgz` | `out/packages/openbsd/<release>/x86_64` |
+| NetBSD | pkgsrc `.tgz` | `out/packages/netbsd/<release>/x86_64` |
+| Haiku | `.hpkg` | `out/packages/haiku/<arch>` |
+
+macOS currently distributes Tiko as a signed application bundle in a Finder
+drag-install `.dmg`, built by `tools/macos/package.sh` on macOS. A DMG is an
+application distribution image, not a macOS Installer `.pkg`. Existing
+workspace images are from December 1 and were not rebuilt or requalified from
+the current Tiko source because the Linux workspace does not have the macOS
+packaging host tools.
+
+No Solaris or illumos FreeBASIC package is present in this workspace, so no
+native Tiko package is emitted for those systems.
+
+Debian's sid Loong64 package row uses the Loong64 project's Debian Forky image
+because the official `debian:sid` image has no Loong64 manifest. The Forky
+image provides the glibc version required by that row's FreeBASIC package.
+
+On an x86_64 host with LLVM 21, the runner mounts the native Clang runtime into
+non-x86_64 containers and uses Clang to translate generated C into target
+assembly. FreeBASIC, the target assembler, and the target linker still run in
+the disposable target container. Without that runtime, the row uses the target
+container's GCC for the full build. ARMHF rows set the ARMv7-A hard-float
+assembler profile explicitly.
+
+## Android self-host APK
+
+The universal Android APK is staged at
+`out/packages/android/Tiko-Android-universal.apk`. It contains NativeActivity
+libraries and an on-device FreeBASIC, Clang, and LLD toolchain for ARMv7,
+ARM64, and x86_64. Each ABI has its own FreeBASIC runtime, Android sysroot,
+Clang resources, compiler, linker, and shared library dependencies.
+
+The base app and FreeBASIC runtime were built with the FreeBASIC Android
+1.20.6 package. The embedded self-host compiler is built from the current
+checkout, which reports 1.20.7-1. The Android package build uses all three
+runtime targets by default. `fbc-android --universal` makes that ABI selection
+explicit, and the Linux package test checks the three NativeActivity libraries
+in the resulting APK.
+
+`stage-android-selfhost-product.py` copies the shared Tiko assets, stages the
+three ABI toolchains, and builds the per-ABI Clang and LLD launchers.
+`package-android-selfhost.py` checks the architecture of each compiler and
+library, adds the toolchain libraries to the universal base APK, aligns it,
+and signs it. The package helper requires `ANDROID_KEYSTORE_PASSWORD` and
+`ANDROID_KEY_PASSWORD` in the environment. The workspace APK uses a local
+debug key for sideload testing.
+
+The Android self-host package includes the NDK r28 sysroot headers and link
+stubs, but not the NDK host tools. Each ABI retains the sysroot's `NOTICE` file,
+and package validation requires it. The current Android SDK terms say that
+open-source SDK components are governed by their own licenses; no Google SDK
+agreement prompt is shown for this bundle. Recheck this if adding NDK or SDK
+components that are not covered by their own open-source licenses.
+
+On Android, Compile > Build Android APK... builds a universal APK for the
+active saved `.bas` file. It writes the file under
+`Android/data/org.freebasic.tikoandroid/files/Tiko/ExportedApks/`. The APK is
+signed with a key generated in AndroidKeyStore on that device. Export currently
+requires a single source file and uses the package ID `org.freebasic.tikoprogram`,
+so installing another export updates that app. `build-android-program-template.sh`
+creates the base NativeActivity APK; the on-device script links the current
+source for all three ABIs before the Java exporter replaces the template
+libraries and signs the APK.
+
+The Windows FreeBASIC Android build script is
+`build_scripts/msys2-build-freebasic-android.sh`. Its default ABI matrix builds
+the ARMv7, ARM64, and x86_64 FreeBASIC runtimes, and packaged validation builds
+a universal smoke APK and checks all three NativeActivity libraries.
+
+The earlier ARM64 package compiled and ran a FreeBASIC `PRINT` program on the
+connected Android 12 ARM64 device through Tiko's Console profile. It showed the
+program output and exit status. The same source ran from the GUI profile
+without opening the console. The APK export action was exercised from Tiko
+with a saved graphics smoke program. It compiled libraries for ARMv7, ARM64,
+and x86_64, signed the APK with AndroidKeyStore, and saved it under the export
+directory above. The exported APK passed signature and alignment checks,
+installed on the device, and displayed the program's 320-by-200 yellow border
+and text. The device executed its ARM64 library. Interactive programs that
+wait for `INPUT` are not yet qualified.

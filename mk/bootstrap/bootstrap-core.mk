@@ -80,6 +80,12 @@ ifneq ($(strip $(DISABLE_NCURSES)),)
 BOOTSTRAP_TERM_LIB :=
 endif
 
+# The Solaris termcap shim still calls terminfo functions during the minimal
+# bootstrap, even when the optional console initialization is disabled.
+ifneq ($(filter solaris illumos,$(TARGET_OS)),)
+BOOTSTRAP_TERM_LIB := -lncurses
+endif
+
 ##############################################################################
 # Bootstrap emission target
 ##############################################################################

@@ -1,0 +1,502 @@
+--- a/src/tiko.bas
++++ b/src/tiko.bas
+@@ -127,6 +127,8 @@
+ Const TIKO_AMIGADOS_CLI_STACK_BYTES As Integer = 1048576
+ ' Let compiler failures reach the build script's exit-status writer.
+ Const TIKO_AMIGADOS_FAIL_LEVEL As Integer = 2147483647
++#EndIf
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__) Or Defined(__FB_RISCOS__)
+ ' A compiler should finish within five minutes on the supported guest systems.
+ Const TIKO_NATIVE_BUILD_TIMEOUT_SECONDS As Double = 300
+ #EndIf
+@@ -1029,6 +1031,15 @@
+     ByVal sourceOverride As String = "", _
+     ByVal sourceDocument As Integer = -1 _
+ )
++#If Defined(__FB_RISCOS__)
++Declare Function tiko_QuoteRiscosCommandArgument( _
++    ByVal argumentText As String _
++) As String
++Declare Function tiko_RiscosCommandPath(ByVal filename As String) As String
++Declare Function tiko_RiscosUnixPath(ByVal filename As String) As String
++Declare Function tiko_StartRiscosTask(ByVal taskCommand As String) As Integer
++Declare Function tiko_MakeRiscosTemporaryPath() As String
++#EndIf
+ Declare Sub tiko_DebuggerStart( _
+     ByVal executablePath As String, ByVal arguments As String _
+ )
+@@ -1613,6 +1623,29 @@
+ 
+ End Function
+ 
++#If Defined(__FB_RISCOS__)
++Private Function tiko_MakeRiscosTemporaryPath() As String
++
++    Dim As String candidatePath
++    Dim As String temporaryDirectory = tiko_GetTemporaryDirectory()
++
++    /'
++        RISC OS OS_CLI uses dots as directory separators. Keep temporary
++        Obey, status, and log leaves dotless so the CLI sees the whole name.
++    '/
++    For attempt As Integer = 1 To TIKO_TEMP_PATH_ATTEMPTS
++        tiko_TempNameCounter += 1
++        candidatePath = temporaryDirectory & "tiko-" & _
++            LTrim(Str(Int(Timer * 1000))) & "-" & _
++            LTrim(Str(tiko_TempNameCounter))
++        If Dir(candidatePath) = "" Then Return candidatePath
++    Next attempt
++
++    Return ""
++
++End Function
++#EndIf
++
+ 
+ Private Function tiko_MakeQuickRunSourcePath( _
+     ByVal originalPath As String _
+@@ -1680,6 +1713,10 @@
+     ' keep spaces in volume paths and command arguments together.
+     If Instr(argumentText, Chr(34)) <> 0 Then Return ""
+     Return Chr(34) & argumentText & Chr(34)
++#ElseIf Defined(__FB_RISCOS__)
++    ' RISC OS CLI accepts double-quoted command arguments, not POSIX quotes.
++    If Instr(argumentText, Chr(34)) <> 0 Then Return ""
++    Return Chr(34) & argumentText & Chr(34)
+ #Else
+     quotedText = Chr(39)
+     For charPosition As Integer = 1 To Len(argumentText)
+@@ -4989,7 +5026,7 @@
+ End Sub
+ 
+ 
+-#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__) Or Defined(__FB_RISCOS__)
+ Private Sub tiko_DeleteCommandScript(ByVal task As TikoCommandTask Ptr)
+ 
+     If task = 0 OrElse task->commandScriptPath = "" Then Exit Sub
+@@ -5170,7 +5207,7 @@
+     Dim As Double nativeElapsed
+ 
+     If task = 0 Then Exit Sub
+-#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__) Or Defined(__FB_RISCOS__)
+     If task->nativeAsync <> 0 Then
+         If tiko_ReadNativeCommandResult( _
+             task->nativeStatusPath, nativeResult _
+@@ -5180,13 +5217,12 @@
+             If nativeElapsed < TIKO_NATIVE_BUILD_TIMEOUT_SECONDS Then _
+                 Exit Sub
+ 
+-            ' A missing status marker means the child CLI did not finish.
+-            ' Leave its script and log on T: so the failure can be inspected.
++            ' Keep the command and log files if the child CLI never reports.
+             task->nativeAsync = 0
+             task->nativeStatusPath = ""
+             tiko_ActiveCommandTask = 0
+             tiko_SetOutput( _
+-                "Native build timed out. Inspect the command and log files on T:." _
++                "Native build timed out. Inspect the command and log files in the temporary folder." _
+             )
+             tiko_SetBuildResultStatus( _
+                 "Native build did not report completion", _
+@@ -5230,7 +5266,7 @@
+     threadHandle = tiko_CommandThread
+     tiko_CommandThread = 0
+     ThreadWait(threadHandle)
+-#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__) Or Defined(__FB_RISCOS__)
+     tiko_DeleteCommandScript(task)
+ #EndIf
+     tiko_ActiveCommandTask = 0
+@@ -5263,7 +5299,7 @@
+     tiko_ActiveCommandTask = 0
+ 
+     If task <> 0 Then
+-#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__) Or Defined(__FB_RISCOS__)
+         If task->nativeAsync = 0 Then
+         tiko_DeleteCommandScript(task)
+ #Else
+@@ -5287,7 +5323,7 @@
+             If tiko_NativeFileExists(task->sourceOverride) <> 0 Then _
+                 Kill task->sourceOverride
+         End If
+-#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__) Or Defined(__FB_RISCOS__)
+         End If
+ #EndIf
+         Delete task
+@@ -5533,7 +5569,11 @@
+             Return
+         End If
+     End If
++#If Defined(__FB_RISCOS__)
++    logPath = tiko_MakeRiscosTemporaryPath()
++#Else
+     logPath = tiko_MakeTemporaryPath("log")
++#EndIf
+     If logPath = "" Then
+         tiko_SetStatus("Could not create a temporary build log")
+         Return
+@@ -5705,6 +5745,70 @@
+         tiko_SetStatus("Build command exceeds the native command limit")
+         Return
+     End If
++#ElseIf Defined(__FB_RISCOS__)
++    commandScriptPath = tiko_MakeRiscosTemporaryPath()
++    nativeStatusPath = tiko_MakeRiscosTemporaryPath()
++    If commandScriptPath = "" OrElse nativeStatusPath = "" Then
++        tiko_SetStatus("Could not create temporary RISC OS build files")
++        Return
++    End If
++
++    quotedCommandScriptPath = tiko_QuoteRiscosCommandArgument( _
++        tiko_RiscosCommandPath(commandScriptPath) _
++    )
++    quotedNativeStatusPath = tiko_QuoteRiscosCommandArgument( _
++        tiko_RiscosCommandPath(nativeStatusPath) _
++    )
++    quotedLog = tiko_QuoteRiscosCommandArgument( _
++        tiko_RiscosCommandPath(logPath) _
++    )
++    quotedWorkingDirectory = tiko_QuoteRiscosCommandArgument( _
++        tiko_RiscosCommandPath(workingDirectory) _
++    )
++    If InStr(compilerPath, "/") <> 0 OrElse _
++       InStr(compilerPath, ":") <> 0 OrElse _
++       InStr(compilerPath, " ") <> 0 Then
++        quotedCompiler = tiko_QuoteRiscosCommandArgument( _
++            tiko_RiscosCommandPath(compilerPath) _
++        )
++        If quotedCompiler <> "" Then quotedCompiler = "Run " & quotedCompiler
++    Else
++        quotedCompiler = compilerPath
++    End If
++    If quotedCommandScriptPath = "" OrElse _
++       quotedNativeStatusPath = "" OrElse quotedLog = "" OrElse _
++       quotedWorkingDirectory = "" OrElse quotedCompiler = "" Then
++        tiko_SetStatus("A RISC OS build path contains unsupported characters")
++        Return
++    End If
++
++    /'
++        TaskWindow runs GCCSDK in its own slot. It only opens a window if
++        the child writes to the desktop, so redirect compiler output and
++        the completion status using OS_CLI's brace syntax.
++    '/
++    commandScriptText = _
++        "Set Sys$RCLimit 2147483647" & Chr(10) & _
++        "Dir " & quotedWorkingDirectory & Chr(10) & _
++        quotedCompiler & compilerOptionArguments & " -x " & _
++        quotedOutput & " " & quotedSource & projectSourceArguments & _
++        " { > " & quotedLog & " }" & Chr(10) & _
++        "Echo <Sys$ReturnCode> { > " & quotedNativeStatusPath & " }" & Chr(10)
++    shellCommand = "*TaskWindow " & _
++        tiko_QuoteRiscosCommandArgument("Obey " & _
++            tiko_RiscosCommandPath(commandScriptPath)) & _
++        " -wimpslot 32768K -quit"
++    If Len(commandScriptText) > TIKO_MAX_SHELL_COMMAND_BYTES OrElse _
++       Len(shellCommand) > TIKO_MAX_SHELL_COMMAND_BYTES Then
++        tiko_SetStatus("RISC OS build script exceeds the command limit")
++        Return
++    End If
++    If tiko_SaveFile( _
++        commandScriptPath, commandScriptText, commandScriptError _
++    ) = 0 Then
++        tiko_SetStatus("Could not write the RISC OS build script: " & commandScriptError)
++        Return
++    End If
+ #Else
+ #If Defined(__FB_WIN32__)
+     shellCommand = "cd /d " & quotedWorkingDirectory & " && "
+@@ -5719,7 +5823,7 @@
+         Return
+     End If
+ #EndIf
+-#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__)
++#If Defined(__FB_AROS__) Or Defined(__FB_AMIGA__) Or Defined(__FB_RISCOS__)
+     If commandScriptText <> "" Then
+         tiko_SetOutput("Building " & sourcePath & Chr(10) & commandScriptText)
+     Else
+@@ -5791,6 +5895,27 @@
+     End If
+     tiko_BuildRequestStarted = -1
+     Return
++#ElseIf Defined(__FB_RISCOS__)
++    task->nativeAsync = -1
++    task->nativeStartTime = Timer
++    If tiko_StartRiscosTask(task->shellCommand) = 0 Then
++        task->nativeAsync = 0
++        tiko_ActiveCommandTask = 0
++        tiko_DeleteCommandScript(task)
++        If tiko_NativeFileExists(task->nativeStatusPath) <> 0 Then _
++            Kill task->nativeStatusPath
++        task->nativeStatusPath = ""
++        tiko_SetOutput("Could not start the RISC OS compiler task")
++        tiko_SetBuildResultStatus( _
++            "Could not start the RISC OS compiler task", _
++            TIKO_BUILD_RESULT_FAILURE _
++        )
++        Delete task
++        Return
++    End If
++    tiko_BuildRequestStarted = -1
++    tiko_SetStatus("Building with " & compilerPath)
++    Return
+ #Else
+     If tiko_CommandStateMutex <> 0 Then _
+         tiko_CommandThread = ThreadCreate(@tiko_CommandWorker, task)
+@@ -6050,6 +6175,20 @@
+     ByVal outputRegisters As TikoRiscosSWIRegisters Ptr _
+ ) As Any Ptr
+ 
++Declare Sub tiko_RiscosStopTicker CDecl Alias "__pthread_stop_ticker" ()
++Declare Sub tiko_RiscosStartTicker CDecl Alias "__pthread_start_ticker" ()
++
++Declare Function tiko_Riscosify CDecl Alias "__riscosify_std" ( _
++    ByVal path As ZString Ptr, ByVal createDirectory As Long, _
++    ByVal nativePath As ZString Ptr, ByVal capacity As UInteger, _
++    ByVal fileType As Any Ptr _
++) As ZString Ptr
++
++Declare Function tiko_RiscosUnixify CDecl Alias "__unixify_std" ( _
++    ByVal nativePath As ZString Ptr, ByVal unixPath As ZString Ptr, _
++    ByVal capacity As UInteger, ByVal fileType As Integer _
++) As ZString Ptr
++
+ Private Function tiko_QuoteRiscosCommandArgument( _
+     ByVal argumentText As String _
+ ) As String
+@@ -6063,53 +6197,59 @@
+ 
+ End Function
+ 
+-Private Function tiko_RiscosCommandArguments( _
+-    ByVal shellArguments As String _
+-) As String
++Private Function tiko_RiscosCommandPath(ByVal filename As String) As String
+ 
+-    Dim As Integer characterPosition = 1
+-    Dim As Integer tokenClosed
+-    Dim As String argumentText
+-    Dim As String resultText
++    Dim As ZString * 4096 nativePath
+ 
+-    While characterPosition <= Len(shellArguments)
+-        While characterPosition <= Len(shellArguments) AndAlso _
+-            (Mid(shellArguments, characterPosition, 1) = " " OrElse _
+-             Mid(shellArguments, characterPosition, 1) = Chr(9))
+-            characterPosition += 1
+-        Wend
+-        If characterPosition > Len(shellArguments) Then Exit While
+-        If Mid(shellArguments, characterPosition, 1) <> Chr(39) Then _
+-            Return ""
+-
+-        characterPosition += 1
+-        argumentText = ""
+-        tokenClosed = 0
+-        While characterPosition <= Len(shellArguments)
+-            If Mid(shellArguments, characterPosition, 1) = Chr(39) Then
+-                If Mid(shellArguments, characterPosition, 4) = _
+-                    Chr(39) & Chr(92) & Chr(39) & Chr(39) Then
+-                    argumentText &= Chr(39)
+-                    characterPosition += 4
+-                Else
+-                    characterPosition += 1
+-                    tokenClosed = -1
+-                    Exit While
+-                End If
+-            Else
+-                argumentText &= Mid(shellArguments, characterPosition, 1)
+-                characterPosition += 1
+-            End If
+-        Wend
++    ' Use the same translation as OPEN, including UnixLib suffix folders.
++    If tiko_Riscosify(StrPtr(filename), 0, @nativePath, _
++        SizeOf(nativePath), 0) = 0 Then Return ""
++    Return nativePath
++
++End Function
++
++Private Function tiko_RiscosUnixPath(ByVal filename As String) As String
++
++    Dim As ZString * 4096 unixPath
++
++    If tiko_RiscosUnixify(StrPtr(filename), @unixPath, _
++        SizeOf(unixPath), 0) = 0 Then Return ""
++
++    ' FBC needs a source suffix to identify BASIC input files.
++    If LCase(Right(unixPath, 4)) <> ".bas" Then _
++        unixPath &= ".bas"
++    Return unixPath
++
++End Function
+ 
+-        If tokenClosed = 0 OrElse _
+-           InStr(argumentText, Chr(34)) <> 0 OrElse _
+-           InStr(argumentText, Chr(10)) <> 0 OrElse _
+-           InStr(argumentText, Chr(13)) <> 0 Then Return ""
+-        resultText &= " " & Chr(34) & argumentText & Chr(34)
+-    Wend
++End Function
++
++Private Function tiko_StartRiscosTask(ByVal taskCommand As String) As Integer
++
++    Dim As TikoRiscosSWIRegisters inputRegisters
++    Dim As TikoRiscosSWIRegisters outputRegisters
++    Dim As Any Ptr swiError
+ 
+-    Return resultText
++    If taskCommand = "" OrElse _
++       Len(taskCommand) > TIKO_MAX_SHELL_COMMAND_BYTES Then Return 0
++
++    For registerIndex As Integer = 0 To 9
++        inputRegisters.r(registerIndex) = 0
++        outputRegisters.r(registerIndex) = 0
++    Next registerIndex
++    inputRegisters.r(0) = Cast(Integer, StrPtr(taskCommand))
++    /'
++        Wimp_StartTask can map the child over the parent's application slot
++        before the next Wimp poll. UnixLib requires the caller to suspend its
++        pthread ticker across this SWI, including calls that return an error.
++    '/
++    tiko_RiscosStopTicker()
++    swiError = tiko_RiscosKernelSWI(&h000400DE, _
++        @inputRegisters, @outputRegisters)
++    tiko_RiscosStartTicker()
++    If swiError <> 0 Then Return 0
++
++    Return -1
+ 
+ End Function
+ 
+@@ -6127,76 +6251,69 @@
+     Dim As String quotedCleanupSource
+     Dim As String quotedScript
+     Dim As String scriptPath
++    Dim As String nativeScriptPath
+     Dim As String scriptText
+-    Dim As String cliArguments
+     Dim As String taskCommand
+-    Dim As TikoRiscosSWIRegisters inputRegisters
+-    Dim As TikoRiscosSWIRegisters outputRegisters
+-    Dim As Any Ptr swiError
+-    Dim As Integer registerIndex
+ 
+     executablePath = tiko_RunAbsolutePath(executablePath)
+     If executablePath = "" Then Return 0
+     runDirectory = tiko_ProjectDirectory(executablePath)
+-    quotedDirectory = tiko_QuoteRiscosCommandArgument(runDirectory)
+-    quotedExecutable = tiko_QuoteRiscosCommandArgument(executablePath)
+-    cliArguments = tiko_RiscosCommandArguments(runArguments)
+-    If quotedDirectory = "" OrElse quotedExecutable = "" OrElse _
+-       (runArguments <> "" AndAlso cliArguments = "") Then Return 0
++    quotedDirectory = tiko_QuoteRiscosCommandArgument( _
++        tiko_RiscosCommandPath(runDirectory) _
++    )
++    quotedExecutable = tiko_QuoteRiscosCommandArgument( _
++        tiko_RiscosCommandPath(executablePath) _
++    )
++    If quotedDirectory = "" OrElse quotedExecutable = "" Then Return 0
+ 
+     If cleanupExecutable <> "" Then
+         cleanupExecutable = tiko_RunAbsolutePath(cleanupExecutable)
+-        quotedCleanupExecutable = _
+-            tiko_QuoteRiscosCommandArgument(cleanupExecutable)
++        quotedCleanupExecutable = tiko_QuoteRiscosCommandArgument( _
++            tiko_RiscosCommandPath(cleanupExecutable) _
++        )
+         If cleanupExecutable = "" OrElse _
+            quotedCleanupExecutable = "" Then Return 0
+     End If
+     If cleanupSource <> "" Then
+         cleanupSource = tiko_RunAbsolutePath(cleanupSource)
+-        quotedCleanupSource = _
+-            tiko_QuoteRiscosCommandArgument(cleanupSource)
++        quotedCleanupSource = tiko_QuoteRiscosCommandArgument( _
++            tiko_RiscosCommandPath(cleanupSource) _
++        )
+         If cleanupSource = "" OrElse _
+            quotedCleanupSource = "" Then Return 0
+     End If
+ 
+-    scriptPath = tiko_MakeTemporaryPath("obey")
+-    quotedScript = tiko_QuoteRiscosCommandArgument(scriptPath)
+-    If scriptPath = "" OrElse quotedScript = "" Then Return 0
+-
+-    scriptText = "Dir " & quotedDirectory & Chr(10) & _
+-        "Run " & quotedExecutable & cliArguments & Chr(10) & _
+-        "Set Tiko$RunStatus <Sys$ReturnCode>" & Chr(10) & _
+-        "Echo Program exited with status <Tiko$RunStatus>" & Chr(10)
++    scriptPath = tiko_MakeRiscosTemporaryPath()
++    If scriptPath = "" Then Return 0
++    nativeScriptPath = tiko_RiscosCommandPath(scriptPath)
++    quotedScript = tiko_QuoteRiscosCommandArgument(nativeScriptPath)
++    If quotedScript = "" Then Return 0
++
++    scriptText = "Set Sys$RCLimit 2147483647" & Chr(10)
++    If showConsole = 0 Then scriptText &= "WimpSlot -min 16M" & Chr(10)
++    scriptText &= "Dir " & quotedDirectory & Chr(10) & _
++        "Run " & quotedExecutable & runArguments & Chr(10)
++    If showConsole <> 0 Then _
++        scriptText &= "Echo Program exited with status <Sys$ReturnCode>" & Chr(10)
+     If quotedCleanupExecutable <> "" Then _
+-        scriptText &= "Delete " & quotedCleanupExecutable & " Quiet" & Chr(10)
++        scriptText &= "Delete " & quotedCleanupExecutable & Chr(10)
+     If quotedCleanupSource <> "" Then _
+-        scriptText &= "Delete " & quotedCleanupSource & " Quiet" & Chr(10)
+-    scriptText &= "Delete " & quotedScript & " Quiet" & Chr(10)
++        scriptText &= "Delete " & quotedCleanupSource & Chr(10)
++    scriptText &= "Delete " & quotedScript & Chr(10)
+ 
+     If tiko_SaveFile(scriptPath, scriptText, errorText) = 0 Then Return 0
+ 
+     If showConsole <> 0 Then
+         taskCommand = "*TaskWindow " & _
+-            tiko_QuoteRiscosCommandArgument("Obey " & scriptPath) & _
++            tiko_QuoteRiscosCommandArgument("Obey " & nativeScriptPath) & _
+             " -wimpslot 32768K -name " & Chr(34) & "Tiko F5" & Chr(34) & _
+             " -ctrl -display"
+     Else
+-        taskCommand = "*Obey " & quotedScript
+-    End If
+-    If Len(taskCommand) > TIKO_MAX_SHELL_COMMAND_BYTES Then
+-        If tiko_NativeFileExists(scriptPath) <> 0 Then Kill scriptPath
+-        Return 0
++        ' The Wimp command parser expects a bare Obey filename. UnixLib
++        ' already encodes name spaces as RISC OS hard spaces.
++        taskCommand = "*Obey " & nativeScriptPath
+     End If
+-
+-    For registerIndex = 0 To 9
+-        inputRegisters.r(registerIndex) = 0
+-        outputRegisters.r(registerIndex) = 0
+-    Next registerIndex
+-    inputRegisters.r(0) = Cast(Integer, StrPtr(taskCommand))
+-    ' Wimp_StartTask is SWI &400DE and requires a live Wimp task.
+-    swiError = tiko_RiscosKernelSWI(&h000400DE, _
+-        @inputRegisters, @outputRegisters)
+-    If swiError <> 0 Then
++    If tiko_StartRiscosTask(taskCommand) = 0 Then
+         If tiko_NativeFileExists(scriptPath) <> 0 Then Kill scriptPath
+         Return 0
+     End If
+
+
+--- a/src/tiko.bas
++++ b/src/tiko.bas
+@@ -5587,5 +5587,12 @@
+     End If
+ 
++#If Defined(__FB_RISCOS__)
++    sourcePath = tiko_RiscosUnixPath(sourcePath)
++    If sourcePath = "" Then
++        tiko_SetStatus("Could not convert the source path for FreeBASIC")
++        Return
++    End If
++#EndIf
+     outputPath = tiko_OutputPathForSource(sourcePath)
+ 
+     If startDebugging <> 0 Then compilerOptionArguments &= " -g"
+

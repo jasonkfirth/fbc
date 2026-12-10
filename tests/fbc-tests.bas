@@ -1,10 +1,30 @@
-/' 
-	fbc-tests.bas
-	
-	test suite main entry point 
+/'
+	Project: FreeBASIC test suite
+	----------------------------
+
+	File: fbc-tests.bas
+
+	Purpose:
+
+		Run the aggregate FBCUnit suite and provide a child mode for the
+		command-sweep SHELL regression.
+
+	Responsibilities:
+
+		- handle SHELL regression child invocations before suite startup
+		- parse the common FBCUnit runner options
+		- run registered tests and write an optional XML report
+
+	This file intentionally does NOT contain:
+
+		- test suite implementations
+		- target-specific test selection or emulator control
 '/
 
 #include once "fbcunit.bi"
+#include once "shell-child-mode.bi"
+
+if( fbctests_shell_child_mode() <> 0 ) then end 0
 
 dim opt_help as boolean = false
 dim opt_verbose as boolean = false
@@ -132,3 +152,5 @@ end if
 
 '' failed
 end 1
+
+/' end of tests/fbc-tests.bas '/

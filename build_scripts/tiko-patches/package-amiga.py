@@ -128,7 +128,7 @@ def configure_native_settings(source: Path, destination: Path) -> None:
             seen.add(key)
 
     insertion = 0
-    for key in ("CompilerSwitches", "FreeBASICCompiler"):
+    for key in ("CheckUpdates", "CompilerSwitches", "FreeBASICCompiler"):
         if key not in seen:
             updated.insert(insertion, key + "=" + replacements[key])
             insertion += 1

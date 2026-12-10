@@ -42,6 +42,14 @@ and
 .BI --targets " LIST"
 Build APK native libraries for a comma- or space-separated target list.
 .TP
+.B --universal
+Build an APK for ARMv7, ARM64, and x86_64. This option selects all three
+Android targets and cannot be combined with
+.BR --target ,
+.BR --targets ,
+or
+.BR --emit-so .
+.TP
 .BI --package " NAME"
 Set the Android application package name.
 .TP

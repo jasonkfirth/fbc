@@ -1,0 +1,71 @@
+--- a/src/tiko.bas
++++ b/src/tiko.bas
+@@ -5937,8 +5937,9 @@
+ 
+     If filename = "" Then Return ""
+ #If Defined(__FB_WIN32__)
++    ' Windows CE uses rooted Storage Card paths without a drive prefix.
+     If Left(filename, 1) = "/" OrElse _
+-       Left(filename, 2) = Chr(92) & Chr(92) Then Return filename
++       Left(filename, 1) = Chr(92) Then Return filename
+     If Len(filename) >= 3 AndAlso Mid(filename, 2, 1) = ":" AndAlso _
+        (Mid(filename, 3, 1) = "/" OrElse _
+         Mid(filename, 3, 1) = Chr(92)) Then Return filename
+@@ -6254,6 +6255,26 @@
+ #EndIf
+ 
+ #If Defined(__FB_WINCE__)
++Private Function tiko_MakeWinCEConsoleScriptPath( _
++    ByVal workingDirectory As String _
++) As String
++
++    If workingDirectory = "" OrElse Len(workingDirectory) > 1024 Then _
++        Return ""
++
++    For attempt As Integer = 1 To TIKO_TEMP_PATH_ATTEMPTS
++        tiko_TempNameCounter += 1
++        Dim As String candidatePath = workingDirectory & Chr(92) & _
++            "tiko-console-" & LTrim(Str(Int(Timer * 1000))) & "-" & _
++            LTrim(Str(tiko_TempNameCounter)) & ".bat"
++        If Dir(candidatePath) = "" Then Return candidatePath
++    Next attempt
++
++    Return ""
++
++End Function
++
++
+ Private Function tiko_LaunchExecutableInWinCEConsole( _
+     ByVal executablePath As String, ByVal runArguments As String, _
+     ByVal cleanupExecutable As String, ByVal cleanupSource As String _
+@@ -6286,18 +6307,27 @@
+ 
+     If cleanupExecutable <> "" Then
+         cleanupExecutable = tiko_RunAbsolutePath(cleanupExecutable)
+-        quotedCleanupExecutable = tiko_QuoteShellArgument(cleanupExecutable)
++        quotedCleanupExecutable = tiko_QuoteShellArgument( _
++            cleanupExecutable _
++        )
+         If cleanupExecutable = "" OrElse _
+            quotedCleanupExecutable = "" Then Return 0
+     End If
+     If cleanupSource <> "" Then
+         cleanupSource = tiko_RunAbsolutePath(cleanupSource)
+-        quotedCleanupSource = tiko_QuoteShellArgument(cleanupSource)
++        quotedCleanupSource = tiko_QuoteShellArgument( _
++            cleanupSource _
++        )
+         If cleanupSource = "" OrElse _
+            quotedCleanupSource = "" Then Return 0
+     End If
+ 
+-    scriptPath = tiko_MakeTemporaryPath("bat")
++    /'
++        Pocket Console can open absolute paths, but starts at the storage root
++        even when ShellExecuteEx supplies lpDirectory. Its cd command also
++        fails on quoted paths with spaces, so keep every batch path absolute.
++    '/
++    scriptPath = tiko_MakeWinCEConsoleScriptPath(runDirectory)
+     quotedScript = tiko_QuoteShellArgument(scriptPath)
+     If scriptPath = "" OrElse quotedScript = "" Then Return 0
+ 

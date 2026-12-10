@@ -15,7 +15,8 @@
 #     - build one statically linked ARM test runner per bounded batch
 #     - stage tracked test resources using UnixLib suffix directories
 #     - run each AIF under RISC OS Open with 256 MiB by default
-#     - preserve console logs and reject crashes, timeouts, and test failures
+#     - preserve console logs and FBCUnit XML reports
+#     - reject crashes, timeouts, and test failures
 #
 # This file intentionally does NOT contain:
 #
@@ -51,6 +52,7 @@ RPCEMU_MEMORY=256
 SELECTED_DIRS_TEXT=""
 COMPILE_ONLY=0
 RESUME=0
+SHELL_ONLY=0
 
 RPCEMU_PID=""
 BOOT_TASK=""
@@ -143,12 +145,14 @@ Options:
   --timeout SEC     Per-batch emulator timeout. Default: 240
   --memory MIB      RPCEmu memory. Default: 256; maximum: 256
   --compile-only    Build every selected AIF without launching RPCEmu.
+  --shell-only      Build and run the focused RISC OS shell and input tests.
   --resume          Skip batches whose saved log already reports success.
   --jobs N          Parallel cross-build jobs. Default: detected CPU count
   -h, --help        Show this help.
 
 Examples:
   ./build_scripts/riscos-run-fbctests.sh --dirs boolean
+  ./build_scripts/riscos-run-fbctests.sh --shell-only
   ./build_scripts/riscos-run-fbctests.sh --batch-size 1 --resume
 
 Logs are saved below out/riscos/fbctests/logs. If a four-directory batch runs
@@ -190,6 +194,10 @@ while [ "$#" -gt 0 ]; do
             COMPILE_ONLY=1
             shift
             ;;
+        --shell-only)
+            SHELL_ONLY=1
+            shift
+            ;;
         --resume)
             RESUME=1
             shift
@@ -208,6 +216,13 @@ while [ "$#" -gt 0 ]; do
             ;;
     esac
 done
+
+if [ "$SHELL_ONLY" -eq 1 ]; then
+    [ -z "$SELECTED_DIRS_TEXT" ] ||
+        die "--shell-only cannot be combined with --dirs"
+    SELECTED_DIRS_TEXT="command-sweep"
+    BATCH_SIZE=1
+fi
 
 for numeric_value in "$BATCH_SIZE" "$TIMEOUT_SECONDS" "$JOBS"; do
     case "$numeric_value" in
@@ -310,6 +325,20 @@ write_dirlist() {
 build_batch() {
     local batch_id="$1"
     local dirlist="$2"
+    local -a unit_test_overrides=()
+
+    if [ "$SHELL_ONLY" -eq 1 ]; then
+        local source_list="$OUTPUT_ROOT/dirlists/${batch_id}-empty-source-list"
+        local generated_include="$OUTPUT_ROOT/dirlists/${batch_id}-shell-only.inc"
+        local object_list="$OUTPUT_ROOT/dirlists/${batch_id}-shell-only-objects.lst"
+        : > "$source_list"
+        unit_test_overrides+=(
+            "UNIT_TEST_SOURCE_LIST=$source_list"
+            "UNIT_TESTS_INC=$generated_include"
+            "UNIT_TESTS_OBJ_LST=$object_list"
+            "UNIT_TESTS_EXPLICIT_SRCS=./riscos/input.bas ./riscos/shell.bas"
+        )
+    fi
 
     msg "cross-building $batch_id: ${BATCH_DIRS[*]}"
     write_dirlist "$dirlist" "${BATCH_DIRS[@]}"
@@ -317,15 +346,19 @@ build_batch() {
     make -s -C "$ROOT/tests" -f unit-tests.mk clean \
         FBC="$FBC" \
         TARGET=arm-unknown-riscos \
+        TARGET_TRIPLET=arm-unknown-riscos \
         CC=arm-unknown-riscos-gcc \
-        DIRLIST_INC="$dirlist"
+        DIRLIST_INC="$dirlist" \
+        "${unit_test_overrides[@]}"
 
     make -s -C "$ROOT/tests" -f unit-tests.mk -j"$JOBS" build_tests \
         FBC="$FBC" \
         TARGET=arm-unknown-riscos \
+        TARGET_TRIPLET=arm-unknown-riscos \
         CC=arm-unknown-riscos-gcc \
         ENABLE_CONSOLE_OUTPUT=1 \
-        DIRLIST_INC="$dirlist"
+        DIRLIST_INC="$dirlist" \
+        "${unit_test_overrides[@]}"
 
     [ -s "$ROOT/tests/fbc-tests" ] ||
         die "$batch_id did not produce tests/fbc-tests"
@@ -432,7 +465,7 @@ write_boot_task() {
 | Responsibilities:
 |
 |     - expose the staged UnixLib suffix directories
-|     - capture all test output and a deterministic completion marker
+|     - capture test output and write a report for host-side result checking
 |
 | This generated task intentionally does NOT launch its own TaskWindow.
 
@@ -442,10 +475,11 @@ Echo Starting FreeBASIC fbctests batch $batch_id.
 Echo FreeBASIC fbctests directories: ${BATCH_DIRS[*]}
 Set UnixEnv\$runner\$sfix "$suffixes"
 Dir HostFS:\$.FreeBASIC.fbctests.work
-Run runner --brief-summary
+Run runner --brief-summary --xml TestReport
 Set FreeBASIC\$TestStatus <Sys\$ReturnCode>
 Echo FreeBASIC fbctests return code: <FreeBASIC\$TestStatus>
 Echo FBCTESTS_DONE_$batch_id
+Echo FBCTESTS_DONE_$batch_id { > HostFS:\$.FreeBASIC.fbctests.logs.${batch_id}_DONE }
 Spool
 
 | end of RunBatch
@@ -485,12 +519,44 @@ find_runtime_log() {
     fi
 }
 
+find_runtime_report() {
+    local candidate
+
+    for candidate in \
+        "$TEST_WORK/TestReport,fff" \
+        "$TEST_WORK/TestReport,ffd" \
+        "$TEST_WORK/TestReport"; do
+        if [ -f "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+}
+
+find_completion_marker() {
+    local batch_id="$1"
+    local candidate
+
+    for candidate in \
+        "$RUNTIME_LOGS/${batch_id}_DONE,fff" \
+        "$RUNTIME_LOGS/${batch_id}_DONE,ffd" \
+        "$RUNTIME_LOGS/${batch_id}_DONE"; do
+        if [ -f "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+}
+
 run_batch() {
     local batch_id="$1"
     local suffixes
     local runtime_log=""
+    local runtime_report=""
+    local completion_marker=""
     local elapsed=0
     local saved_log="$OUTPUT_ROOT/logs/$batch_id.log"
+    local saved_report="$OUTPUT_ROOT/logs/$batch_id.xml"
 
     suffixes="$(sorted_suffixes)"
     write_boot_task "$batch_id" "$suffixes"
@@ -498,6 +564,14 @@ run_batch() {
     runtime_log="$(find_runtime_log "$batch_id")"
     if [ -n "$runtime_log" ]; then
         rm -f -- "$runtime_log"
+    fi
+    runtime_report="$(find_runtime_report)"
+    if [ -n "$runtime_report" ]; then
+        rm -f -- "$runtime_report"
+    fi
+    completion_marker="$(find_completion_marker "$batch_id")"
+    if [ -n "$completion_marker" ]; then
+        rm -f -- "$completion_marker"
     fi
 
     msg "running $batch_id under RISC OS at $RPCEMU_MEMORY MiB"
@@ -509,8 +583,11 @@ run_batch() {
 
     while [ "$elapsed" -lt "$TIMEOUT_SECONDS" ]; do
         runtime_log="$(find_runtime_log "$batch_id")"
-        if [ -n "$runtime_log" ] &&
-           grep -a -q "FBCTESTS_DONE_$batch_id" "$runtime_log"; then
+        runtime_report="$(find_runtime_report)"
+        completion_marker="$(find_completion_marker "$batch_id")"
+        if [ -n "$runtime_report" ] &&
+           grep -q '</testsuites>' "$runtime_report" &&
+           [ -n "$completion_marker" ]; then
             break
         fi
 
@@ -522,18 +599,31 @@ run_batch() {
         elapsed=$((elapsed + 2))
     done
 
-    if [ -z "$runtime_log" ] ||
-       ! grep -a -q "FBCTESTS_DONE_$batch_id" "$runtime_log"; then
-        die "$batch_id timed out after $TIMEOUT_SECONDS seconds; try --batch-size 1"
+    if [ -z "$runtime_report" ] ||
+       ! grep -q '</testsuites>' "$runtime_report" ||
+       [ -z "$completion_marker" ] ||
+       ! tr -d '\r' < "$completion_marker" | \
+           sed 's/[[:space:]]*$//' | \
+           grep -Fqx "FBCTESTS_DONE_$batch_id"; then
+        die "$batch_id did not write a complete FBCUnit report and completion marker within $TIMEOUT_SECONDS seconds"
     fi
 
     stop_emulator
-    strings -a "$runtime_log" > "$saved_log"
-    cat "$saved_log"
-
-    if ! grep -q '^FreeBASIC fbctests return code: 0$' "$saved_log"; then
-        die "$batch_id failed; see $saved_log"
+    runtime_log="$(find_runtime_log "$batch_id")"
+    if [ -n "$runtime_log" ]; then
+        strings -a "$runtime_log" > "$saved_log"
+        cat "$saved_log"
     fi
+    runtime_report="$(find_runtime_report)"
+    [ -n "$runtime_report" ] || die "$batch_id lost its FBCUnit report when RPCEmu stopped"
+    cp "$runtime_report" "$saved_report"
+
+    if ! grep -q '<testsuite ' "$saved_report" || \
+       grep -Eq '<failure|failures="[1-9][0-9]*"' "$saved_report"; then
+        die "$batch_id failed; see $saved_report and $saved_log"
+    fi
+
+    msg "$batch_id passed; FBCUnit report: $saved_report"
 
     # A guest completion log proves the managed HostFS selection took effect
     # and the Choices task ran. Later batches use the same private runtime.

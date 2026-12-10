@@ -144,10 +144,12 @@ unsigned int fb_riscosGfxWindowReadPresentedPixel(int x, int y);
 int fb_riscosGfxWindowHasInputFocus(void);
 ssize_t fb_riscosGfxWindowHandle(void);
 void fb_riscosGfxWindowReadSize(ssize_t *width, ssize_t *height);
+void fb_riscosGfxWindowFlushPendingFunctionKeys(void);
 
 void fb_riscosGfxInputInit(void);
 void fb_riscosGfxInputExit(void);
 void fb_riscosGfxPollEvents(void);
+int fb_riscosGfxFunctionKeyScancode(int character);
 int fb_riscosGfxGetMouse(int *x, int *y, int *z, int *buttons, int *clip);
 void fb_riscosGfxSetMouse(int x, int y, int cursor, int clip);
 int fb_riscosGfxTranslateCharacter(int character);

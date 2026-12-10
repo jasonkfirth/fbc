@@ -13,7 +13,7 @@
 #include <stdint.h>
 #include "../fb_gfx_gl.h"
 #include "../drivers/mobile_control.h"
-#ifdef HOST_WIN32
+#if defined(HOST_WIN32) && !defined(HOST_WINCE)
 #include "../drivers/win32/gfx_metrics.h"
 #endif
 

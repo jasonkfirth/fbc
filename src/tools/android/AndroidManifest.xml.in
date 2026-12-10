@@ -18,11 +18,10 @@
         android:hasCode="true"
         android:label="@LABEL@"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
-        <!-- A density change can also change the normal/large screen class.
-             Handle screenLayout together with density to preserve BASIC state. -->
+        <!-- Keep supported screen-size changes in the NativeActivity. -->
         <activity
             android:name="org.freebasic.android.FreeBasicNativeActivity"
-            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout"
             android:screenOrientation="@SCREEN_ORIENTATION@"
             android:windowSoftInputMode="@SOFT_INPUT_MODE@"
             android:exported="true">

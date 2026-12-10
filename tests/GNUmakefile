@@ -160,6 +160,17 @@ check :
 .PHONY: unit-tests
 unit-tests :
 	$(MAKE) -f $(UNITTESTS_MAKEFILE)
+# Pipe prompts are part of the portable unit-test entry point. A real Linux
+# PTY adds UTF-8 erase and terminal-state coverage on Linux x86_64.
+ifeq ($(FBCTESTS_CONSOLE_PIPE_TEST),yes)
+	$(PYTHON) ./wstring/console-pipe-runtime.py -- $(FBC)
+endif
+ifeq ($(FBCTESTS_CONSOLE_PTY_TEST),yes)
+	$(PYTHON) ./wstring/console-runtime.py -- $(FBC)
+endif
+ifeq ($(FBCTESTS_LINUX_KEYBOARD_TEST),yes)
+	$(PYTHON) ../build_scripts/test-unix-keyboard-warning-fixes.py --cc "$(TESTS_C_COMPILER)"
+endif
 
 # !!! DEPRECATED TARGET !!! -- callers should use 'unit-tests'
 .PHONY: cunit-tests

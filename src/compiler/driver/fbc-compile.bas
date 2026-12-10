@@ -657,11 +657,16 @@ private function hCompileStage2Module( byval module as FBCIOFILE ptr ) as intege
 		end select
 
 		if( isLegacyAmigaGcc = FALSE ) then
-			'' The rtlib sets its own rounding mode, don't let gcc make assumptions.
-			'' (Should this be skipped for ARM rather than Android?)
+			'' The rtlib sets its own rounding mode, don't let the C compiler
+			'' make assumptions that ignore it. Clang warns that it cannot honor
+			'' this option for 32-bit ARM and LoongArch64 targets.
 			if( fbGetOption( FB_COMPOPT_TARGET ) <> FB_COMPTARGET_JS andalso _
 			    fbGetOption( FB_COMPOPT_TARGET ) <> FB_COMPTARGET_ANDROID ) then
-				ln += "-frounding-math "
+				if( fbGetOption( FB_COMPOPT_BACKEND ) <> FB_BACKEND_CLANG or _
+				    (fbGetCpuFamily( ) <> FB_CPUFAMILY_ARM andalso _
+				     fbGetCpuFamily( ) <> FB_CPUFAMILY_LOONGARCH64) ) then
+					ln += "-frounding-math "
+				end if
 			end if
 
 			ln += "-fno-math-errno "

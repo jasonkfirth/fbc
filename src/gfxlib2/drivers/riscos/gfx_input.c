@@ -181,9 +181,37 @@ static void riscos_poll_physical_keys(void)
 /* Translated keyboard buffer                                                */
 /* ------------------------------------------------------------------------- */
 
-int fb_riscosGfxTranslateCharacter(int character)
+int fb_riscosGfxFunctionKeyScancode(int character)
 {
     int function_key;
+
+    if (character >= 0x181 && character <= 0x1B9 &&
+        (character & 15) >= 1 && (character & 15) <= 9)
+    {
+        function_key = character & 15;
+        return SC_F1 + function_key - 1;
+    }
+
+    if (character >= 0x1CA && character <= 0x1FC &&
+        (character & 15) >= 10 && (character & 15) <= 12)
+    {
+        function_key = character & 15;
+        if (function_key == 10)
+            return SC_F10;
+        if (function_key == 11)
+            return SC_F11;
+        return SC_F12;
+    }
+
+    if (character >= 0x81 && character <= 0x89)
+        return SC_F1 + character - 0x81;
+
+    return 0;
+}
+
+int fb_riscosGfxTranslateCharacter(int character)
+{
+    int function_scancode;
 
     /*
         Wimp_KeyPressed uses the same function-key families as the keyboard
@@ -192,22 +220,9 @@ int fb_riscosGfxTranslateCharacter(int character)
         physical-key path retains MULTIKEY modifier state separately.
     */
 
-    if (character >= 0x181 && character <= 0x1B9 &&
-        (character & 15) >= 1 && (character & 15) <= 9)
-    {
-        function_key = character & 15;
-        return fb_hScancodeToExtendedKey(SC_F1 + function_key - 1);
-    }
-
-    if (character >= 0x1CA && character <= 0x1FC &&
-        (character & 15) >= 10 && (character & 15) <= 12)
-    {
-        function_key = character & 15;
-        return fb_hScancodeToExtendedKey(SC_F10 + function_key - 10);
-    }
-
-    if (character >= 0x81 && character <= 0x89)
-        return fb_hScancodeToExtendedKey(SC_F1 + character - 0x81);
+    function_scancode = fb_riscosGfxFunctionKeyScancode(character);
+    if (function_scancode != 0)
+        return fb_hScancodeToExtendedKey(function_scancode);
 
     switch (character)
     {
@@ -401,6 +416,7 @@ void fb_riscosGfxPollEvents(void)
 
         if (fb_riscosGfxWindowHasInputFocus())
             riscos_poll_physical_keys();
+        fb_riscosGfxWindowFlushPendingFunctionKeys();
 
         (void)fb_riscosGfxWindowGetMouse(NULL, NULL, NULL, NULL, NULL);
         return;

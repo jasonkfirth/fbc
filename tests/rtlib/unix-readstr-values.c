@@ -1,10 +1,13 @@
 /*
  * Project: FreeBASIC Unix runtime tests
  * File: unix-readstr-values.c
- * Purpose: Qualify console line capacities and byte-valued input.
+ * Purpose: Qualify console line capacity and UTF-8 editing boundaries.
  * Responsibilities: Observe production editing and bounded libc dispatch.
  * Physical terminal behavior belongs to the console PTY regression.
  */
+#include "fb.h"
+#include <termios.h>
+#undef IUTF8
 #include "drivers/unix/io_readstr.c"
 
 FBCONSOLE fb_console_context;
@@ -13,6 +16,14 @@ static int keys[16], key_count, key_offset, fgets_calls, capacity;
 
 char *__wrap_fgets( char *buffer, int size, FILE *stream );
 int __wrap_fputc( int value, FILE *stream );
+
+FBCALL void fb_BgLock( void )
+{
+}
+
+FBCALL void fb_BgUnlock( void )
+{
+}
 
 static void check( int condition )
 {
@@ -58,6 +69,8 @@ FBCALL void fb_Delay( int milliseconds )
 void fb_ConsoleGetSize( int *columns, int *rows )
 {
 	*columns = 80;
+	fb_console_context.w = 80;
+	fb_console_context.h = 25;
 	check( rows == NULL );
 }
 
@@ -120,6 +133,18 @@ int main( int argc, char **argv )
 			key_count = 4;
 			check( fb_ConsoleReadStr( output, 4 ) == output );
 			check( output[0] == 'a' && output[1] == '\r' && output[2] == '\0' );
+		} else if( strcmp( argv[1], "utf8-editing" ) == 0 ) {
+			static const int editing[] = {
+				0xCE, 0xA9, 8, 0xE4, 0xB8, 0xAD, '\r'
+			};
+			memcpy( keys, editing, sizeof(editing) );
+			key_count = (int)(sizeof(editing) / sizeof(editing[0]));
+			check( fb_ConsoleReadStr( output, sizeof(output) ) == output );
+			check( (unsigned char)output[0] == 0xE4 );
+			check( (unsigned char)output[1] == 0xB8 );
+			check( (unsigned char)output[2] == 0xAD );
+			check( output[3] == '\r' && output[4] == '\0' );
+			check( key_offset == key_count );
 		} else {
 			static const int editing[] = { 'a', 'b', 8, 'c', '\t', 'd', '\r' };
 			check( strcmp( argv[1], "editing" ) == 0 );

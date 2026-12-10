@@ -1,0 +1,132 @@
+--- a/src/tiko_native_compiler.bi
++++ b/src/tiko_native_compiler.bi
+@@ -373,6 +373,37 @@
+ End Function
+ 
+ 
++#If Defined(__FB_WINCE__)
++Private Function tiko_WinCEHostBridgeRoot() As String
++
++    Dim As String executablePath = Command(0)
++    Dim As String applicationDirectory
++    Dim As Integer lastSeparator = InStrRev(executablePath, "/")
++
++    If InStrRev(executablePath, Chr(92)) > lastSeparator Then _
++        lastSeparator = InStrRev(executablePath, Chr(92))
++    If lastSeparator > 0 Then
++        applicationDirectory = Left(executablePath, lastSeparator - 1)
++    Else
++        applicationDirectory = ExePath()
++    End If
++    Return applicationDirectory
++
++End Function
++
++
++Private Function tiko_WinCEHostBridgePath() As String
++
++    Dim As String applicationDirectory = tiko_WinCEHostBridgeRoot()
++
++    If applicationDirectory = "" Then Return ""
++    If Right(applicationDirectory, 1) <> Chr(92) Then _
++        applicationDirectory &= Chr(92)
++
++    Return applicationDirectory & "tools" & Chr(92) & "tiko-fbc-bridge.exe"
++
++End Function
++#EndIf
+ 
+ 
+ Function tiko_CompilerPathForTarget( _
+     ByVal targetBits As Integer, ByVal profileCompilerPath As String _
+ ) As String
+@@ -403,6 +434,9 @@
+         ) = 0 AndAlso targetBits = nativeBits Then _
+             Return tiko_ConfiguredCompilerPath
+     End If
++#If Defined(__FB_WINCE__)
++    If targetBits = 32 Then Return tiko_WinCEHostBridgePath()
++#EndIf
+     If targetBits = nativeBits Then
+         Dim As String defaultCompiler = tiko_CompilerEffectivePath()
+         If tiko_CompilerPathMatchesTarget( _
+--- a/src/tiko.bas
++++ b/src/tiko.bas
+@@ -5050,6 +5050,12 @@
+         errorText = Left( _
+             errorText, TIKO_MAX_OUTPUT_BYTES - Len(truncationText) _
+         ) & truncationText
++    If task->commandResult = 0 AndAlso _
++       tiko_NativeFileExists(task->outputPath) = 0 Then
++        task->commandResult = 1
++        If errorText = "" Then _
++            errorText = "The compiler finished without creating its output file"
++    End If
+     If tiko_NativeFileExists(task->logPath) <> 0 Then Kill task->logPath
+ 
+     tiko_RecordCompilerOutput( _
+@@ -5365,2 +5375,6 @@
+     Dim As String workingDirectory
++#If Defined(__FB_WINCE__)
++    Dim As String bridgeRoot
++    Dim As String quotedBridgeRoot
++#EndIf
+ 
+@@ -5536,14 +5546,19 @@
+             Return
+         End If
+     End If
++    outputPath = tiko_OutputPathForSource(sourcePath)
++#If Defined(__FB_WINCE__)
++    ' The host compiler bridge can only read and write files on shared Storage Card.
++    logPath = outputPath & ".tiko-build.log"
++    If tiko_NativeFileExists(logPath) <> 0 Then Kill logPath
++#Else
+     logPath = tiko_MakeTemporaryPath("log")
++#EndIf
+     If logPath = "" Then
+         tiko_SetStatus("Could not create a temporary build log")
+         Return
+     End If
+ 
+-    outputPath = tiko_OutputPathForSource(sourcePath)
+-
+     If startDebugging <> 0 Then compilerOptionArguments &= " -g"
+ 
+     quotedCompiler = tiko_QuoteShellArgument(compilerPath)
+@@ -5708,6 +5726,35 @@
+         tiko_SetStatus("Build command exceeds the native command limit")
+         Return
+     End If
++#ElseIf Defined(__FB_WINCE__)
++    If LCase(Left(sourcePath, 14)) <> "\storage card\" OrElse _
++       LCase(Left(outputPath, 14)) <> "\storage card\" OrElse _
++       LCase(Left(logPath, 14)) <> "\storage card\" OrElse _
++       LCase(Left(workingDirectory, 14)) <> "\storage card\" Then
++        tiko_SetStatus( _
++            "Windows CE host builds require source and output on Storage Card" _
++        )
++        Return
++    End If
++    If LCase(compilerPath) = LCase(tiko_WinCEHostBridgePath()) Then
++        bridgeRoot = tiko_WinCEHostBridgeRoot()
++        quotedBridgeRoot = tiko_QuoteShellArgument(bridgeRoot)
++        If quotedBridgeRoot = "" Then
++            tiko_SetStatus("Could not locate the Windows CE FBC bridge package")
++            Return
++        End If
++        shellCommand = quotedCompiler & " --tiko-root " & quotedBridgeRoot
++    Else
++        shellCommand = quotedCompiler
++    End If
++    shellCommand &= " --tiko-log " & quotedLog & _
++        " --tiko-cwd " & quotedWorkingDirectory & " -- " & _
++        compilerOptionArguments & " -x " & quotedOutput & " " & _
++        quotedSource & projectSourceArguments
++    If Len(shellCommand) > TIKO_MAX_SHELL_COMMAND_BYTES Then
++        tiko_SetStatus("Windows CE build command exceeds the command limit")
++        Return
++    End If
+ #Else
+ #If Defined(__FB_WIN32__)
+     shellCommand = "cd /d " & quotedWorkingDirectory & " && "

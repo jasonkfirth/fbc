@@ -27,8 +27,10 @@ Options:
   --target TARGET        Build one Android ABI target
   --targets LIST         Build APK native libraries for a comma/space-separated
                          target list (default: android-arm,android-aarch64,android-x86_64)
+  --universal            Build an APK for ARMv7, ARM64 and x86_64
   --assets DIR           Add all files from DIR as current-directory APK assets
   --link-object FILE     Link a native prerequisite object (one ABI target only)
+  --java-library FILE   Add a Java class library to the APK (repeatable)
   --env NAME=VALUE       Set an environment variable before the program starts
   --package NAME         Android application package name
   --label TEXT           Android application label
@@ -435,6 +437,9 @@ fbc_args=()
 project_sources=()
 native_objects=()
 project_pids=()
+java_libraries=()
+universal=0
+target_selection_seen=0
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -445,12 +450,13 @@ while [ $# -gt 0 ]; do
 		--emit-apk) mode="apk"; shift ;;
 		--emit-so) mode="so"; shift ;;
 		--emit-obj) mode="obj"; shift ;;
+		--universal) universal=1; shift ;;
 		--no-entry) use_entry=0; shift ;;
 		--api) api="$2"; shift 2 ;;
 		--min-api) min_api="$2"; shift 2 ;;
 		--target-api) target_api="$2"; shift 2 ;;
-		--target) target_list="$2"; shift 2 ;;
-		--targets) target_list="$2"; shift 2 ;;
+		--target) target_list="$2"; target_selection_seen=1; shift 2 ;;
+		--targets) target_list="$2"; target_selection_seen=1; shift 2 ;;
 		--package) package="$2"; shift 2 ;;
 		--label) label="$2"; shift 2 ;;
 		--hideKeyboardButton) keyboard_button="false"; shift ;;
@@ -463,6 +469,12 @@ while [ $# -gt 0 ]; do
 			[ $# -ge 2 ] || die "--link-object requires a file"
 			[ -f "$2" ] || die "native prerequisite object not found: $2"
 			native_objects+=("$2")
+			shift 2
+			;;
+		--java-library)
+			[ $# -ge 2 ] || die "--java-library requires a file"
+			[ -f "$2" ] || die "Java class library not found: $2"
+			java_libraries+=("$2")
 			shift 2
 			;;
 		--env)
@@ -516,6 +528,15 @@ while [ $# -gt 0 ]; do
 			;;
 	esac
 done
+
+if [ "$universal" -eq 1 ]; then
+	[ "$target_selection_seen" -eq 0 ] || \
+		die "--universal cannot be combined with --target or --targets"
+	[ "$mode" = "apk" ] || die "--universal only applies to APK output"
+	[ -z "$single_libdir" ] || \
+		die "--universal cannot be combined with FBANDROID_LIBDIR"
+	target_list="android-arm,android-aarch64,android-x86_64"
+fi
 
 for arg in "${fbc_args[@]}"; do
 	if [ "$arg" = "-mt" ]; then
@@ -1033,12 +1054,12 @@ if [ -z "$d8" ] && [ -z "$dx" ] && [ -z "$d8_jar" ] && [ -z "$dx_jar" ]; then
 	done
 	shopt -u nullglob
 fi
-if [ -z "$d8" ] && [ -z "$dx" ] && [ -n "$d8_jar" ]; then
+if [ -z "$d8" ] && [ -n "$d8_jar" ]; then
 	[ -f "$d8_jar" ] || die "D8 jar was specified but not found: $d8_jar"
 	java_tool="$(command -v java || true)"
 	[ -n "$java_tool" ] || die "java not found; install a JRE or provide d8/dx"
 fi
-if [ -z "$d8" ] && [ -z "$dx" ] && [ -z "$java_tool" ] && [ -n "$dx_jar" ]; then
+if [ -z "$d8" ] && [ -z "$java_tool" ] && [ -n "$dx_jar" ]; then
 	[ -f "$dx_jar" ] || die "dx jar was specified but not found: $dx_jar"
 	java_tool="$(command -v java || true)"
 	[ -n "$java_tool" ] || die "java not found; install a JRE or provide d8/dx"
@@ -1094,32 +1115,45 @@ else
 fi
 
 mkdir -p "$tmp/java/org/freebasic/android" "$tmp/classes" "$tmp/dex"
-cp "$template/FreeBasicNativeActivity.java" "$tmp/java/org/freebasic/android/FreeBasicNativeActivity.java"
-cp "$template/FreeBasicInputBridge.java" "$tmp/java/org/freebasic/android/FreeBasicInputBridge.java"
-cp "$template/FreeBasicInputView.java" "$tmp/java/org/freebasic/android/FreeBasicInputView.java"
+mapfile -d '' java_sources < <(
+	find "$template" -maxdepth 1 -type f -name '*.java' -print0 | sort -z
+)
+[ "${#java_sources[@]}" -gt 0 ] || die "Android template has no Java source files"
+
+java_classpath="$platform_jar"
+if [ "${#java_libraries[@]}" -gt 0 ]; then
+	case "$(uname -s)" in
+		MINGW*|MSYS*|CYGWIN*) java_classpath_separator=';' ;;
+		*) java_classpath_separator=':' ;;
+	esac
+	for java_library in "${java_libraries[@]}"; do
+		java_classpath+="$java_classpath_separator$java_library"
+	done
+fi
+
 "$javac" -source 8 -target 8 -Xlint:-options -bootclasspath "$platform_jar" \
-	-d "$tmp/classes" \
-	"$tmp/java/org/freebasic/android/FreeBasicNativeActivity.java" \
-	"$tmp/java/org/freebasic/android/FreeBasicInputBridge.java" \
-	"$tmp/java/org/freebasic/android/FreeBasicInputView.java"
+	-classpath "$java_classpath" -d "$tmp/classes" "${java_sources[@]}"
 mapfile -d '' class_files < <(find "$tmp/classes" -name '*.class' -print0 | sort -z)
 [ "${#class_files[@]}" -gt 0 ] || die "javac produced no Android Java class files"
+java_dex_inputs=("${class_files[@]}" "${java_libraries[@]}")
 if [ -n "$d8" ]; then
 	"$d8" --min-api "$min_api" --classpath "$platform_jar" \
 		--output "$tmp/dex" \
-		"${class_files[@]}"
+		"${java_dex_inputs[@]}"
 elif [ -n "$java_tool" ]; then
 	if [ -n "$d8_jar" ]; then
 		"$java_tool" -cp "$d8_jar" com.android.tools.r8.D8 \
 			--min-api "$min_api" \
 			--classpath "$platform_jar" \
 			--output "$tmp/dex" \
-			"${class_files[@]}"
+			"${java_dex_inputs[@]}"
 	else
-		"$java_tool" -jar "$dx_jar" --dex --output="$tmp/dex/classes.dex" "$tmp/classes"
+		"$java_tool" -jar "$dx_jar" --dex --output="$tmp/dex/classes.dex" \
+			"$tmp/classes" "${java_libraries[@]}"
 	fi
 else
-	"$dx" --dex --output="$tmp/dex/classes.dex" "$tmp/classes"
+	"$dx" --dex --output="$tmp/dex/classes.dex" \
+		"$tmp/classes" "${java_libraries[@]}"
 fi
 jar uf "$unsigned" -C "$tmp/dex" classes.dex
 jar uf "$unsigned" -C "$tmp/apk" lib

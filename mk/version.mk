@@ -1,7 +1,7 @@
 ##############
 # version.mk #
 ##############
-FBVERSION 	:= 1.20.6
+FBVERSION 	:= 1.20.7
 REV		:= 1
 #####################
 # End of version.mk #

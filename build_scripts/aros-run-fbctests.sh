@@ -572,6 +572,7 @@ build_batch() {
         make -s -C "$ROOT/tests" -f unit-tests.mk clean \
         FBC="$FBC" \
         TARGET="$MAP_FBC_TARGET" \
+        TARGET_TRIPLET="$MAP_TARGET_TRIPLET" \
         CC="$MAP_TOOLCHAIN/$MAP_TOOL_PREFIX-gcc" \
         AR="$MAP_TOOLCHAIN/$MAP_TOOL_PREFIX-ar" \
         DIRLIST_INC="$dirlist"
@@ -580,6 +581,7 @@ build_batch() {
         make -s -C "$ROOT/tests" -f unit-tests.mk -j"$JOBS" build_tests \
         FBC="$FBC" \
         TARGET="$MAP_FBC_TARGET" \
+        TARGET_TRIPLET="$MAP_TARGET_TRIPLET" \
         CC="$MAP_TOOLCHAIN/$MAP_TOOL_PREFIX-gcc" \
         AR="$MAP_TOOLCHAIN/$MAP_TOOL_PREFIX-ar" \
         DIRLIST_INC="$dirlist"

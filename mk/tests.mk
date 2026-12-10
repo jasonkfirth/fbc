@@ -51,7 +51,12 @@ TESTS_RUNTIME_LIBS := $(RTL_LIBS) $(FBRTL_LIBS) $(GFX_LIBS) $(SFX_LIBS)
 unit-tests: | maybe-build-fbc $(TESTS_RUNTIME_LIBS)
 	@test -n "$(TESTS_FBC)" || { echo "ERROR: no usable fbc found"; exit 1; }
 	cd tests && $(TESTS_FBC_ENV) $(MAKE) unit-tests \
-		FBC="$(TESTS_FBC_CMD) -i $(rootdir)/inc"
+		FBC="$(TESTS_FBC_CMD) -i $(rootdir)/inc" \
+		PYTHON="$(PYTHON)" \
+		TESTS_C_COMPILER="$(CC)" \
+		FBCTESTS_CONSOLE_PIPE_TEST="$(if $(and $(filter $(HOST_OS),$(TARGET_OS)),$(filter $(HOST_OS),linux darwin freebsd netbsd openbsd dragonfly solaris illumos win32 cygwin haiku),$(CAN_RUN)),yes,)" \
+		FBCTESTS_CONSOLE_PTY_TEST="$(if $(and $(filter $(HOST_OS),$(TARGET_OS)),$(filter $(HOST_OS),linux darwin freebsd netbsd openbsd dragonfly),$(CAN_RUN)),yes,)" \
+		FBCTESTS_LINUX_KEYBOARD_TEST="$(if $(and $(filter linux,$(HOST_OS)),$(filter linux,$(TARGET_OS)),$(filter x86_64,$(TARGET_ARCH)),$(CAN_RUN)),yes,)"
 
 ##############################################################################
 # Log tests

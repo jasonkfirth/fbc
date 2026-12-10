@@ -93,6 +93,7 @@ typedef struct FBCONSOLE
 } FBCONSOLE;
 
 extern FBCONSOLE fb_console_context FB_C_SYMBOL("__fb_con");
+void fb_hConsoleUpdateBuffer( const void *buffer, size_t length );
 
 /* Console consumers use int cell indexes. That limit also leaves room for
    both byte planes in the supported 32/64-bit size_t allocation range. */

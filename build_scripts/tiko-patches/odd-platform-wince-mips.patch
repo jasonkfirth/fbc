@@ -1,0 +1,18 @@
+--- a/src/omaGUI-main/src/widgets/filesystemlistbox.bas
++++ b/src/omaGUI-main/src/widgets/filesystemlistbox.bas
+@@ -31,6 +31,6 @@
+ #include once "src/widgets/wildcard.bi"
+ #include once "dir.bi"
+-#If Defined(OMAGUI_PORTABLE_ONLY)
++#If Defined(OMAGUI_PORTABLE_ONLY) Or Defined(__FB_WINCE__)
+ #include once "file.bi"
+ #ElseIf Defined(__FB_WIN32__)
+ #include once "crt/io.bi"
+@@ -144,5 +144,5 @@
+     End If
+     If isRoot Then
+-#If Defined(OMAGUI_PORTABLE_ONLY)
++#If Defined(OMAGUI_PORTABLE_ONLY) Or Defined(__FB_WINCE__)
+         ' A failed query returns -1. Test it before the directory bit; otherwise
+         ' every absent drive would appear to be a directory. GetAttr may set
+         ' ERR on failure, following the ordinary RTLib file-operation contract.

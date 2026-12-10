@@ -76,8 +76,8 @@ static inline int fb_gfx3_ellipse_walk(const FB_GFX3_RECT *clip,
 	int result;
 
 	result = fb_gfx3_ellipse_scanline(clip, emit, context, y1, x1, x2,
-		filled || (radius_y == 0.0f));
-	if ((result != FB_GFX3_OK) || (radius_y == 0.0f))
+		filled || (radius_y <= 0.0f));
+	if ((result != FB_GFX3_OK) || (radius_y <= 0.0f))
 		return result;
 	while (d > 0) {
 		if (r > 0) {

@@ -41,6 +41,9 @@ IMAGE_FILE=""
 ISO_FILE=""
 PACKAGE_FILE=""
 PYTHON_HPKG=""
+TIKO_ROOT=""
+TIKO_VERSION=""
+TIKO_PACKAGE_ROOT="${TIKO_PACKAGE_ROOT:-$ROOT/out/packages/haiku}"
 TEST_ONLY=0
 SMOKE_ONLY=0
 JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
@@ -77,6 +80,7 @@ Options:
   --image-url URL          Haiku x86_64 or x86_gcc2h anyboot .zip or .iso URL.
   --image FILE             Existing Haiku x86_64 or x86_gcc2h anyboot .zip or .iso.
   --package FILE           Existing .hpkg to test.
+  --tiko-root DIR          Also build, package, install, and F5-test local Tiko.
   --arch ARCH              Haiku architecture: x86_64, x86, or i386.
   --test-only              Test --package without rebuilding FreeBASIC.
   --workroot DIR           Work directory. Default: out/haiku-vm
@@ -112,6 +116,7 @@ while [ "$#" -gt 0 ]; do
 		--image-url) IMAGE_URL="$2"; shift 2 ;;
 		--image) IMAGE_FILE="$2"; shift 2 ;;
 		--package) PACKAGE_FILE="$2"; shift 2 ;;
+		--tiko-root) TIKO_ROOT="$2"; shift 2 ;;
 		--python-hpkg) PYTHON_HPKG="$2"; shift 2 ;;
 		--test-only) TEST_ONLY=1; shift ;;
 		--smoke-only) SMOKE_ONLY=1; shift ;;
@@ -184,6 +189,14 @@ case "$ARCH" in
 	x86_64|x86) ;;
 	*) die "only x86_64 and x86 (i386) are supported by this script" ;;
 esac
+
+if [ -n "$TIKO_ROOT" ]; then
+	[ -f "$TIKO_ROOT/src/tiko.bas" ] || die "Tiko source tree is invalid: $TIKO_ROOT"
+	TIKO_ROOT="$(cd "$TIKO_ROOT" && pwd)"
+	TIKO_VERSION="$(sed -n 's/^Const TIKO_NATIVE_VERSION As String = "\([0-9.]*\)"/\1/p' \
+		"$TIKO_ROOT/src/tiko.bas" | tr -d '\r' | head -n 1)"
+	[ -n "$TIKO_VERSION" ] || die "could not read Tiko version from $TIKO_ROOT/src/tiko.bas"
+fi
 
 NIGHTLY_INDEX_URL="https://download.haiku-os.org/nightly-images/$IMAGE_ARCH/"
 
@@ -628,6 +641,156 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as monitor:
     except RuntimeError:
         pass
 PY
+}
+
+haiku_monitor_command() {
+	local monitor_socket="$1"
+	local command="$2"
+	python3 - "$monitor_socket" "$command" <<'PY'
+import socket
+import sys
+
+monitor_path, command = sys.argv[1:]
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as monitor:
+	monitor.settimeout(10)
+	monitor.connect(monitor_path)
+	response = bytearray()
+	while b"(qemu)" not in response:
+		chunk = monitor.recv(4096)
+		if not chunk:
+			raise RuntimeError("QEMU monitor closed before its prompt")
+		response.extend(chunk)
+	monitor.sendall(command.encode("utf-8") + b"\n")
+	response = bytearray()
+	while b"(qemu)" not in response:
+		chunk = monitor.recv(4096)
+		if not chunk:
+			raise RuntimeError("QEMU monitor closed before acknowledging the command")
+		response.extend(chunk)
+	if b"unknown command" in response or b"Error" in response:
+		raise RuntimeError(response.decode("utf-8", "replace"))
+PY
+}
+
+make_tiko_source_archive() {
+	[ -n "$TIKO_ROOT" ] || return 0
+	msg "Packing local Tiko source for Haiku"
+	tar -czf "$RUN_DIR/tiko-source.tar.gz" \
+		--exclude='./.git' \
+		--exclude='./screenshots' \
+		--exclude='./tests' \
+		--exclude='./tools' \
+		--exclude='./toolchains' \
+		--exclude='./bin/tiko' \
+		--exclude='./bin/gdb' \
+		--exclude='./bin/ui-qa' \
+		-C "$TIKO_ROOT" .
+}
+
+write_tiko_guest_build_script() {
+	local script_path="$1"
+	local package_arch
+	local package_requires
+	if [ "$ARCH" = x86 ]; then
+		package_arch="x86_gcc2"
+		package_requires="haiku_x86 freebasic_x86"
+	else
+		package_arch="x86_64"
+		package_requires="haiku freebasic"
+	fi
+	cat > "$script_path" <<EOF
+#!/bin/bash
+set -euo pipefail
+
+export PATH=/Work/tools:/boot/system/bin:/bin:\$PATH
+mkdir -p /Work/tiko-source /Work/tiko-package-stage/apps/Tiko
+tar -xzf /Work/tiko-source.tar.gz -C /Work/tiko-source
+
+if [[ "\$(getarch 2>/dev/null || true)" == x86_gcc2 ]]; then
+	cat > /Work/tools/fbc <<'FBC'
+#!/bin/sh
+exec setarch x86 /boot/system/bin/fbc "\$@"
+FBC
+	chmod +x /Work/tools/fbc
+else
+	ln -sfn /boot/system/bin/fbc /Work/tools/fbc
+fi
+
+cd /Work/tiko-source
+TIKO_TARGET_OS=haiku TIKO_TARGET_ARCH="$ARCH" sh ./_compile.sh
+
+stage=/Work/tiko-package-stage
+mkdir -p "\$stage/apps/Tiko/bin" "\$stage/apps/Tiko/settings"
+cp /Work/tiko-source/bin/tiko "\$stage/apps/Tiko/bin/tiko"
+cp -a /Work/tiko-source/bin/assets "\$stage/apps/Tiko/bin/"
+cp -a /Work/tiko-source/bin/LICENSES "\$stage/apps/Tiko/bin/"
+cp -a /Work/tiko-source/settings/. "\$stage/apps/Tiko/settings/"
+cp /Work/tiko-source/tiko_native.ini "\$stage/apps/Tiko/tiko_native.ini"
+cp /Work/tiko-source/changes.txt "\$stage/apps/Tiko/changes.txt"
+cp /Work/tiko-source/LICENSE "\$stage/apps/Tiko/LICENSE"
+cp /Work/tiko-source/README.md "\$stage/apps/Tiko/README.md"
+
+cat > "\$stage/.PackageInfo" <<'PACKAGE'
+name "tiko_editor"
+version "$TIKO_VERSION-1"
+architecture "$package_arch"
+summary "Tiko Editor"
+description "Tiko Editor with native Haiku graphics support"
+vendor "FreeBASIC and Tiko contributors"
+packager "local platform matrix build"
+licenses {
+	"GNU GPL v3"
+}
+copyrights {
+	"2026 Tiko contributors"
+}
+provides {
+	tiko_editor = $TIKO_VERSION-1
+}
+requires {
+$(printf '\t%s\n' $package_requires)
+}
+PACKAGE
+
+cd "\$stage"
+package_file="/Work/Tiko-Editor-$TIKO_VERSION-haiku-$ARCH.hpkg"
+package create "\$package_file"
+pkgman install -y "\$package_file"
+mkdir -p /Work/tiko-f5-results /Work/tiko-f5-config/tiko-editor
+cp "\$stage/apps/Tiko/tiko_native.ini" /Work/tiko-f5-config/tiko-editor/tiko_native.ini
+cat > /Work/tiko-f5-results/console.bas <<'BASIC'
+Print "TIKO_HAIKU_CONSOLE_F5_OK"
+Open "/Work/tiko-f5-results/console-result.txt" For Output As #1
+Print #1, "TIKO_HAIKU_CONSOLE_F5_OK"
+Close #1
+Sleep 10000, 1
+BASIC
+cat > /Work/tiko-f5-results/gui.bas <<'BASIC'
+ScreenRes 640, 480, 32
+If ScreenPtr = 0 Then End 3
+Open "/Work/tiko-f5-results/gui-result.txt" For Output As #1
+Print #1, "TIKO_HAIKU_GUI_F5_OK"
+Close #1
+Sleep 3000, 1
+BASIC
+
+set_profile() {
+	awk -v key="\$1" -v value="\$2" 'BEGIN { FS = OFS = "=" }
+	\$1 == key { \$0 = key OFS value; found = 1; next }
+	{ print }
+	END { if (!found) print key OFS value }' \
+		/Work/tiko-f5-config/tiko-editor/tiko_native.ini \
+		> /Work/tiko-f5-config/tiko-editor/tiko_native.ini.tmp
+	mv /Work/tiko-f5-config/tiko-editor/tiko_native.ini.tmp \
+		/Work/tiko-f5-config/tiko-editor/tiko_native.ini
+}
+set_profile RunViaTerminal 0
+set_profile RestoreSession 0
+echo "package=\$(basename "\$package_file")" > /Work/tiko-f5-results/package-info.txt
+echo "package_arch=$package_arch" >> /Work/tiko-f5-results/package-info.txt
+echo "==> installed Tiko Haiku package"
+EOF
+	chmod +x "$script_path"
 }
 
 stop_vm() {
@@ -2129,6 +2292,279 @@ EOF
 	fi
 }
 
+write_tiko_haiku_guest_build_script() {
+	local path="$1"
+	local package_arch
+	local dependency_packages
+	if [ "$ARCH" = x86 ]; then
+		package_arch="x86_gcc2"
+		dependency_packages="haiku_x86 freebasic_x86"
+	else
+		package_arch="x86_64"
+		dependency_packages="haiku freebasic"
+	fi
+	cat > "$path" <<EOF
+#!/bin/bash
+set -euo pipefail
+export PATH=/Work/tools:/boot/system/bin:/bin:\$PATH
+mkdir -p /Work/tools
+
+if [[ "\$(getarch 2>/dev/null || true)" == x86_gcc2 ]]; then
+	cat > /Work/tools/fbc <<'FBC'
+#!/bin/sh
+exec setarch x86 /boot/system/bin/fbc "\$@"
+FBC
+	chmod +x /Work/tools/fbc
+else
+	ln -sfn /boot/system/bin/fbc /Work/tools/fbc
+fi
+
+rm -rf /Work/tiko-source /Work/tiko-package-stage
+mkdir -p /Work/tiko-source /Work/tiko-package-stage/apps/Tiko
+tar -xzf /Work/tiko-source.tar.gz -C /Work/tiko-source
+cd /Work/tiko-source
+TIKO_TARGET_ARCH="$ARCH" sh ./_compile.sh
+
+stage=/Work/tiko-package-stage
+mkdir -p "\$stage/apps/Tiko/bin" "\$stage/apps/Tiko/settings"
+cp /Work/tiko-source/bin/tiko "\$stage/apps/Tiko/bin/tiko"
+cp -a /Work/tiko-source/bin/assets "\$stage/apps/Tiko/bin/"
+cp -a /Work/tiko-source/bin/LICENSES "\$stage/apps/Tiko/bin/"
+cp -a /Work/tiko-source/settings/. "\$stage/apps/Tiko/settings/"
+cp /Work/tiko-source/tiko_native.ini "\$stage/apps/Tiko/tiko_native.ini"
+cp /Work/tiko-source/changes.txt "\$stage/apps/Tiko/changes.txt"
+cp /Work/tiko-source/LICENSE "\$stage/apps/Tiko/LICENSE"
+cp /Work/tiko-source/README.md "\$stage/apps/Tiko/README.md"
+
+cat > "\$stage/.PackageInfo" <<'PACKAGE'
+name "tiko_editor"
+version "$TIKO_VERSION-1"
+architecture "$package_arch"
+summary "Tiko Editor"
+description "Tiko Editor for Haiku with native console and GUI F5 support"
+vendor "FreeBASIC and Tiko contributors"
+packager "local platform matrix build"
+licenses {
+	"GNU GPL v3"
+}
+copyrights {
+	"2026 Tiko contributors"
+}
+provides {
+	tiko_editor = $TIKO_VERSION-1
+}
+requires {
+$(printf '\t%s\n' $dependency_packages)
+}
+PACKAGE
+
+package_file="/Work/Tiko-Editor-$TIKO_VERSION-haiku-$ARCH.hpkg"
+(
+	cd "\$stage"
+	package create "\$package_file"
+)
+pkgman install -y "\$package_file"
+mkdir -p /Work/tiko-f5-config/tiko-editor /Work/tiko-f5-results
+cp "\$stage/apps/Tiko/tiko_native.ini" \
+	/Work/tiko-f5-config/tiko-editor/tiko_native.ini
+
+cat > /Work/tiko-set-profile.sh <<'PROFILE'
+#!/bin/bash
+set -euo pipefail
+file=/Work/tiko-f5-config/tiko-editor/tiko_native.ini
+run_via_terminal=""
+restore_session=""
+active_build_profile=""
+while [ "\$#" -gt 0 ]; do
+    [ "\$#" -ge 2 ] || exit 2
+    case "\$1" in
+        RunViaTerminal) run_via_terminal="\$2" ;;
+        RestoreSession) restore_session="\$2" ;;
+        ActiveBuildProfile) active_build_profile="\$2" ;;
+        *) exit 2 ;;
+    esac
+    shift 2
+done
+awk -v run_via_terminal="\$run_via_terminal" \
+    -v restore_session="\$restore_session" \
+    -v active_build_profile="\$active_build_profile" \
+    'BEGIN { FS = OFS = "=" }
+\$1 == "RunViaTerminal" && run_via_terminal != "" { print "RunViaTerminal=" run_via_terminal; found_run = 1; next }
+\$1 == "RestoreSession" && restore_session != "" { print "RestoreSession=" restore_session; found_restore = 1; next }
+\$1 == "ActiveBuildProfile" && active_build_profile != "" { print "ActiveBuildProfile=" active_build_profile; found_profile = 1; next }
+{ print }
+END {
+    if (run_via_terminal != "" && !found_run) print "RunViaTerminal=" run_via_terminal
+    if (restore_session != "" && !found_restore) print "RestoreSession=" restore_session
+    if (active_build_profile != "" && !found_profile) print "ActiveBuildProfile=" active_build_profile
+}' "\$file" > "\$file.tmp"
+mv "\$file.tmp" "\$file"
+PROFILE
+chmod +x /Work/tiko-set-profile.sh
+/Work/tiko-set-profile.sh RunViaTerminal 0 RestoreSession 0 ActiveBuildProfile native-console-release
+
+cat > /Work/tiko-f5-results/console.bas <<'BASIC'
+Print "TIKO_HAIKU_CONSOLE_F5_OK"
+Open "/Work/tiko-f5-results/console-result.txt" For Output As #1
+Print #1, "TIKO_HAIKU_CONSOLE_F5_OK"
+Close #1
+Sleep 10000, 1
+BASIC
+cat > /Work/tiko-f5-results/gui.bas <<'BASIC'
+ScreenRes 640, 480, 32
+If ScreenPtr = 0 Then End 3
+Open "/Work/tiko-f5-results/gui-result.txt" For Output As #1
+Print #1, "TIKO_HAIKU_GUI_F5_OK"
+Close #1
+Sleep 3000, 1
+BASIC
+printf '%s\n' 'package installed' > /Work/tiko-ready.txt
+EOF
+	chmod +x "$path"
+}
+
+tiko_haiku_team_id() {
+	local key="$1"
+	local port="$2"
+	local app_pattern="$3"
+	ssh_guest "$key" "$port" \
+		"roster -t | awk -v pattern='$app_pattern' 'tolower(\$0) ~ pattern {print \$1; exit}'"
+}
+
+tiko_haiku_wait_for_file() {
+	local key="$1"
+	local port="$2"
+	local marker="$3"
+	local attempt
+	for attempt in $(seq 1 120); do
+		if ssh_guest "$key" "$port" "test -f '$marker'" >/dev/null 2>&1; then
+			return 0
+		fi
+		sleep 1
+	done
+	return 1
+}
+
+tiko_haiku_capture_diagnostics() {
+	local vm_dir="$1"
+	local key="$2"
+	local port="$3"
+	local label="$4"
+	local package_dir="$5"
+	local diagnostic_dir="$package_dir/diagnostics"
+
+	mkdir -p "$diagnostic_dir"
+	haiku_monitor_command "$vm_dir/monitor.sock" \
+		"screendump $diagnostic_dir/$label.ppm" >/dev/null 2>&1 || true
+	ssh_guest "$key" "$port" \
+		"{ echo '--- roster ---'; roster -t; echo '--- processes ---'; ps; echo '--- config ---'; cat /Work/tiko-f5-config/tiko-editor/tiko_native.ini; echo '--- editor log ---'; cat /Work/tiko-f5-results/editor-console.log 2>/dev/null || true; }" \
+		> "$diagnostic_dir/$label.txt" 2>&1 || true
+}
+
+qualify_tiko_in_haiku_vm() {
+	local vm_dir="$1"
+	local key="$vm_dir/id_ed25519"
+	local port="$2"
+	local source_archive="$RUN_DIR/tiko-source.tar.gz"
+	local guest_builder="$vm_dir/build-tiko-haiku.sh"
+	local package_name="Tiko-Editor-$TIKO_VERSION-haiku-$ARCH.hpkg"
+	local package_dir="$TIKO_PACKAGE_ROOT/$ARCH"
+	local app_team terminal_team terminal_count gui_terminal_count
+	local window_startup_seconds=4
+
+	# The legacy x86 Haiku toolchain runs under emulation and needs longer for
+	# app_server to deliver the first keyboard event to Tiko's window.
+	if [ "$ARCH" = "x86" ]; then
+		window_startup_seconds=10
+	fi
+
+	msg "Building and F5-testing Tiko on Haiku $ARCH"
+	scp_to_guest "$key" "$port" "$source_archive" /Work/tiko-source.tar.gz
+	write_tiko_haiku_guest_build_script "$guest_builder"
+	scp_to_guest "$key" "$port" "$guest_builder" /Work/build-tiko-haiku.sh
+	ssh_guest "$key" "$port" "bash /Work/build-tiko-haiku.sh"
+	ssh_guest "$key" "$port" \
+		"nohup env XDG_CONFIG_HOME=/Work/tiko-f5-config /boot/system/apps/Tiko/bin/tiko /Work/tiko-f5-results/console.bas >/Work/tiko-f5-results/editor-console.log 2>&1 </dev/null &"
+
+	for _ in $(seq 1 60); do
+		app_team="$(tiko_haiku_team_id "$key" "$port" 'tiko')"
+		[ -n "$app_team" ] && break
+		sleep 1
+	done
+	[ -n "$app_team" ] || die "Tiko did not start on Haiku $ARCH"
+	# Roster lists an application before app_server has activated its window.
+	sleep "$window_startup_seconds"
+	haiku_monitor_command "$vm_dir/monitor.sock" "sendkey f5"
+	if ! tiko_haiku_wait_for_file "$key" "$port" /Work/tiko-f5-results/console-result.txt; then
+		tiko_haiku_capture_diagnostics "$vm_dir" "$key" "$port" \
+			"console-f5-failure" "$package_dir"
+		die "Haiku Tiko console F5 did not create its result marker"
+	fi
+	terminal_count=0
+	for _ in $(seq 1 30); do
+		terminal_count="$(ssh_guest "$key" "$port" \
+			"roster -t | grep -c '/apps/Terminal' || true")"
+		[ "${terminal_count:-0}" -gt 0 ] && break
+		sleep 1
+	done
+	[ "${terminal_count:-0}" -gt 0 ] || die "Haiku console F5 did not open Terminal"
+	haiku_monitor_command "$vm_dir/monitor.sock" \
+		"screendump $vm_dir/tiko-console-f5.ppm"
+	ssh_guest "$key" "$port" \
+		"for team in \$(roster -t | awk '/\\/apps\\/Terminal/ {print \$1}'); do kill \$team 2>/dev/null || true; done"
+	ssh_guest "$key" "$port" "kill $app_team 2>/dev/null || true"
+	ssh_guest "$key" "$port" \
+		"/Work/tiko-set-profile.sh RestoreSession 0 ActiveBuildProfile native-gui-release"
+	ssh_guest "$key" "$port" \
+		"nohup env XDG_CONFIG_HOME=/Work/tiko-f5-config /boot/system/apps/Tiko/bin/tiko /Work/tiko-f5-results/gui.bas >/Work/tiko-f5-results/editor-gui.log 2>&1 </dev/null &"
+	app_team=""
+	for _ in $(seq 1 60); do
+		app_team="$(tiko_haiku_team_id "$key" "$port" 'tiko')"
+		[ -n "$app_team" ] && break
+		sleep 1
+	done
+	[ -n "$app_team" ] || die "Tiko GUI instance did not start on Haiku $ARCH"
+	# Roster lists an application before app_server has activated its window.
+	sleep "$window_startup_seconds"
+	haiku_monitor_command "$vm_dir/monitor.sock" "sendkey f5"
+	tiko_haiku_wait_for_file "$key" "$port" /Work/tiko-f5-results/gui-result.txt || \
+		die "Haiku Tiko GUI F5 did not create its result marker"
+	sleep 4
+	gui_terminal_count="$(ssh_guest "$key" "$port" \
+		"roster -t | grep -c '/apps/Terminal' || true")"
+	[ "${gui_terminal_count:-0}" -eq 0 ] || \
+		die "Haiku GUI F5 opened a Terminal window"
+	haiku_monitor_command "$vm_dir/monitor.sock" \
+		"screendump $vm_dir/tiko-gui-f5.ppm"
+
+	mkdir -p "$package_dir/evidence"
+	scp_from_guest "$key" "$port" "/Work/Tiko-Editor-$TIKO_VERSION-haiku-$ARCH.hpkg" \
+		"$package_dir/$package_name"
+	cp -f "$vm_dir/tiko-console-f5.ppm" "$package_dir/evidence/console-f5.ppm"
+	cp -f "$vm_dir/tiko-gui-f5.ppm" "$package_dir/evidence/gui-f5.ppm"
+	ssh_guest "$key" "$port" \
+		"cat /Work/tiko-f5-results/console-result.txt /Work/tiko-f5-results/gui-result.txt > /Work/tiko-f5-results/F5-results.txt"
+	scp_from_guest "$key" "$port" "/Work/tiko-f5-results/F5-results.txt" \
+		"$package_dir/evidence/F5-results.txt"
+	sha256sum "$package_dir/$package_name" > "$package_dir/$package_name.sha256"
+
+	local checksum
+	checksum="$(sha256sum "$package_dir/$package_name" | awk '{ print $1 }')"
+	mkdir -p "$ROOT/out/tiko/logs/vm-success"
+	cat > "$ROOT/out/tiko/logs/vm-success/vm__haiku__${ARCH}.json" <<EOF
+{
+	"target": "vm:haiku:$ARCH",
+	"package": "$(realpath --relative-to="$ROOT" "$package_dir/$package_name")",
+	"sha256": "$checksum",
+	"f5_console": "passed",
+	"f5_console_terminal_windows": $terminal_count,
+	"f5_gui": "passed",
+	"f5_gui_terminal_windows": $gui_terminal_count,
+	"completed_utc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+EOF
+}
+
 verify_audio_capture() {
 	local wav="$1"
 	local log="$2"
@@ -2238,6 +2674,7 @@ main() {
 
 	rm -rf "$RUN_DIR"
 	mkdir -p "$RUN_DIR" "$PACKAGE_DIR" "$LOG_DIR"
+	make_tiko_source_archive
 	rm -f "$LOG_DIR"/freebasic-haiku-*.log
 
 	local build_dir test_dir hpkg
@@ -2257,9 +2694,13 @@ main() {
 	VNC_DISPLAY="$(find_free_vnc_display)"
 
 	test_dir="$(prepare_vm test "$SSH_PORT" "$HTTP_PORT" "$VNC_DISPLAY" "$RUN_DIR/test/freebasic-haiku-audio.wav")"
+	if [ -n "$TIKO_ROOT" ]; then SMOKE_ONLY=1; fi
 	test_package_in_vm "$test_dir" "$SSH_PORT" "$hpkg"
+	if [ -n "$TIKO_ROOT" ]; then
+		qualify_tiko_in_haiku_vm "$test_dir" "$SSH_PORT"
+	fi
 	stop_vm "$test_dir"
-	if [ "$SMOKE_ONLY" -eq 1 ]; then
+	if [ "$SMOKE_ONLY" -eq 1 ] && [ -z "$TIKO_ROOT" ]; then
 		msg "Haiku package smoke tests completed"
 		exit 0
 	fi
@@ -2270,7 +2711,11 @@ main() {
 		rm -rf "$RUN_DIR"
 	fi
 
-	msg "Haiku package build, fbctests, and exampleageddon completed"
+	if [ -n "$TIKO_ROOT" ]; then
+		msg "Haiku Tiko package and F5 qualification completed"
+	else
+		msg "Haiku package build, fbctests, and exampleageddon completed"
+	fi
 	echo "Package: $hpkg"
 	echo "Archive: $ARCHIVE_DIR"
 	echo "Build log: $LOG_DIR/freebasic-haiku-build.log"

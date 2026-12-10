@@ -80,6 +80,16 @@ UNIT_TESTS_EXPLICIT_SRCS += \
 ./pp/quote-utf16be.bas \
 ./pp/quote-utf16le.bas \
 ./string/asc-utf16le.bas
+UNIT_TESTS_IS_RISCOS := $(filter riscos arm-unknown-riscos, \
+	$(TESTS_TARGET_OS) $(TARGET) $(TARGET_TRIPLET))
+ifneq ($(UNIT_TESTS_IS_RISCOS),)
+# Keep Tiko's RISC OS OS_CLI and Wimp_StartTask path in each RISC OS unit run.
+# command-sweep/shell-runtime.bas covers the shared SHELL child contract on
+# targets that use that launch path.
+UNIT_TESTS_EXPLICIT_SRCS += \
+./riscos/input.bas \
+./riscos/shell.bas
+endif
 ifeq ($(TESTS_TARGET_OS),dos)
 UNIT_TESTS_EXPLICIT_SRCS += \
 ./dos/compound/select_const2-part1.bas \

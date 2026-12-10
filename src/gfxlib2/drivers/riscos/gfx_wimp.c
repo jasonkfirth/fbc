@@ -64,6 +64,7 @@
 
 #define FB_RISCOS_WIMP_WINDOW_FLAG_CLOSE   (1U << 25)
 #define FB_RISCOS_WIMP_WINDOW_FLAG_TITLE   (1U << 26)
+#define FB_RISCOS_WIMP_WINDOW_FLAG_TOGGLE  (1U << 27)
 #define FB_RISCOS_WIMP_WINDOW_FLAG_VSCROLL (1U << 28)
 #define FB_RISCOS_WIMP_WINDOW_FLAG_SIZE    (1U << 29)
 #define FB_RISCOS_WIMP_WINDOW_FLAG_HSCROLL (1U << 30)
@@ -119,6 +120,7 @@ typedef union FB_RISCOS_WIMP_BLOCK
 } FB_RISCOS_WIMP_BLOCK;
 
 static void riscos_window_poll_mouse(void);
+static unsigned char riscos_pending_function_keys[SC_F12 + 1];
 
 /* ------------------------------------------------------------------------- */
 /* SWI helpers                                                               */
@@ -778,6 +780,7 @@ static void riscos_window_handle_event(int event_code,
     FB_RISCOS_WIMP_BLOCK *block)
 {
     int key;
+    int function_scancode;
 
     switch (event_code)
     {
@@ -835,6 +838,16 @@ static void riscos_window_handle_event(int event_code,
             break;
 
         case FB_RISCOS_WIMP_KEY:
+            function_scancode = fb_riscosGfxFunctionKeyScancode(
+                block->words[6]);
+            if (function_scancode > 0 &&
+                function_scancode <= SC_F12)
+            {
+                riscos_pending_function_keys[function_scancode] = TRUE;
+                fb_riscosGfxDebug(
+                    "Wimp function key raw=0x%X scan=%d",
+                    block->words[6], function_scancode);
+            }
             key = fb_riscosGfxTranslateCharacter(block->words[6]);
             if (key != 0)
                 fb_hPostKey(key);
@@ -888,6 +901,9 @@ int fb_riscosGfxWindowInit(const char *title, int width, int height,
     {
         return -1;
     }
+
+    memset(riscos_pending_function_keys, 0,
+        sizeof(riscos_pending_function_keys));
 
     /* Wimp_Initialise selects the configured desktop mode if necessary. */
 
@@ -963,7 +979,9 @@ int fb_riscosGfxWindowInit(const char *title, int width, int height,
         FB_RISCOS_WIMP_WINDOW_FLAG_MOVEABLE;
     if (fb_riscos_gfx.window_resizable)
     {
-        window_flags |= FB_RISCOS_WIMP_WINDOW_FLAG_VSCROLL |
+        /* Toggle Size uses the same Wimp open request as the resize handle. */
+        window_flags |= FB_RISCOS_WIMP_WINDOW_FLAG_TOGGLE |
+            FB_RISCOS_WIMP_WINDOW_FLAG_VSCROLL |
             FB_RISCOS_WIMP_WINDOW_FLAG_SIZE |
             FB_RISCOS_WIMP_WINDOW_FLAG_HSCROLL;
     }
@@ -1220,6 +1238,8 @@ void fb_riscosGfxWindowExit(void)
     fb_riscos_gfx.wimp_window_open = 0;
     fb_riscos_gfx.wimp_has_input_focus = FALSE;
     fb_riscos_gfx.active = 0;
+    memset(riscos_pending_function_keys, 0,
+        sizeof(riscos_pending_function_keys));
 }
 
 void fb_riscosGfxWindowPresent(void)
@@ -1289,6 +1309,60 @@ void fb_riscosGfxWindowPollEvents(void)
             return;
 
         riscos_window_handle_event(registers.r[0], &block);
+    }
+}
+
+static void riscos_flush_pending_function_key(int function_scancode)
+{
+    EVENT event;
+
+    if (!riscos_pending_function_keys[function_scancode])
+        return;
+
+    riscos_pending_function_keys[function_scancode] = FALSE;
+    fb_riscosGfxDebug(
+        "flush function key scan=%d focus=%d physical=%d",
+        function_scancode, fb_riscos_gfx.wimp_has_input_focus,
+        fb_gfx->key[function_scancode]);
+    if (fb_gfx->key[function_scancode])
+        return;
+
+    /*
+        Wimp reports function-key presses without matching releases.
+        Physical polling owns held-key state; this pair supplies a one-frame
+        press edge when that polling misses the key.
+    */
+    memset(&event, 0, sizeof(event));
+    event.type = EVENT_KEY_PRESS;
+    event.scancode = function_scancode;
+    fb_hPostEvent(&event);
+    event.type = EVENT_KEY_RELEASE;
+    fb_hPostEvent(&event);
+}
+
+void fb_riscosGfxWindowFlushPendingFunctionKeys(void)
+{
+    int function_scancode;
+
+    if (!fb_riscos_gfx.windowed || !fb_riscos_gfx.active ||
+        !fb_riscos_gfx.wimp_has_input_focus || fb_gfx == NULL ||
+        fb_gfx->key == NULL)
+    {
+        memset(riscos_pending_function_keys, 0,
+            sizeof(riscos_pending_function_keys));
+        return;
+    }
+
+    for (function_scancode = SC_F1;
+        function_scancode <= SC_F10; ++function_scancode)
+    {
+        riscos_flush_pending_function_key(function_scancode);
+    }
+
+    for (function_scancode = SC_F11;
+        function_scancode <= SC_F12; ++function_scancode)
+    {
+        riscos_flush_pending_function_key(function_scancode);
     }
 }
 

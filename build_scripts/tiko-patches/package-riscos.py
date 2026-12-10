@@ -37,6 +37,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 RISCOS_ZIP = ROOT / "build_scripts" / "riscos-zip.py"
+RISCOS_LAUNCHER = Path(__file__).resolve().parent / "riscos" / "!Run"
 
 
 def stage_package(
@@ -56,6 +57,8 @@ def stage_package(
         if not source.is_dir():
             raise ValueError(f"missing RISC OS package directory: {source}")
         shutil.copytree(source, stage / dirname)
+
+    shutil.copy2(RISCOS_LAUNCHER, stage / "!Run,feb")
 
     if dependency_packages:
         toolchains = stage / "toolchains"
@@ -123,6 +126,8 @@ def main() -> int:
                 str(RISCOS_ZIP),
                 "check",
                 str(staged_zip),
+                "--require",
+                "!Run=feb",
                 "--require",
                 "bin/Tiko=ff8",
                 "--require",

@@ -26,6 +26,7 @@
 package org.freebasic.android;
 
 import android.app.NativeActivity;
+import android.app.Dialog;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -35,19 +36,40 @@ import android.os.Build;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.Window;
+import android.view.WindowManager;
 import android.view.ViewGroup;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.graphics.Rect;
 import android.util.DisplayMetrics;
+import android.util.Log;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.text.InputType;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import java.nio.charset.StandardCharsets;
 
 public class FreeBasicNativeActivity extends NativeActivity {
 	private static final int INPUT_VIEW_ID = 0x0fb60001;
+	private static final int CONSOLE_OUTPUT_LIMIT = 65536;
 	private FreeBasicInputView keyboardInputView;
+	private Dialog consoleDialog;
+	private LinearLayout consoleOverlay;
+	private ScrollView consoleScrollView;
+	private TextView consoleOutputView;
+	private EditText consoleInputView;
+	private Button consoleCloseButton;
+	private final StringBuilder consoleOutputBuffer = new StringBuilder();
+	private volatile boolean consoleDestroyed;
 	private volatile boolean notificationsDestroyed;
 	private boolean notificationPermissionPending;
 	private static final int NOTIFICATION_PERMISSION_REQUEST = 0x0fb6;
@@ -62,6 +84,8 @@ public class FreeBasicNativeActivity extends NativeActivity {
     private static native void nativeWindowMetrics(int width, int height,
         int dpi, int rotation, int keyboardVisible);
     private static native void nativeInputViewReady(boolean ready);
+    private static native void nativeConsoleInput(String line);
+    private static native void nativeConsoleDismissed();
 
     /* The Java UI thread observes actual layout, including Back dismissal and
      * rotation. A native show request is not evidence that an IME is visible.
@@ -243,6 +267,210 @@ public class FreeBasicNativeActivity extends NativeActivity {
 		});
 	}
 
+	/* --------------------------------------------------------------------- */
+	/* Native console window                                                 */
+	/* --------------------------------------------------------------------- */
+
+	private void installConsoleOverlay() {
+		LinearLayout inputRow;
+
+		if (consoleOverlay != null) {
+			return;
+		}
+
+		consoleOverlay = new LinearLayout(this);
+		consoleOverlay.setOrientation(LinearLayout.VERTICAL);
+		consoleOverlay.setBackgroundColor(Color.rgb(9, 12, 18));
+		consoleOverlay.setVisibility(View.GONE);
+		consoleOverlay.setFocusable(true);
+		consoleOverlay.setFocusableInTouchMode(true);
+
+		consoleScrollView = new ScrollView(this);
+		consoleOutputView = new TextView(this);
+		consoleOutputView.setTextColor(Color.rgb(224, 235, 245));
+		consoleOutputView.setTextSize(14.0f);
+		consoleOutputView.setTypeface(Typeface.MONOSPACE);
+		consoleOutputView.setGravity(Gravity.BOTTOM | Gravity.START);
+		consoleOutputView.setPadding(12, 12, 12, 12);
+		consoleScrollView.addView(consoleOutputView,
+			new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+				ViewGroup.LayoutParams.WRAP_CONTENT));
+		consoleOverlay.addView(consoleScrollView,
+			new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+				0, 1.0f));
+
+		inputRow = new LinearLayout(this);
+		inputRow.setOrientation(LinearLayout.HORIZONTAL);
+		consoleInputView = new EditText(this);
+		consoleInputView.setSingleLine(true);
+		consoleInputView.setTextColor(Color.rgb(240, 244, 248));
+		consoleInputView.setHintTextColor(Color.rgb(150, 160, 172));
+		consoleInputView.setHint("Program input");
+		consoleInputView.setInputType(InputType.TYPE_CLASS_TEXT |
+			InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+		consoleInputView.setImeOptions(EditorInfo.IME_ACTION_SEND |
+			EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+		consoleInputView.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+			@Override
+			public boolean onEditorAction(TextView view, int actionId, KeyEvent event) {
+				if (actionId == EditorInfo.IME_ACTION_SEND ||
+					actionId == EditorInfo.IME_ACTION_DONE ||
+					(event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER &&
+					 event.getAction() == KeyEvent.ACTION_UP)) {
+					submitConsoleInput();
+					return true;
+				}
+				return false;
+			}
+		});
+		inputRow.addView(consoleInputView,
+			new LinearLayout.LayoutParams(0,
+				ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+
+		consoleCloseButton = new Button(this);
+		consoleCloseButton.setText("Back to Tiko");
+		consoleCloseButton.setEnabled(false);
+		consoleCloseButton.setOnClickListener(new View.OnClickListener() {
+			@Override
+			public void onClick(View view) {
+				dismissConsole();
+			}
+		});
+		inputRow.addView(consoleCloseButton,
+			new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+				ViewGroup.LayoutParams.WRAP_CONTENT));
+		consoleOverlay.addView(inputRow,
+			new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+				ViewGroup.LayoutParams.WRAP_CONTENT));
+
+		consoleDialog = new Dialog(this,
+			android.R.style.Theme_Material_NoActionBar_Fullscreen);
+		consoleDialog.setCancelable(false);
+		consoleDialog.setContentView(consoleOverlay);
+		Window window = consoleDialog.getWindow();
+		if (window != null) {
+			window.setBackgroundDrawableResource(android.R.color.black);
+			window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+		}
+	}
+
+	private void showConsoleFromNative(final boolean visible) {
+		if (consoleDestroyed) {
+			return;
+		}
+		Log.i("FreeBASIC", "Tiko Android console visibility requested: " + visible);
+		runOnUiThread(new Runnable() {
+			@Override
+			public void run() {
+				installConsoleOverlay();
+				if (visible) {
+					consoleOutputBuffer.setLength(0);
+					consoleOutputView.setText("");
+					consoleInputView.setEnabled(true);
+					consoleCloseButton.setEnabled(false);
+					consoleOverlay.setVisibility(View.VISIBLE);
+					if (consoleDialog != null && !consoleDialog.isShowing()) {
+						consoleDialog.show();
+						Window window = consoleDialog.getWindow();
+						if (window != null) {
+							window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+								ViewGroup.LayoutParams.MATCH_PARENT);
+						}
+					}
+					Log.i("FreeBASIC", "Tiko Android console overlay shown");
+				} else {
+					consoleOverlay.setVisibility(View.GONE);
+					if (consoleDialog != null && consoleDialog.isShowing()) {
+						consoleDialog.dismiss();
+					}
+					Log.i("FreeBASIC", "Tiko Android console overlay hidden");
+					InputMethodManager inputManager =
+						(InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
+					if (inputManager != null && consoleInputView != null) {
+						inputManager.hideSoftInputFromWindow(
+							consoleInputView.getWindowToken(), 0);
+					}
+				}
+			}
+		});
+	}
+
+	private void appendConsoleOutputFromNative(final byte[] output) {
+		if (consoleDestroyed || output == null || output.length == 0) {
+			return;
+		}
+		final String text = new String(output, StandardCharsets.UTF_8);
+		runOnUiThread(new Runnable() {
+			@Override
+			public void run() {
+				if (consoleDestroyed || consoleOutputView == null) {
+					return;
+				}
+				consoleOutputBuffer.append(text);
+				if (consoleOutputBuffer.length() > CONSOLE_OUTPUT_LIMIT) {
+					consoleOutputBuffer.delete(0,
+						consoleOutputBuffer.length() - CONSOLE_OUTPUT_LIMIT);
+				}
+				consoleOutputView.setText(consoleOutputBuffer.toString());
+				consoleScrollView.post(new Runnable() {
+					@Override
+					public void run() {
+						consoleScrollView.fullScroll(View.FOCUS_DOWN);
+					}
+				});
+			}
+		});
+	}
+
+	private void finishConsoleProgramFromNative(final int status) {
+		runOnUiThread(new Runnable() {
+			@Override
+			public void run() {
+				if (consoleDestroyed || consoleInputView == null) {
+					return;
+				}
+				consoleInputView.setEnabled(false);
+				consoleCloseButton.setEnabled(true);
+				appendConsoleOutputFromNative(("\nProgram exited with status " +
+					status + "\n").getBytes(StandardCharsets.UTF_8));
+			}
+		});
+	}
+
+	private void submitConsoleInput() {
+		String line;
+		if (consoleInputView == null || !consoleInputView.isEnabled()) {
+			return;
+		}
+		line = consoleInputView.getText().toString();
+		consoleInputView.setText("");
+		if (!line.isEmpty()) {
+			appendConsoleOutputFromNative((line + "\n").getBytes(StandardCharsets.UTF_8));
+		}
+		try {
+			nativeConsoleInput(line);
+		} catch (UnsatisfiedLinkError error) {
+			appendConsoleOutputFromNative("Console input is unavailable\n".getBytes(StandardCharsets.UTF_8));
+		}
+	}
+
+	private void dismissConsole() {
+		try {
+			nativeConsoleDismissed();
+		} catch (UnsatisfiedLinkError error) {
+			/* Older runtimes do not expose the program console. */
+		}
+		showConsoleFromNative(false);
+	}
+
+	public int exportProgramApkFromNative(String templateAsset,
+			String outputPath, String armLibrary, String arm64Library,
+			String x86Library) {
+		return AndroidApkExporter.exportProgramApk(
+			this, templateAsset, outputPath, armLibrary, arm64Library,
+			x86Library);
+	}
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -392,6 +620,7 @@ public class FreeBasicNativeActivity extends NativeActivity {
 	@Override
 	protected void onDestroy() {
 		notificationsDestroyed = true;
+		consoleDestroyed = true;
 		getWindow().getDecorView().getViewTreeObserver()
 			.removeOnGlobalLayoutListener(metricsListener);
 		try { nativeWindowMetrics(0, 0, 160, 0, 0); nativeInputViewReady(false); }
@@ -435,6 +664,7 @@ public class FreeBasicNativeActivity extends NativeActivity {
 
         return super.dispatchKeyEvent(event);
     }
+
 }
 
 /* end of FreeBasicNativeActivity.java */

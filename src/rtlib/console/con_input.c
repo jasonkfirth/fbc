@@ -16,8 +16,17 @@ FBCALL int fb_ConsoleInput( FBSTRING_ACCESS *text, int addquestion, int addnewli
 
 	if( fb_IsRedirected( TRUE ) )
 	{
-		/* del if temp */
-		fb_hStrDelTemp( text );
+		fb_PrintBufferEx( NULL, 0, FB_PRINT_FORCE_ADJUST );
+		if( text != NULL )
+		{
+			if( text->data != NULL )
+				fb_PrintString( 0, text, 0 );
+			else
+				fb_hStrDelTemp( text );
+
+			if( addquestion != FB_FALSE )
+				fb_PrintFixString( 0, "? ", 0 );
+		}
 
 		return fb_FileInput( 0 );
 	}

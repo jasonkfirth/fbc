@@ -593,7 +593,8 @@
 +        If tiko_NativeFileExists(scriptPath) <> 0 Then Kill scriptPath
 +        Return 0
 +    End If
-     shellCommand = "NewShell " & quotedWindow & " FROM " & quotedScript
+-    shellCommand = "C:NewShell " & quotedWindow & " FROM " & quotedScript
++    shellCommand = "NewShell " & quotedWindow & " FROM " & quotedScript
 -    If Len(shellCommand) > TIKO_MAX_SHELL_COMMAND_BYTES Then Return 0
 -    If Shell(shellCommand) <> 0 Then Return 0
 +    If Len(shellCommand) > TIKO_MAX_SHELL_COMMAND_BYTES Then

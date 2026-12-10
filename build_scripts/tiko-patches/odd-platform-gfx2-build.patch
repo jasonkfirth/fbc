@@ -1,24 +1,36 @@
 --- a/_compile.sh
 +++ b/_compile.sh
-@@ -9,7 +9,20 @@
+@@ -8,8 +8,32 @@
+ script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
  cd "$script_dir" || exit 1
  mkdir -p bin || exit 1
++# gfxlib3 is reserved for x86_64 and ARM64 targets with a supported GPU backend.
++# Other architectures use gfxlib2, which does not depend on shaders.
  # Optimize the widget, font and source-scanning loops on every target.
 -fbc -O 2 -i src/omaGUI-main src/tiko.bas -x bin/tiko -gfx3
 +FBC=${FBC:-fbc}
 +FBC_TARGET=$("$FBC" -print target) || exit "$?"
-+case "$FBC_TARGET" in
-+    aros-*|amiga-*|riscos-*)
-+        GFXLIB_OPTION=
-+        ;;
-+    wince-*)
-+        GFXLIB_OPTION=
-+        ;;
-+    *)
-+        GFXLIB_OPTION=-gfx3
-+        ;;
++target_os=${TIKO_TARGET_OS:-${FBC_TARGET%%-*}}
++target_arch=${TIKO_TARGET_ARCH:-${FBC_ARCH:-${FBC_TARGET#*-}}}
++target_os=$(printf '%s' "$target_os" | tr '[:upper:]' '[:lower:]')
++graphics_library=gfxlib2
++graphics_option=
++case "$target_os" in
++	linux|android|darwin|win32|windows|windows_nt*|mingw*|msys*|cygwin*)
++		case "$target_arch" in
++			x86_64|amd64|aarch64|arm64|arm64-v8a)
++				graphics_library=gfxlib3
++				graphics_option=-gfx3
++				;;
++		esac
++		;;
 +esac
-+"$FBC" -O 2 -i src/omaGUI-main src/tiko.bas -x bin/tiko $GFXLIB_OPTION
++echo "Building Tiko for $target_os/$target_arch with $graphics_library"
++if [ -n "$graphics_option" ]; then
++	"$FBC" -O 2 -i src/omaGUI-main src/tiko.bas -x bin/tiko "$graphics_option"
++else
++	"$FBC" -O 2 -i src/omaGUI-main src/tiko.bas -x bin/tiko
++fi
  result=$?
  if [ "$result" -ne 0 ]; then exit "$result"; fi
  

@@ -9,7 +9,7 @@
 # Purpose:
 #
 #   Build and test the FreeBSD x86_64 FreeBASIC package from a Debian/Ubuntu
-#   Linux host.
+#   Linux host, with optional local Tiko package and F5 qualification.
 #
 # Responsibilities:
 #
@@ -18,6 +18,7 @@
 #   * build the FreeBSD package with build_scripts/freebsd-build-freebasic.sh
 #   * install the package and run console, gfxlib, sfxlib, and fbctests checks
 #   * archive the package and logs under out/freebsd/x86-64
+#   * when TIKO_ROOT is set, build/install Tiko and verify console and GUI F5
 #
 # This script intentionally does NOT contain:
 #
@@ -35,6 +36,8 @@ CACHE_DIR="$WORKROOT/cache"
 RUN_DIR="$WORKROOT/run"
 LOG_DIR="$WORKROOT/logs"
 ARCHIVE_DIR="$ROOT/out/freebsd/x86-64"
+TIKO_ROOT="${TIKO_ROOT:-}"
+TIKO_PACKAGE_DIR="${TIKO_PACKAGE_DIR:-$ROOT/out/packages/freebsd/15.1-RELEASE/x86_64}"
 
 RELEASE="15.1-RELEASE"
 IMAGE_URL=""
@@ -42,6 +45,7 @@ IMAGE_FILE=""
 PACKAGE_FILE=""
 TEST_ONLY=0
 REUSE_VM=0
+TIKO_ONLY=0
 GUEST_USER="freebsd"
 JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
 CPUS="$JOBS"
@@ -72,6 +76,8 @@ Options:
   --package FILE           Existing FreeBSD package to test.
   --test-only              Test --package without rebuilding FreeBASIC.
   --reuse-vm                Reuse out/freebsd-vm/run/freebsd and its installed tools.
+  --tiko-only               Install the supplied FreeBASIC package, then build
+                            and F5-test only Tiko. A reused VM is optional.
   --workroot DIR           Work directory. Default: out/freebsd-vm
   --archive-dir DIR        Final archive directory. Default: out/freebsd/x86-64
   --jobs N                 Build jobs inside FreeBSD. Default: host CPU count
@@ -94,6 +100,7 @@ while [ "$#" -gt 0 ]; do
 		--package) PACKAGE_FILE="$2"; shift 2 ;;
 		--test-only) TEST_ONLY=1; shift ;;
 		--reuse-vm) REUSE_VM=1; shift ;;
+		--tiko-only) TIKO_ONLY=1; shift ;;
 		--workroot)
 			WORKROOT="$2"
 			CACHE_DIR="$WORKROOT/cache"
@@ -122,6 +129,12 @@ case "$FBCTESTS_JOBS" in ''|*[!0-9]*|0) die "--fbctests-jobs must be a positive 
 
 if [ "$TEST_ONLY" -eq 1 ] && [ -z "$PACKAGE_FILE" ]; then
 	die "--test-only requires --package"
+fi
+if [ "$TIKO_ONLY" -eq 1 ] && [ -z "$TIKO_ROOT" ]; then
+	die "--tiko-only requires TIKO_ROOT"
+fi
+if [ "$TIKO_ONLY" -eq 1 ] && [ -z "$PACKAGE_FILE" ]; then
+	die "--tiko-only requires --package for archiving the tested compiler"
 fi
 
 require_tool() {
@@ -200,6 +213,9 @@ download_image() {
 	if [ -n "$IMAGE_FILE" ]; then
 		[ -f "$IMAGE_FILE" ] || die "image not found: $IMAGE_FILE"
 		IMAGE_FILE="$(cd "$(dirname "$IMAGE_FILE")" && pwd)/$(basename "$IMAGE_FILE")"
+		case "$IMAGE_FILE" in
+			*.xz) xz -t "$IMAGE_FILE" || die "FreeBSD image is an incomplete XZ stream: $IMAGE_FILE" ;;
+		esac
 		msg "Using FreeBSD image $IMAGE_FILE"
 		return 0
 	fi
@@ -210,9 +226,27 @@ download_image() {
 
 	IMAGE_FILE="$CACHE_DIR/$(basename "$IMAGE_URL")"
 
+	case "$IMAGE_FILE" in
+		*.xz)
+			if [ -f "$IMAGE_FILE" ] && ! xz -t "$IMAGE_FILE" >/dev/null 2>&1; then
+				corrupt_image="$IMAGE_FILE.corrupt.$(date +%s)"
+				warn "cached FreeBSD image is incomplete; preserving it as $corrupt_image"
+				mv "$IMAGE_FILE" "$corrupt_image"
+			fi
+			;;
+	esac
+
 	if [ ! -f "$IMAGE_FILE" ]; then
 		msg "Downloading $IMAGE_URL"
-		curl -fL --retry 3 --retry-delay 5 -o "$IMAGE_FILE" "$IMAGE_URL"
+		temporary_image="$IMAGE_FILE.download"
+		if [ -e "$temporary_image" ]; then
+			mv "$temporary_image" "$temporary_image.stale.$(date +%s)"
+		fi
+		curl -fL --retry 3 --retry-delay 5 -o "$temporary_image" "$IMAGE_URL"
+		case "$temporary_image" in
+			*.xz) xz -t "$temporary_image" || die "downloaded FreeBSD image is an incomplete XZ stream" ;;
+		esac
+		mv "$temporary_image" "$IMAGE_FILE"
 	else
 		msg "Using cached image $IMAGE_FILE"
 	fi
@@ -271,15 +305,12 @@ users:
   - name: freebsd
     shell: /bin/sh
     groups: wheel
-    sudo: ALL=(ALL) NOPASSWD:ALL
     lock_passwd: false
     ssh_authorized_keys:
       - $authorized_key
   - name: root
     ssh_authorized_keys:
       - $authorized_key
-packages:
-  - sudo
 network:
   ethernets:
     vtnet0:
@@ -484,8 +515,35 @@ set -eu
 
 export ASSUME_ALWAYS_YES=yes
 env ASSUME_ALWAYS_YES=yes pkg bootstrap || true
-env IGNORE_OSVERSION=yes pkg update -f
-env IGNORE_OSVERSION=yes pkg install -y \
+
+cat > /usr/local/etc/pkg/repos/FreeBSD.conf <<'PKGCONF'
+FreeBSD-ports: {
+	url: "http://pkg0.tuk.freebsd.org/${ABI}/quarterly",
+	mirror_type: "none",
+	signature_type: "fingerprints",
+	fingerprints: "/usr/share/keys/pkg",
+	enabled: true
+}
+FreeBSD-ports-kmods: { enabled: false }
+FreeBSD-base: { enabled: false }
+PKGCONF
+
+package_info_output="$(pkg info -e xorg-vfbserver 2>&1)" && package_info_status=0 || package_info_status=$?
+if [ "$package_info_status" -ne 0 ] &&
+	printf '%s\n' "$package_info_output" | grep -q 'database disk image is malformed'; then
+	corrupt_db="/var/db/pkg/local.sqlite.corrupt.$(date +%s)"
+	mv /var/db/pkg/local.sqlite "$corrupt_db"
+	for suffix in -wal -shm; do
+		if [ -f "/var/db/pkg/local.sqlite$suffix" ]; then
+			mv "/var/db/pkg/local.sqlite$suffix" "$corrupt_db$suffix"
+		fi
+	done
+	package_info_status=1
+fi
+
+if [ "$package_info_status" -ne 0 ]; then
+	env IGNORE_OSVERSION=yes pkg update -f
+	env IGNORE_OSVERSION=yes pkg install -y \
 	bash \
 	binutils \
 	gcc \
@@ -510,8 +568,12 @@ env IGNORE_OSVERSION=yes pkg install -y \
 	python312 \
 	rsync \
 	terminfo-db \
+	xdotool \
+	xterm \
 	xauth \
 	xorg-vfbserver
+fi
+ldconfig -m /usr/local/lib
 mkdir -p /work
 chown freebsd:freebsd /work
 EOF
@@ -1181,7 +1243,13 @@ fbc -version
 echo "CXX=$CXX"
 
 test_status=0
-for phase in smoke fbctests exampleageddon; do
+if [ "\${TIKO_PACKAGE_ONLY:-0}" -eq 1 ]; then
+	phases=(smoke)
+	echo "==> skipping repeat fbctests and exampleageddon in Tiko package qualification"
+else
+	phases=(smoke fbctests exampleageddon)
+fi
+for phase in "\${phases[@]}"; do
 	echo "==> starting FreeBSD test phase: $phase"
 	if "$BASH" "$0" "--$phase"; then
 		echo "==> FreeBSD test phase passed: $phase"
@@ -1205,6 +1273,8 @@ test_package_in_vm() {
 	local port="$2"
 	local pkg="$3"
 	local runner="$vm_dir/test-freebasic-freebsd.sh"
+	local tiko_package_only=0
+	[ -n "$TIKO_ROOT" ] && tiko_package_only=1
 
 	msg "Preparing FreeBSD package test"
 	install_guest_tools "$key" "$port"
@@ -1218,7 +1288,7 @@ test_package_in_vm() {
 
 	msg "Running FreeBSD package smoke tests and fbctests"
 	if ! ssh_guest "$key" "$port" \
-			"FBCTESTS_JOBS='$FBCTESTS_JOBS' FBCTESTS_UNIT_ARGS='$FBCTESTS_UNIT_ARGS' /usr/local/bin/bash -s" <<'EOF'
+			"TIKO_PACKAGE_ONLY='$tiko_package_only' FBCTESTS_JOBS='$FBCTESTS_JOBS' FBCTESTS_UNIT_ARGS='$FBCTESTS_UNIT_ARGS' /usr/local/bin/bash -s" <<'EOF'
 set -euo pipefail
 
 log=/work/freebasic-freebsd-test.log
@@ -1250,6 +1320,118 @@ EOF
 	scp_from_guest "$key" "$port" "/work/freebasic-freebsd-test.log" "$LOG_DIR/"
 	scp_from_guest "$key" "$port" "/work/exampleageddon/report.md" "$vm_dir/exampleageddon-report.md"
 	scp_from_guest "$key" "$port" "/work/exampleageddon/results.csv" "$vm_dir/exampleageddon-results.csv"
+}
+
+test_tiko_package_in_vm() {
+	local vm_dir="$1"
+	local key="$vm_dir/id_ed25519"
+	local port="$2"
+	local package_dir="$TIKO_PACKAGE_DIR"
+	local archive_remote archive_name marker_path
+
+	[ -d "$TIKO_ROOT" ] || die "TIKO_ROOT is not a directory: $TIKO_ROOT"
+	[ -f "$TIKO_ROOT/src/tiko.bas" ] || die "TIKO_ROOT does not contain src/tiko.bas"
+	msg "Building, packaging, installing, and F5-testing Tiko on FreeBSD"
+	mkdir -p "$package_dir/evidence"
+	if [ "$TIKO_ONLY" -eq 1 ] && \
+		{ [ "$REUSE_VM" -eq 0 ] || [ "${INSTALL_FBC_PACKAGE:-0}" -eq 1 ]; }; then
+		local package_basename
+		package_basename="$(basename "$PACKAGE_FILE")"
+		ssh_guest "$key" "$port" "mkdir -p /work/tiko-fbc-package"
+		scp_to_guest "$key" "$port" "$PACKAGE_FILE" "/work/tiko-fbc-package/$package_basename"
+		ssh_guest "$key" "$port" \
+			"su -m root -c 'env ASSUME_ALWAYS_YES=yes pkg install -y /work/tiko-fbc-package/$package_basename'"
+	fi
+	ssh_guest "$key" "$port" \
+		"rm -rf /work/tiko-source && mkdir -p /work/tiko-source && chown freebsd:freebsd /work/tiko-source"
+	rsync -a --delete \
+		--exclude='.git/' --exclude='bin/' --exclude='toolchains/' \
+		--exclude='screenshots/' --exclude='tests/' --exclude='tools/' \
+		-e "$(rsync_ssh "$key" "$port")" \
+		"$TIKO_ROOT/" "$GUEST_USER@127.0.0.1:/work/tiko-source/"
+	scp_to_guest "$key" "$port" \
+		"$ROOT/build_scripts/tiko-patches/package-bsd-native.py" "/work/package-tiko.py"
+	scp_to_guest "$key" "$port" \
+		"$ROOT/build_scripts/tiko-patches/test-linux-f5.sh" "/work/test-tiko-f5.sh"
+
+	if ! ssh_guest "$key" "$port" '/usr/local/bin/bash -s' <<'EOF'
+set -euo pipefail
+
+cd /work/tiko-source
+./_compile.sh > /work/tiko-build.log 2>&1
+mkdir -p /work/tiko-package
+/usr/local/bin/python3.12 /work/package-tiko.py \
+	--source-root /work/tiko-source \
+	--output-dir /work/tiko-package \
+	--os freebsd \
+	--release 15.1-RELEASE \
+	--arch x86_64
+
+archive="$(find /work/tiko-package -maxdepth 1 -type f \
+    -name 'tiko-editor-*.pkg' -print | head -n 1)"
+[ -n "$archive" ] || { echo "native Tiko package was not created" >&2; exit 1; }
+su -m root -c "pkg add -f '$archive'"
+
+export TIKO_APP=/usr/local/bin/tiko-editor
+export TIKO_DEFAULT_SETTINGS=/usr/local/lib/tiko-editor/tiko_native.ini
+export TIKO_TEST_OUTPUT=/work/tiko-package/evidence
+export TIKO_TEST_CONFIG_HOME=/tmp/tiko-test-config
+export TIKO_TEST_HOME=/tmp/tiko-test-home
+export TIKO_PYTHON_BIN=/usr/local/bin/python3.12
+export TIKO_TARGET_LABEL=vm:freebsd:15.1-RELEASE:x86_64
+export TIKO_TEST_WAIT_SECONDS=300
+bash /work/test-tiko-f5.sh
+EOF
+	then
+		scp_from_guest "$key" "$port" /work/tiko-build.log "$package_dir/" || true
+		tail -n 160 "$package_dir/tiko-build.log" >&2 2>/dev/null || true
+		die "FreeBSD Tiko build, install, or F5 qualification failed"
+	fi
+
+	archive_remote="$(ssh_guest "$key" "$port" \
+		"find /work/tiko-package -maxdepth 1 -type f -name 'tiko-editor-*.pkg' -print | head -n 1")"
+	[ -n "$archive_remote" ] || die "FreeBSD Tiko archive path was not returned"
+	archive_name="$(basename "$archive_remote")"
+	scp_from_guest "$key" "$port" "$archive_remote" "$package_dir/"
+	scp_from_guest "$key" "$port" "$archive_remote.sha256" "$package_dir/"
+	scp_from_guest "$key" "$port" /work/tiko-build.log "$package_dir/"
+	for evidence_name in F5-results.txt console-result.txt console-window-check.txt \
+		gui-result.txt gui-window-check.txt freebasic-version.txt console.bas gui.bas \
+		console-editor.log gui-editor.log xvfb.log; do
+		scp_from_guest "$key" "$port" \
+			"/work/tiko-package/evidence/$evidence_name" "$package_dir/evidence/"
+	done
+
+	marker_path="$ROOT/out/tiko/logs/vm-success/vm__freebsd__15.1-RELEASE__x86_64.json"
+	mkdir -p "$(dirname "$marker_path")"
+	python3 - "$ROOT" "$package_dir/$archive_name" "$marker_path" <<'PYTHON'
+import hashlib
+import json
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+archive = Path(sys.argv[2]).resolve()
+marker = Path(sys.argv[3])
+digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+checksum = archive.with_suffix(archive.suffix + ".sha256")
+if not checksum.is_file() or digest not in checksum.read_text(encoding="ascii"):
+	raise SystemExit("FreeBSD Tiko package checksum verification failed")
+evidence = archive.parent / "evidence"
+required = ("F5-results.txt", "console-result.txt", "console-window-check.txt",
+	"gui-result.txt", "gui-window-check.txt")
+missing = [name for name in required if not (evidence / name).is_file()]
+if missing:
+	raise SystemExit("missing FreeBSD Tiko evidence: " + ", ".join(missing))
+marker.write_text(json.dumps({
+	"target": "vm:freebsd:15.1-RELEASE:x86_64",
+	"image": "FreeBSD 15.1-RELEASE amd64 VM",
+	"archive": str(archive.relative_to(root)),
+	"sha256": digest,
+	"completed_utc": datetime.now(timezone.utc).isoformat(),
+}, indent=2) + "\n", encoding="utf-8")
+PYTHON
 }
 
 verify_audio_capture() {
@@ -1325,9 +1507,14 @@ PY
 archive_results() {
 	local pkg="$1"
 	local base
+	local archive_path
 
 	mkdir -p "$ARCHIVE_DIR"
-	cp -f "$pkg" "$ARCHIVE_DIR/"
+	base="$(basename "$pkg")"
+	archive_path="$ARCHIVE_DIR/$base"
+	if [ ! -f "$archive_path" ] || [ ! "$pkg" -ef "$archive_path" ]; then
+		cp -f "$pkg" "$ARCHIVE_DIR/"
+	fi
 
 	for log in "$LOG_DIR"/freebasic-freebsd-*.log; do
 		[ -f "$log" ] || continue
@@ -1344,7 +1531,6 @@ archive_results() {
 		cp -f "$RUN_DIR/freebsd/exampleageddon-results.csv" "$ARCHIVE_DIR/"
 	fi
 
-	base="$(basename "$pkg")"
 	(
 		cd "$ARCHIVE_DIR"
 		sha256sum "$base" > SHA256SUMS
@@ -1367,7 +1553,9 @@ main() {
 
 	msg "FreeBSD VM ports: ssh=$SSH_PORT vnc=127.0.0.1:$VNC_DISPLAY"
 
-	download_image
+	if [ "$REUSE_VM" -eq 0 ]; then
+		download_image
+	fi
 
 	if [ "$REUSE_VM" -eq 0 ]; then
 		rm -rf "$RUN_DIR"
@@ -1388,6 +1576,25 @@ main() {
 		vm_dir="$(prepare_vm)"
 	fi
 
+	if [ "$TIKO_ONLY" -eq 1 ]; then
+		pkg="$PACKAGE_FILE"
+		if [ "$REUSE_VM" -eq 0 ] || [ "${INSTALL_GUEST_TOOLS:-0}" -eq 1 ]; then
+			install_guest_tools "$vm_dir/id_ed25519" "$SSH_PORT"
+		fi
+		test_tiko_package_in_vm "$vm_dir" "$SSH_PORT"
+		stop_vm "$vm_dir"
+		archive_results "$pkg"
+		if [ "$KEEP_VM" -eq 0 ]; then
+			rm -rf "$RUN_DIR"
+		fi
+		msg "FreeBSD Tiko package and F5 qualification completed"
+		echo "FreeBASIC package: $pkg"
+		echo "Archive: $ARCHIVE_DIR"
+		echo "Tiko package directory: $TIKO_PACKAGE_DIR"
+		echo "Tiko build log: $TIKO_PACKAGE_DIR/tiko-build.log"
+		return 0
+	fi
+
 	if [ "$TEST_ONLY" -eq 1 ]; then
 		pkg="$PACKAGE_FILE"
 	else
@@ -1397,6 +1604,9 @@ main() {
 	fi
 
 	test_package_in_vm "$vm_dir" "$SSH_PORT" "$pkg"
+	if [ -n "$TIKO_ROOT" ]; then
+		test_tiko_package_in_vm "$vm_dir" "$SSH_PORT"
+	fi
 	stop_vm "$vm_dir"
 	verify_audio_capture "$vm_dir/freebasic-freebsd-audio.wav" "$LOG_DIR/freebasic-freebsd-audio.log"
 	archive_results "$pkg"
