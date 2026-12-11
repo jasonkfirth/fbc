@@ -58,6 +58,11 @@ page's content has not changed, `SCREENSYNC` waits behind the queued present
 instead of submitting a second swap. If new visible writes arrive first,
 `SCREENSYNC` still queues and waits for a fresh presentation.
 
+`FBGFX3_QUEUE_CAPACITY` sets the command queue size when opening a graphics
+mode. It accepts 1024 through 8192 entries and defaults to 8192 if omitted
+or invalid. A smaller queue bounds the work ahead of a synchronous command.
+It can also split large draw batches and make producers wait more often.
+
 ## OpenGL implementation
 
 All these units operate on one render-thread-owned `FB_GFX3_OPENGL_STATE`:

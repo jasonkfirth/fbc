@@ -184,6 +184,26 @@ static int api_log_level(void)
 	return FB_GFX3_LOG_WARNING;
 }
 
+static size_t api_queue_capacity(void)
+{
+	const size_t default_capacity = 8192;
+	const char *value = getenv("FBGFX3_QUEUE_CAPACITY");
+	char *end;
+	unsigned long capacity;
+
+	if ((value == NULL) || (value[0] < '0') || (value[0] > '9'))
+		return default_capacity;
+	capacity = strtoul(value, &end, 10);
+	/*
+		Keep enough slots for useful batches and preserve the default
+		memory bound. Overflow from strtoul also exceeds this range.
+	*/
+	if ((*end != '\0') || (capacity < 1024) ||
+	    (capacity > default_capacity))
+		return default_capacity;
+	return (size_t)capacity;
+}
+
 static void api_tls_destructor(void *data)
 {
 	FB_GFXCTX *runtime_context = (FB_GFXCTX *)data;
@@ -401,7 +421,7 @@ static int api_screen_res(int width, int height, int depth, int page_count,
 		bounded memory use while allowing one complete busy frame to reach the
 		backend as a single submission run.
 	*/
-	config.queue_capacity = 8192;
+	config.queue_capacity = api_queue_capacity();
 	config.resource_capacity = (size_t)page_count + 64;
 	config.log_level = api_log_level();
 	requested_driver = fb_gfx3_backend_requested_name();
