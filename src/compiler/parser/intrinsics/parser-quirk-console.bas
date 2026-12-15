@@ -89,7 +89,7 @@ function cWidthStmt(byval isfunc as integer) as ASTNODE ptr
 	dim as ASTNODE ptr fnum, width_arg, height_arg, dev_name
 	dim as integer checkrprnt
 
-	function = NULL
+	dim as ASTNODE ptr width_call = NULL
 
 	'' WIDTH
 	lexSkipToken( LEXCHECK_POST_SUFFIX )
@@ -116,12 +116,12 @@ function cWidthStmt(byval isfunc as integer) as ASTNODE ptr
 		dev_name = astNewCONSTstr( "LPT1:" )
 		hMatchExpressionEx( width_arg, FB_DATATYPE_INTEGER )
 
-		function = rtlWidthDev( dev_name, width_arg, isfunc )
+		width_call = rtlWidthDev( dev_name, width_arg, isfunc )
 
 	elseif( hMatch( CHAR_SHARP ) ) then
 		' fb_WidthFile
 
-		hMatchFileNumberExpression( fnum, FB_DATATYPE_INTEGER )
+		fnum = hFileNumberExpression( )
 
 		if( hMatch( CHAR_COMMA ) ) then
 			hMatchExpressionEx( width_arg, FB_DATATYPE_INTEGER )
@@ -129,13 +129,13 @@ function cWidthStmt(byval isfunc as integer) as ASTNODE ptr
 			width_arg = astNewCONSTi( -1 )
 		end if
 
-		function = rtlWidthFile( fnum, width_arg, isfunc )
+		width_call = rtlWidthFile( fnum, width_arg, isfunc )
 
 	elseif( hMatch( CHAR_COMMA ) ) then
 		' fb_WidthScreen
 		width_arg = astNewCONSTi( -1 )
 		hMatchExpressionEx( height_arg, FB_DATATYPE_INTEGER )
-		function = rtlWidthScreen( width_arg, height_arg, isfunc )
+		width_call = rtlWidthScreen( width_arg, height_arg, isfunc )
 
 	else
 		hMatchExpressionEx( dev_name, FB_DATATYPE_STRING )
@@ -146,7 +146,7 @@ function cWidthStmt(byval isfunc as integer) as ASTNODE ptr
 			else
 				width_arg = astNewCONSTi( -1 )
 			end if
-			function = rtlWidthDev( dev_name, width_arg, isfunc )
+			width_call = rtlWidthDev( dev_name, width_arg, isfunc )
 
 		else
 			' fb_WidthScreen
@@ -158,7 +158,7 @@ function cWidthStmt(byval isfunc as integer) as ASTNODE ptr
 			else
 				height_arg = astNewCONSTi( -1 )
 			end if
-			function = rtlWidthScreen( width_arg, height_arg, isfunc )
+			width_call = rtlWidthScreen( width_arg, height_arg, isfunc )
 
 		end if
 	end if
@@ -167,6 +167,7 @@ function cWidthStmt(byval isfunc as integer) as ASTNODE ptr
 		'' ')'
 		hMatchRPRNT( )
 	end if
+	return width_call
 
 end function
 

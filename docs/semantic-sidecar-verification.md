@@ -100,10 +100,10 @@ make -j6 compiler-semantic-model-test compiler-semantic-model-smoke \
 make compiler-semantic-corpus-test
 ```
 
-For retained corpus evidence:
+To retain corpus evidence, run the local OMA script:
 
 ```sh
-python3 build_scripts/test-compiler-semantic-corpus.py --fbc bin/fbc \
+python3 local_build_scripts/test-compiler-semantic-corpus.py --fbc bin/fbc \
     --output out/semantic-audit-new
 ```
 

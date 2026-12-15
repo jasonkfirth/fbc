@@ -38,91 +38,76 @@ declare sub fbSemanticModelExportBinding _
 	)
 
 '':::::
+private sub hIfLineNumber( byref stk as FB_CMPSTMTSTK )
+	dim as LEX_LOCATION semantic_site = lexGetCurrentLocation( )
+	dim as FBSYMBOL ptr l = symbLookupByNameAndClass _
+		( _
+			symbGetCurrentNamespc( ), _
+			lexGetText( ), _
+			FB_SYMBCLASS_LABEL, _
+			FALSE, _
+			FALSE _
+		)
+	if( l = NULL ) then
+		l = symbAddLabel( lexGetText( ), FB_SYMBOPT_CREATEALIAS )
+	end if
+
+	fbSemanticModelExportBinding(l, semantic_site, FALSE)
+	fbSemanticModelIfTransfer(stk.semantic_identity, l)
+	lexSkipToken( )
+
+	astAdd( astNewBRANCH( AST_OP_JMP, l ) )
+end sub
+
 ''SingleIfStatement=  !(COMMENT|NEWLINE|STATSEP) NUM_LIT | Statement*)
 ''                    (ELSE NUM_LIT | Statement*)?
 ''
-private sub hIfSingleLine(byval stk as FB_CMPSTMTSTK ptr)
-	dim as LEX_LOCATION semantic_site
-
+private sub hIfSingleLine( byref stk as FB_CMPSTMTSTK )
 	'' NUM_LIT | Statement*
 	if( lexGetClass( ) = FB_TKCLASS_NUMLITERAL ) then
-		semantic_site = lexGetCurrentLocation( )
-		dim as FBSYMBOL ptr l = symbLookupByNameAndClass _
-			( _
-				symbGetCurrentNamespc( ), _
-				lexGetText( ), _
-				FB_SYMBCLASS_LABEL, _
-				FALSE, _
-				FALSE _
-			)
-		if( l = NULL ) then
-			l = symbAddLabel( lexGetText( ), FB_SYMBOPT_CREATEALIAS )
-		end if
-
-		fbSemanticModelExportBinding(l, semantic_site, FALSE)
-		fbSemanticModelIfTransfer(stk->semantic_identity, l)
-		lexSkipToken( )
-
-		astAdd( astNewBRANCH( AST_OP_JMP, l ) )
+		hIfLineNumber( stk )
 	else
 		cStatement()
 	end if
 
 	'' (ELSE Statement*)?
 	if( lexGetToken( ) = FB_TK_ELSE ) then
-		fbSemanticModelIfNext(stk->semantic_identity, "else")
+		fbSemanticModelIfNext(stk.semantic_identity, "else")
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
 
 		'' end scope
-		if( stk->scopenode <> NULL ) then
-			astScopeEnd( stk->scopenode )
-			stk->scopenode = NULL
+		if( stk.scopenode <> NULL ) then
+			astScopeEnd( stk.scopenode )
+			stk.scopenode = NULL
 		end if
 
 		'' exit if stmt
-		astAdd( astNewBRANCH( AST_OP_JMP, stk->if.endlabel ) )
+		astAdd( astNewBRANCH( AST_OP_JMP, stk.if.endlabel ) )
 
 		'' emit next label
-		astAdd( astNewLABEL( stk->if.nxtlabel ) )
+		astAdd( astNewLABEL( stk.if.nxtlabel ) )
 
 		'' NUM_LIT | Statement*
 		if( lexGetClass( ) = FB_TKCLASS_NUMLITERAL ) then
-			semantic_site = lexGetCurrentLocation( )
-			dim as FBSYMBOL ptr l = symbLookupByNameAndClass _
-				( _
-					symbGetCurrentNamespc( ), _
-					lexGetText( ), _
-					FB_SYMBCLASS_LABEL, _
-					FALSE, _
-					FALSE _
-				)
-			if( l = NULL ) then
-				l = symbAddLabel( lexGetText( ), FB_SYMBOPT_CREATEALIAS )
-			end if
-
-			fbSemanticModelExportBinding(l, semantic_site, FALSE)
-			fbSemanticModelIfTransfer(stk->semantic_identity, l)
-			lexSkipToken( )
-
-			astAdd( astNewBRANCH( AST_OP_JMP, l ) )
+			hIfLineNumber( stk )
 		else
 
 			'' begin scope
-			stk->scopenode = astScopeBegin( )
+			stk.scopenode = astScopeBegin( )
 
 			'' Statement
 			cStatement()
 		end if
 
 		'' emit end label
-		astAdd( astNewLABEL( stk->if.endlabel ) )
+		astAdd( astNewLABEL( stk.if.endlabel ) )
 	else
 		'' emit next label
-		astAdd( astNewLABEL( stk->if.nxtlabel ) )
+		astAdd( astNewLABEL( stk.if.nxtlabel ) )
 	end if
 
 	'' END IF? -- added to make complex macros easier to be written
-	fbSemanticModelIfEnd(stk->semantic_identity)
+	fbSemanticModelIfEnd(stk.semantic_identity)
 	select case lexGetToken( )
 	case FB_TK_END
 		if( lexGetLookAhead( 1 ) = FB_TK_IF ) then
@@ -135,12 +120,12 @@ private sub hIfSingleLine(byval stk as FB_CMPSTMTSTK ptr)
 	end select
 
 	'' end scope
-	if( stk->scopenode <> NULL ) then
-		astScopeEnd( stk->scopenode )
+	if( stk.scopenode <> NULL ) then
+		astScopeEnd( stk.scopenode )
 	end if
 
 	'' pop from stmt stack
-	cCompStmtPop( stk )
+	cCompStmtPop( @stk )
 end sub
 
 '' IfStmtBegin  =  IF Expression THEN (BlockIfStatement | SingleIfStatement) .
@@ -188,7 +173,7 @@ sub cIfStmtBegin( )
 	'' GOTO?
 	if( lexGetToken( ) = FB_TK_GOTO ) then
 		fbSemanticModelIfBegin(stk->semantic_identity, TRUE)
-		hIfSingleLine( stk )
+		hIfSingleLine( *stk )
 		return
 	end if
 
@@ -225,7 +210,7 @@ sub cIfStmtBegin( )
 		stk->if.issingle = FALSE
 	else
 		stk->if.issingle = TRUE
-		hIfSingleLine( stk )
+		hIfSingleLine( *stk )
 	end if
 end sub
 

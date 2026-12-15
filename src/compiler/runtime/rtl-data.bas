@@ -30,7 +30,7 @@
 #include once "tooling/semantic-data.bi"
 
 '' globals
-	dim shared as FB_RTL_PROCDEF funcdata( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata( 0 to ... ) = _
 	{ _
 		/' sub fb_DataRestore( byval labeladdr as FB_DATADESC ptr ) '/ _
 		( _
@@ -307,8 +307,8 @@ function rtlDataRestore _
 	( _
 		byval label as FBSYMBOL ptr, _
 		byval afternode as ASTNODE ptr, _
-		byval canprofile as integer = TRUE, _
-		byval semantic_statement as longint = 0 _
+		byval canprofile as integer, _
+		byval semantic_statement as longint _
 	) as integer
 
 	dim as ASTNODE ptr proc = any, expr = any

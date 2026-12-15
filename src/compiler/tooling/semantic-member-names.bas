@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - original member declaration names
 '' File: tooling/semantic-member-names.bas
+'' The module owns the count of accepted member spellings. Reset it before the
+'' next symbol export.
 '' Purpose: Preserve accepted field/constant case before symbol canonicalization.
 '' Responsibilities: Native UDT ownership, source/macro origins and module counts.
 '' This file intentionally does NOT contain: a parser, layout changes or naming policy.
@@ -36,12 +38,17 @@ sub fbSemanticModelMemberDeclarationSpelling _
 
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
 	if( fbSemanticModelMacroProvenanceEnabled( ) = FALSE ) then exit sub
-	if( lex.ctx->semantic_probe or (sym = NULL) or (spelling = NULL) ) then exit sub
+	if( lex.ctx = NULL ) then exit sub
+	if( lex.ctx->semantic_probe ) then exit sub
+	if( sym = NULL ) then exit sub
+	if( spelling = NULL ) then exit sub
 	if( (sym->class <> FB_SYMBCLASS_FIELD) and (sym->class <> FB_SYMBCLASS_CONST) ) then exit sub
+	if( symbGetSymbtb(sym) = NULL ) then exit sub
 	dim as FBSYMBOL ptr parent = symbGetParent(sym)
 	if( parent = NULL ) then exit sub
 	if( parent->class <> FB_SYMBCLASS_STRUCT ) then exit sub
-	if( (len(*spelling) < 1) or (len(*spelling) > FB_MAXNAMELEN) or _
+	dim as integer namelen = len(*spelling)
+	if( (namelen < 1) orelse (namelen > FB_MAXNAMELEN) orelse (symbGetName(sym) = NULL) orelse _
 	    (ucase(*spelling) <> ucase(*symbGetName(sym))) ) then
 		fbSemanticModelFailAt("invalid member declaration spelling")
 		exit sub
@@ -49,7 +56,7 @@ sub fbSemanticModelMemberDeclarationSpelling _
 	dim as longint symbolid = fbSemanticModelSymbolId(sym)
 	dim as longint statement = fbSemanticModelCurrentStatement( )
 	dim as longint sourceid = fbSemanticModelCurrentSource( )
-	if( (symbolid = 0) or (statement = 0) or (sourceid = 0) ) then
+	if( (symbolid = 0) orelse (statement = 0) orelse (sourceid = 0) ) then
 		fbSemanticModelFailAt("unavailable member declaration spelling ownership")
 		exit sub
 	end if

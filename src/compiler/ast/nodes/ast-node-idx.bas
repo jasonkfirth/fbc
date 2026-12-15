@@ -29,6 +29,7 @@
 #include once "ast/ast.bi"
 
 function astNewIDX( byval var_ as ASTNODE ptr, byval idx as ASTNODE ptr ) as ASTNODE ptr
+	if( var_ = NULL ) then return NULL
 	assert( astIsVAR( var_ ) )
 
 	'' alloc new node
@@ -40,21 +41,26 @@ function astNewIDX( byval var_ as ASTNODE ptr, byval idx as ASTNODE ptr ) as AST
 	n->idx.mult = 1
 	n->idx.ofs = 0
 
-	function = n
+	return n
 end function
 
-function astLoadIDX( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadIDX( byref n as ASTNODE ) as IRVREG ptr
 	dim as ASTNODE ptr var_ = any, idx = any
 	dim as IRVREG ptr vidx = any, vr = NULL
 	dim as FBSYMBOL ptr s = any
 	dim as longint ofs = any
 
-	var_ = n->r
+	var_ = n.r
 	if( var_ = NULL ) then
 		return NULL
 	end if
 
-	idx = n->l
+	if( var_->sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+
+	idx = n.l
 	if( idx <> NULL ) then
 		vidx = astLoad( idx )
 	else
@@ -67,7 +73,7 @@ function astLoadIDX( byval n as ASTNODE ptr ) as IRVREG ptr
 
 		symbSetIsAccessed( s )
 
-		ofs = n->idx.ofs
+		ofs = n.idx.ofs
 		if( symbGetIsDynamic( s ) = FALSE ) then
 			ofs += symbGetArrayDiff( s ) + symbGetOfs( s ) + var_->var_.ofs
 		else
@@ -80,18 +86,18 @@ function astLoadIDX( byval n as ASTNODE ptr ) as IRVREG ptr
 				irEmitLOAD( vidx )
 			end if
 
-			vr = irAllocVRIDX( astGetFullType( n ), n->subtype, s, ofs, n->idx.mult, vidx )
+			vr = irAllocVRIDX( n.dtype, n.subtype, s, ofs, n.idx.mult, vidx )
 		else
-			vr = irAllocVRVAR( astGetFullType( n ), n->subtype, s, ofs )
+			vr = irAllocVRVAR( n.dtype, n.subtype, s, ofs )
 		end if
 
-		vr->vector = n->vector
+		vr->vector = n.vector
 	end if
 
 	astDelNode( idx )
 	astDelNode( var_ )
 
-	function = vr
+	return vr
 end function
 
 '' end of ast/nodes/ast-node-idx.bas

@@ -1,5 +1,6 @@
 '' Project: FreeBASIC C backend
 '' File: backend/c/c-thread-callbacks.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Call static typed thread workers through the runtime callback ABI.
 '' Responsibilities: Own per-unit adapter names and retain typed worker calls.
 '' This file intentionally does NOT allocate thread contexts or change user pointers.

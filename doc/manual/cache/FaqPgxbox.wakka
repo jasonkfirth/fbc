@@ -51,9 +51,11 @@ files.  The source tree includes build and test scripts for emulator-based
 smoke tests where they are available.
 
 
-{{fbdoc item="back" value="FaqToc|FAQ Table of Contents"}}
 {{fbdoc item="see"}}
-	[[DevBuildXbox|Compiling FB for Xbox]]
-	[[KeyPgDdfbxbox|__FB_XBOX__]]
+	- [[DevBuildXbox|Compiling FB for Xbox]]
+	- ##[[KeyPgDdfbxbox|__FB_XBOX__]]##
+	- [[FaqPgjs|JavaScript target FAQ]]
+	- [[FaqPgwii|Wii port FAQ]]
+	- [[FaqPgandroid|Android port FAQ]]
+{{fbdoc item="back" value="DocToc|Table of Contents"}}
 ----
-{{fbdoc item="back" value="CatPgFaq|FAQ Pages"}}

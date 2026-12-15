@@ -2,6 +2,8 @@
 '' -----------------------------------------
 ''
 '' File: backend/llvm/ir-llvm-debug.bi
+'' Private implementation include for ir-llvm.bas.
+'' Ownership: The module owns the metadata buffer until final emission.
 ''
 '' Purpose:
 ''     Describe BASIC source files, procedures, locations and variables to LLVM.
@@ -36,8 +38,8 @@ private function hDbgRef( byval id as integer ) as string
 end function
 
 private sub hDbgWrite( byref line_text as const string )
-	hAppendOutputBuffer( @llvm_dbg.records, strptr( line_text ), len( line_text ) )
-	hAppendOutputBuffer( @llvm_dbg.records, strptr( NEWLINE ), len( NEWLINE ) )
+	hAppendOutputBuffer( @llvm_dbg.records, strptr( line_text ), cuint(len( line_text )) )
+	hAppendOutputBuffer( @llvm_dbg.records, strptr( NEWLINE ), cuint(len( NEWLINE )) )
 end sub
 
 private function hDbgRecord( byref definition as const string, byval unique as integer = FALSE ) as integer
@@ -129,7 +131,7 @@ private sub hDbgLocation( )
 	    ", scope: " + hDbgRef( scope_id ) + ")" )
 end sub
 
-declare function hDbgStorageType( byval sym as FBSYMBOL ptr ) as integer
+declare function hDbgStorageType( byref sym as FBSYMBOL ) as integer
 
 private function hDbgRecordType( byval subtype as FBSYMBOL ptr ) as integer
 	if( subtype = NULL ) then return 0
@@ -151,7 +153,7 @@ private function hDbgRecordType( byval subtype as FBSYMBOL ptr ) as integer
 	while( fld )
 		if( (symbGetName( fld ) <> NULL) andalso (symbIsBitfield( fld ) = FALSE) andalso _
 		    (symbIsDescriptor( fld ) = FALSE) ) then
-			var type_id = hDbgStorageType( fld )
+			var type_id = hDbgStorageType( *fld )
 			if( type_id > 0 ) then
 				var member_id = hDbgRecord( "!DIDerivedType(tag: DW_TAG_member, name: " + _
 				    hDbgQuote( *symbGetName( fld ) ) + ", scope: " + hDbgRef( record_id ) + _
@@ -168,7 +170,7 @@ private function hDbgRecordType( byval subtype as FBSYMBOL ptr ) as integer
 	var display_name = ""
 	if( symbGetName( subtype ) ) then display_name = *symbGetName( subtype )
 	hDbgWrite( hDbgRef( record_id ) + " = distinct !DICompositeType(tag: " + tag_name + _
-	    ", name: " + hDbgQuote( display_name ) + ", size: " & (subtype->lgt * 8) & _
+	    ", name: " + hDbgQuote( display_name ) + ", size: " & (subtype->lgt * LLVM_BITS_PER_BYTE) & _
 	    ", elements: " + hDbgRef( hDbgRecord( members + "}" ) ) + ")" )
 	return record_id
 end function
@@ -200,54 +202,54 @@ private function hDbgType( byval dtype as integer, byval subtype as FBSYMBOL ptr
 	    ", size: " & typeGetBits( dtype ) & ", encoding: " + type_encoding + ")" )
 end function
 
-private function hDbgStorageType( byval sym as FBSYMBOL ptr ) as integer
-	if( symbIsDynamic( sym ) ) then return 0
-	var dtype = symbGetType( sym )
-	var type_id = hDbgType( dtype, symbGetSubtype( sym ) )
+private function hDbgStorageType( byref sym as FBSYMBOL ) as integer
+	if( symbIsDynamic( @sym ) ) then return 0
+	var dtype = symbGetType( @sym )
+	var type_id = hDbgType( dtype, symbGetSubtype( @sym ) )
 	if( type_id = 0 ) then return 0
-	var dims = symbGetArrayDimensions( sym )
+	var dims = symbGetArrayDimensions( @sym )
 	if( dims = 0 ) then
 		'' These fields occupy more than one code unit, even without BASIC
 		'' array dimensions. Their debugger representation needs a string type.
 		if( (dtype = FB_DATATYPE_CHAR orelse dtype = FB_DATATYPE_WCHAR) andalso _
-		    symbGetSizeOf( sym ) > typeGetSize( dtype ) ) then return 0
+		    symbGetSizeOf( @sym ) > typeGetSize( dtype ) ) then return 0
 		return type_id
 	end if
 	if( dims < 0 ) then return 0
 	var ranges = "!{"
 	for i as integer = 0 to dims - 1
-		var lower = symbArrayLbound( sym, i )
-		var count = symbArrayUbound( sym, i ) - lower + 1
+		var lower = symbArrayLbound( @sym, i )
+		var count = symbArrayUbound( @sym, i ) - lower + 1
 		if( i > 0 ) then ranges += ", "
 		ranges += hDbgRef( hDbgRecord( "!DISubrange(count: " & count & ", lowerBound: " & lower & ")" ) )
 	next
 	return hDbgRecord( "!DICompositeType(tag: DW_TAG_array_type, baseType: " + hDbgRef( type_id ) + _
-	    ", size: " & (symbGetRealSize( sym ) * 8) & _
+	    ", size: " & (symbGetRealSize( @sym ) * LLVM_BITS_PER_BYTE) & _
 	    ", elements: " + hDbgRef( hDbgRecord( ranges + "}" ) ) + ")" )
 end function
 
-private function hDbgProcBegin( byval proc as FBSYMBOL ptr ) as string
+private function hDbgProcBegin( byref proc as FBSYMBOL ) as string
 	if( llvm_dbg.unit_id = 0 ) then return ""
-	var filename = symbGetProcIncFile( proc )
+	var filename = symbGetProcIncFile( @proc )
 	if( filename = NULL ) then filename = @env.inf.name
 	llvm_dbg.proc_file = hDbgFile( filename )
-	llvm_dbg.proc_line = proc->proc.ext->dbg.iniline
+	llvm_dbg.proc_line = proc.proc.ext->dbg.iniline
 	if( llvm_dbg.proc_line < 1 ) then llvm_dbg.proc_line = 1
 	llvm_dbg.file_id = llvm_dbg.proc_file
 	llvm_dbg.line_number = 0
 	llvm_dbg_depth = 0
 
-	var types = "!{" + hDbgRef( hDbgType( symbGetType( proc ), symbGetSubtype( proc ) ) )
-	var param = symbGetProcHeadParam( proc )
+	var types = "!{" + hDbgRef( hDbgType( symbGetType( @proc ), symbGetSubtype( @proc ) ) )
+	var param = symbGetProcHeadParam( @proc )
 	while( param )
 		types += ", " + hDbgRef( hDbgType( symbGetType( param ), symbGetSubtype( param ) ) )
 		param = param->next
 	wend
 	var type_id = hDbgRecord( "!DISubroutineType(types: " + hDbgRef( hDbgRecord( types + "}" ) ) + ")" )
-	var display_name = *symbGetMangledName( proc )
-	if( symbGetName( proc ) ) then display_name = *symbGetName( proc )
+	var display_name = *symbGetMangledName( @proc )
+	if( symbGetName( @proc ) ) then display_name = *symbGetName( @proc )
 	llvm_dbg.subprogram = hDbgRecord( "distinct !DISubprogram(name: " + hDbgQuote( display_name ) + _
-	    ", linkageName: " + hDbgQuote( *symbGetMangledName( proc ) ) + _
+	    ", linkageName: " + hDbgQuote( *symbGetMangledName( @proc ) ) + _
 	    ", scope: " + hDbgRef( llvm_dbg.proc_file ) + ", file: " + hDbgRef( llvm_dbg.proc_file ) + _
 	    ", line: " & llvm_dbg.proc_line & ", type: " + hDbgRef( type_id ) + _
 	    ", spFlags: DISPFlagDefinition, unit: " + hDbgRef( llvm_dbg.unit_id ) + ")", TRUE )
@@ -283,11 +285,11 @@ private sub hDbgScopeEnd( )
 end sub
 
 private sub hDbgDeclare( byval sym as FBSYMBOL ptr, byval ordinal as integer = 0 )
-	if( llvm_dbg.subprogram = 0 ) then exit sub
+	if( (llvm_dbg.subprogram = 0) orelse (sym = NULL) ) then exit sub
 	if( symbGetName( sym ) = NULL orelse symbIsTemp( sym ) orelse _
 	    symbGetIsImplicit( sym ) orelse symbIsDescriptor( sym ) orelse _
 	    symbIsParamVarByDesc( sym ) ) then exit sub
-	var type_id = hDbgStorageType( sym )
+	var type_id = hDbgStorageType( *sym )
 	if( type_id = 0 ) then exit sub
 
 	var declaration = "!DILocalVariable(name: " + hDbgQuote( *symbGetName( sym ) )
@@ -309,10 +311,10 @@ private sub hDbgDeclare( byval sym as FBSYMBOL ptr, byval ordinal as integer = 0
 	    " " + hEmitVarName( sym ) + ", metadata " + hDbgRef( var_id ) + ", metadata " + expression + ")" )
 end sub
 
-private sub hDbgDeclareArg( byval proc as FBSYMBOL ptr, byval sym as FBSYMBOL ptr )
+private sub hDbgDeclareArg( byref proc as FBSYMBOL, byval sym as FBSYMBOL ptr )
 	if( llvm_dbg.subprogram = 0 ) then exit sub
 	var ordinal = 1
-	var param = symbGetProcHeadParam( proc )
+	var param = symbGetProcHeadParam( @proc )
 	while( param )
 		if( symbGetParamVar( param ) = sym ) then
 			hDbgDeclare( sym, ordinal )

@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-readonly-locals.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Retain pointed-to const on private pointer values and pointee reads.
 	Responsibilities: Inspect the complete optimized body before loading deletes
 	AST nodes, rejecting escaped bindings, pointee writes and mutable calls.
@@ -39,12 +40,12 @@ end sub
 
 private sub hCReadOnlyLocalsInit()
 	hCReadOnlyLocalsFinish()
-	listInit(@c_readonly_locals, 16, sizeof(CREADONLYLOCAL), LIST_FLAGS_CLEAR)
+	listInit(@c_readonly_locals, C_LOCAL_LIST_NODES, sizeof(CREADONLYLOCAL), LIST_FLAGS_CLEAR)
 	c_readonly_locals_ready = TRUE
 end sub
 
 private function hCReadOnlyLocalFind(byval sym as FBSYMBOL ptr) as CREADONLYLOCAL ptr
-	if( sym = NULL or c_readonly_locals_ready = FALSE ) then return NULL
+	if( sym = NULL orelse c_readonly_locals_ready = FALSE ) then return NULL
 	var entry = cptr(CREADONLYLOCAL ptr, listGetHead(@c_readonly_locals))
 	while( entry <> NULL )
 		if( entry->sym = sym andalso *entry->identifier = hGetCId(sym) ) then return entry
@@ -55,15 +56,15 @@ end function
 
 private function hCReadOnlyLocalCandidate(byval sym as FBSYMBOL ptr) as integer
 	if( sym = NULL orelse symbIsVar(sym) = FALSE ) then return FALSE
-	if( symbIsLocal(sym) = FALSE or symbIsParamVar(sym) or symbIsRef(sym) ) then return FALSE
+	if( symbIsLocal(sym) = FALSE orelse symbIsParamVar(sym) orelse symbIsRef(sym) ) then return FALSE
 	if( (sym->attrib and (FB_SYMBATTRIB_STATIC or FB_SYMBATTRIB_SHARED or _
 	    FB_SYMBATTRIB_PUBLIC or FB_SYMBATTRIB_COMMON or FB_SYMBATTRIB_EXTERN or _
 	    FB_SYMBATTRIB_IMPORT or FB_SYMBATTRIB_FUNCRESULT or FB_SYMBATTRIB_DESCRIPTOR)) <> 0 ) then return FALSE
 	if( symbIsExport(sym) or symbIsThreadLocal(sym) or symbIsThreadLocalC(sym) ) then return FALSE
-	if( symbGetIsTemporary(sym) or symbGetArrayDimensions(sym) <> 0 ) then return FALSE
+	if( symbGetIsTemporary(sym) orelse symbGetArrayDimensions(sym) <> 0 ) then return FALSE
 	if( symbGetTypeIniTree(sym) <> NULL ) then return FALSE
 	var dtype = symbGetFullType(sym)
-	if( typeGetPtrCnt(dtype) <> 1 or typeIsConstAt(dtype, 1) ) then return FALSE
+	if( typeGetPtrCnt(dtype) <> 1 orelse typeIsConstAt(dtype, 1) ) then return FALSE
 	select case as const typeGetDtOnly(dtype)
 	case FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR, FB_DATATYPE_BYTE, FB_DATATYPE_UBYTE
 		return TRUE
@@ -91,7 +92,7 @@ private function hCReadOnlyLocalContains(byval n as ASTNODE ptr, byval sym as FB
 		if( n->call.tmpres = sym ) then return TRUE
 		var item = n->call.strtail
 		while( item <> NULL )
-			if( item->sym = sym or hCReadOnlyLocalContains(item->srctree, sym) ) then return TRUE
+			if( item->sym = sym orelse hCReadOnlyLocalContains(item->srctree, sym) ) then return TRUE
 			item = item->prev
 		wend
 	end if
@@ -115,7 +116,7 @@ private function hCReadOnlyLocalCheck(byval n as ASTNODE ptr, byval sym as FBSYM
 		'' The loader can also materialize that slot for a converted actual.
 		var byref_argument = n->arg.mode = FB_PARAMMODE_BYREF
 		if( n->sym <> NULL andalso n->sym->class = FB_SYMBCLASS_PARAM ) then
-			byref_argument or= symbGetParamMode(n->sym) = FB_PARAMMODE_BYREF
+			byref_argument or= (symbGetParamMode(n->sym) = FB_PARAMMODE_BYREF)
 		end if
 		if( hCReadOnlyLocalContains(n->l, sym) ) then
 			if( byref_argument ) then
@@ -187,7 +188,7 @@ end function
 
 private sub hCReadOnlyLocalsBegin(byval first as ASTNODE ptr)
 	hCReadOnlyLocalsClear()
-	if( c_readonly_locals_ready = FALSE or c_local_refs_complete = FALSE ) then exit sub
+	if( c_readonly_locals_ready = FALSE orelse c_local_refs_complete = FALSE ) then exit sub
 	var n = first
 	while( n <> NULL )
 		hCReadOnlyLocalCollect(n)

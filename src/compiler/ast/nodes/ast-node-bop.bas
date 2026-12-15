@@ -37,56 +37,44 @@
 '':::::
 private function hStrLiteralConcat _
 	( _
-		byval l as ASTNODE ptr, _
-		byval r as ASTNODE ptr _
+		byref ls as FBSYMBOL, _
+		byref rs as FBSYMBOL _
 	) as ASTNODE ptr
 
-	dim as FBSYMBOL ptr s = any, ls = any, rs = any
-
-	ls = astGetSymbol( l )
-	rs = astGetSymbol( r )
+	dim as FBSYMBOL ptr s = any
 
 	'' new len = both strings - symbGetStrLength() handles the null terminator chars
-	s = symbAllocStrConst( *symbGetVarLitText( ls ) + *symbGetVarLitText( rs ), _
-	                       symbGetStrLength( ls ) + symbGetStrLength( rs ) )
+	s = symbAllocStrConst( *symbGetVarLitText( @ls ) + *symbGetVarLitText( @rs ), _
+	                       symbGetStrLength( @ls ) + symbGetStrLength( @rs ) )
 
-	function = astNewVAR( s )
-
-	astDelNode( r )
-	astDelNode( l )
+	return astNewVAR( s )
 
 end function
 
 '':::::
 private function hWstrLiteralConcat _
 	( _
-		byval l as ASTNODE ptr, _
-		byval r as ASTNODE ptr _
+		byref ls as FBSYMBOL, _
+		byref rs as FBSYMBOL _
 	) as ASTNODE ptr
 
-	dim as FBSYMBOL ptr s = any, ls = any, rs = any
+	dim as FBSYMBOL ptr s = any
 
-	ls = astGetSymbol( l )
-	rs = astGetSymbol( r )
-
-	if( symbGetType( ls ) <> FB_DATATYPE_WCHAR ) then
+	if( symbGetType( @ls ) <> FB_DATATYPE_WCHAR ) then
 		'' new len = both strings' len less the 2 null-chars
-		s = symbAllocWstrConst( wstr( *symbGetVarLitText( ls ) ) + *symbGetVarLitTextW( rs ), _
-		                        symbGetStrLength( ls ) + symbGetWstrLength( rs ) )
+		s = symbAllocWstrConst( wstr( *symbGetVarLitText( @ls ) ) + *symbGetVarLitTextW( @rs ), _
+		                        symbGetStrLength( @ls ) + symbGetWstrLength( @rs ) )
 
-	elseif( symbGetType( rs ) <> FB_DATATYPE_WCHAR ) then
-		s = symbAllocWstrConst( *symbGetVarLitTextW( ls ) + wstr( *symbGetVarLitText( rs ) ), _
-		                        symbGetWstrLength( ls ) + symbGetStrLength( rs ) )
+	elseif( symbGetType( @rs ) <> FB_DATATYPE_WCHAR ) then
+		s = symbAllocWstrConst( *symbGetVarLitTextW( @ls ) + wstr( *symbGetVarLitText( @rs ) ), _
+		                        symbGetWstrLength( @ls ) + symbGetStrLength( @rs ) )
 
 	else
-		s = symbAllocWstrConst( *symbGetVarLitTextW( ls ) + *symbGetVarLitTextW( rs ), _
-		                        symbGetWstrLength( ls ) + symbGetWstrLength( rs ) )
+		s = symbAllocWstrConst( *symbGetVarLitTextW( @ls ) + *symbGetVarLitTextW( @rs ), _
+		                        symbGetWstrLength( @ls ) + symbGetWstrLength( @rs ) )
 	end if
 
-	function = astNewVAR( s )
-
-	astDelNode( r )
-	astDelNode( l )
+	return astNewVAR( s )
 
 end function
 
@@ -130,33 +118,11 @@ private function hStrLiteralIsAscii _
 end function
 
 '':::::
-private function hWstrLiteralCanFoldCompare _
-	( _
-		byval n as ASTNODE ptr _
-	) as integer
-
-	dim as FBSYMBOL ptr s = astGetSymbol( n )
-
-	if( symbGetType( s ) = FB_DATATYPE_WCHAR ) then
-		return TRUE
-	end if
-
-	function = hStrLiteralIsAscii( symbGetVarLitText( s ) )
-end function
-
-'':::::
-private function hDosWstrLiteralCanFold _
-	( _
-		byval n as ASTNODE ptr _
-	) as integer
-
-	dim as FBSYMBOL ptr s = astGetSymbol( n )
-
-	if( symbGetType( s ) = FB_DATATYPE_WCHAR ) then
-		return TRUE
-	end if
-
-	function = hStrLiteralIsAscii( symbGetVarLitText( s ) )
+private function hWstrLiteralCanFold( byref lit as FBSYMBOL ) as integer
+	'' A narrow literal containing only ASCII can be widened without
+	'' knowing the target code page.
+	if( symbGetType( @lit ) = FB_DATATYPE_WCHAR ) then return TRUE
+	return hStrLiteralIsAscii( symbGetVarLitText( @lit ) )
 end function
 
 '':::::
@@ -192,7 +158,7 @@ private function hStrLiteralCmp _
 		return 1
 	end if
 
-	function = 0
+	return 0
 end function
 
 '':::::
@@ -296,98 +262,67 @@ private function hWstrLiteralCmp _
 		return 1
 	end if
 
-	function = 0
+	return 0
 end function
 
 '':::::
+private function hLiteralComparison( byval op as integer, byval diff as integer ) as ASTNODE ptr
+	select case as const op
+	case AST_OP_EQ
+		return astNewCONSTi( diff = 0 )
+	case AST_OP_GT
+		return astNewCONSTi( diff > 0 )
+	case AST_OP_LT
+		return astNewCONSTi( diff < 0 )
+	case AST_OP_NE
+		return astNewCONSTi( diff <> 0 )
+	case AST_OP_LE
+		return astNewCONSTi( diff <= 0 )
+	case AST_OP_GE
+		return astNewCONSTi( diff >= 0 )
+	end select
+
+	errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+	return NULL
+end function
+
 private function hStrLiteralCompare _
 	( _
 		byval op as integer, _
-		byval l as ASTNODE ptr, _
-		byval r as ASTNODE ptr _
+		byref ls as FBSYMBOL, _
+		byref rs as FBSYMBOL _
 	) as ASTNODE ptr
 
 	static as DZSTRING ltext, rtext
-	dim as integer lgt, rgt, res
+	dim as integer lgt, rgt
 
-	hStrLiteralUnescape( symbGetVarLitText( astGetSymbol( l ) ), ltext, lgt )
-	hStrLiteralUnescape( symbGetVarLitText( astGetSymbol( r ) ), rtext, rgt )
-
-	res = hStrLiteralCmp( ltext.data, lgt, rtext.data, rgt )
-
-	select case as const op
-	case AST_OP_EQ
-		res = (res = 0)
-	case AST_OP_GT
-		res = (res > 0)
-	case AST_OP_LT
-		res = (res < 0)
-	case AST_OP_NE
-		res = (res <> 0)
-	case AST_OP_LE
-		res = (res <= 0)
-	case AST_OP_GE
-		res = (res >= 0)
-	end select
-
-	function = astNewCONSTi( res )
-
-	astDelNode( r )
-	astDelNode( l )
-
+	hStrLiteralUnescape( symbGetVarLitText( @ls ), ltext, lgt )
+	hStrLiteralUnescape( symbGetVarLitText( @rs ), rtext, rgt )
+	return hLiteralComparison( op, hStrLiteralCmp( ltext.data, lgt, rtext.data, rgt ) )
 end function
 
 '':::::
-private function hWStrLiteralCompare _
+private sub hWstrLiteralDecode( byref lit as FBSYMBOL, byref text as DWSTRING, byref chars as integer )
+	if( symbGetType( @lit ) = FB_DATATYPE_WCHAR ) then
+		hWstrLiteralUnescape( symbGetVarLitTextW( @lit ), text, chars )
+	else
+		hWstrLiteralUnescapeA( symbGetVarLitText( @lit ), text, chars )
+	end if
+end sub
+
+private function hWstrLiteralCompare _
 	( _
 		byval op as integer, _
-		byval l as ASTNODE ptr, _
-		byval r as ASTNODE ptr _
+		byref ls as FBSYMBOL, _
+		byref rs as FBSYMBOL _
 	) as ASTNODE ptr
 
-	dim as FBSYMBOL ptr ls = any, rs = any
 	static as DWSTRING ltextw, rtextw
-	dim as integer lgt, rgt, res
+	dim as integer lgt, rgt
 
-	ls = astGetSymbol( l )
-	rs = astGetSymbol( r )
-
-	'' left operand not a wstring?
-	if( symbGetType( ls ) <> FB_DATATYPE_WCHAR ) then
-		hWstrLiteralUnescapeA( symbGetVarLitText( ls ), ltextw, lgt )
-	else
-		hWstrLiteralUnescape( symbGetVarLitTextW( ls ), ltextw, lgt )
-	end if
-
-	'' right operand not a wstring?
-	if( symbGetType( rs ) <> FB_DATATYPE_WCHAR ) then
-		hWstrLiteralUnescapeA( symbGetVarLitText( rs ), rtextw, rgt )
-	else
-		hWstrLiteralUnescape( symbGetVarLitTextW( rs ), rtextw, rgt )
-	end if
-
-	res = hWstrLiteralCmp( ltextw.data, lgt, rtextw.data, rgt )
-
-	select case as const op
-	case AST_OP_EQ
-		res = (res = 0)
-	case AST_OP_GT
-		res = (res > 0)
-	case AST_OP_LT
-		res = (res < 0)
-	case AST_OP_NE
-		res = (res <> 0)
-	case AST_OP_LE
-		res = (res <= 0)
-	case AST_OP_GE
-		res = (res >= 0)
-	end select
-
-	function = astNewCONSTi( res )
-
-	astDelNode( r )
-	astDelNode( l )
-
+	hWstrLiteralDecode( ls, ltextw, lgt )
+	hWstrLiteralDecode( rs, rtextw, rgt )
+	return hLiteralComparison( op, hWstrLiteralCmp( ltextw.data, lgt, rtextw.data, rgt ) )
 end function
 
 private sub hToStr(byref l as ASTNODE ptr, byref r as ASTNODE ptr)
@@ -440,7 +375,7 @@ private function hConstBop _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr, _
 		byval l as ASTNODE ptr, _
-		byval r as ASTNODE ptr _
+		byref r as const ASTNODE _
 	) as ASTNODE ptr
 
 	if( typeGetClass( l->dtype ) = FB_DATACLASS_FPOINT ) then
@@ -450,7 +385,7 @@ private function hConstBop _
 		fbHostFloatReset( )
 
 		lf = l->val.f
-		rf = r->val.f
+		rf = r.val.f
 
 		select case as const( op )
 		case AST_OP_ADD : l->val.f = lf +  rf
@@ -480,18 +415,18 @@ private function hConstBop _
 			end select
 
 	elseif ( ( typeGetDtAndPtrOnly( l->dtype ) = FB_DATATYPE_BOOLEAN ) or _
-		    ( typeGetDtAndPtrOnly( r->dtype ) = FB_DATATYPE_BOOLEAN ) ) then
+		    ( typeGetDtAndPtrOnly( r.dtype ) = FB_DATATYPE_BOOLEAN ) ) then
 		'' boolean BOP
 		select case as const( op )
-		case AST_OP_AND : l->val.i = cbool( l->val.i ) and cbool( r->val.i )
-		case AST_OP_OR  : l->val.i = cbool( l->val.i ) or  cbool( r->val.i )
-		case AST_OP_XOR : l->val.i = cbool( l->val.i ) xor cbool( r->val.i )
-		case AST_OP_EQV : l->val.i = cbool( l->val.i ) eqv cbool( r->val.i )
-		case AST_OP_IMP : l->val.i = cbool( l->val.i ) imp cbool( r->val.i )
-		case AST_OP_NE  : l->val.i = cbool( l->val.i ) <>  cbool( r->val.i )
-		case AST_OP_EQ  : l->val.i = cbool( l->val.i ) =   cbool( r->val.i )
-			case AST_OP_ANDALSO : l->val.i = cbool( l->val.i ) andalso cbool( r->val.i )
-			case AST_OP_ORELSE  : l->val.i = cbool( l->val.i ) orelse  cbool( r->val.i )
+		case AST_OP_AND : l->val.i = cbool( l->val.i ) and cbool( r.val.i )
+		case AST_OP_OR  : l->val.i = cbool( l->val.i ) or  cbool( r.val.i )
+		case AST_OP_XOR : l->val.i = cbool( l->val.i ) xor cbool( r.val.i )
+		case AST_OP_EQV : l->val.i = cbool( l->val.i ) eqv cbool( r.val.i )
+		case AST_OP_IMP : l->val.i = cbool( l->val.i ) imp cbool( r.val.i )
+		case AST_OP_NE  : l->val.i = cbool( l->val.i ) <>  cbool( r.val.i )
+		case AST_OP_EQ  : l->val.i = cbool( l->val.i ) =   cbool( r.val.i )
+			case AST_OP_ANDALSO : l->val.i = cbool( l->val.i ) andalso cbool( r.val.i )
+			case AST_OP_ORELSE  : l->val.i = cbool( l->val.i ) orelse  cbool( r.val.i )
 			case else
 				errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 			end select
@@ -499,33 +434,33 @@ private function hConstBop _
 	elseif( typeIsSigned( l->dtype ) ) then
 		'' Signed integer BOP
 		select case as const( op )
-		case AST_OP_ADD : l->val.i = l->val.i +   r->val.i
-		case AST_OP_SUB : l->val.i = l->val.i -   r->val.i
-		case AST_OP_MUL : l->val.i = l->val.i *   r->val.i
+		case AST_OP_ADD : l->val.i = l->val.i +   r.val.i
+		case AST_OP_SUB : l->val.i = l->val.i -   r.val.i
+		case AST_OP_MUL : l->val.i = l->val.i *   r.val.i
 		case AST_OP_SHL
-			assert( cunsg( r->val.i ) < typeGetBits( l->dtype ) )
+			assert( cunsg( r.val.i ) < typeGetBits( l->dtype ) )
 			'' Shifting an unsigned payload avoids signed left-shift overflow
 			'' in the C backend. Restore the same bits in the AST value slot.
-			l->val.i = clngint( cunsg( l->val.i ) shl r->val.i )
+			l->val.i = clngint( cunsg( l->val.i ) shl r.val.i )
 		case AST_OP_SHR
-			assert( cunsg( r->val.i ) < typeGetBits( l->dtype ) )
-			l->val.i = l->val.i shr r->val.i
-		case AST_OP_AND : l->val.i = l->val.i and r->val.i
-		case AST_OP_OR  : l->val.i = l->val.i or  r->val.i
-		case AST_OP_XOR : l->val.i = l->val.i xor r->val.i
-		case AST_OP_EQV : l->val.i = l->val.i eqv r->val.i
-		case AST_OP_IMP : l->val.i = l->val.i imp r->val.i
-		case AST_OP_NE  : l->val.i = l->val.i <>  r->val.i
-		case AST_OP_EQ  : l->val.i = l->val.i =   r->val.i
-		case AST_OP_GT  : l->val.i = l->val.i >   r->val.i
-		case AST_OP_LT  : l->val.i = l->val.i <   r->val.i
-		case AST_OP_LE  : l->val.i = l->val.i <=  r->val.i
-		case AST_OP_GE  : l->val.i = l->val.i >=  r->val.i
-		case AST_OP_ANDALSO : l->val.i = iif( l->val.i <> 0, r->val.i <> 0, 0 )
-		case AST_OP_ORELSE  : l->val.i = iif( l->val.i <> 0, -1, r->val.i <> 0 )
+			assert( cunsg( r.val.i ) < typeGetBits( l->dtype ) )
+			l->val.i = l->val.i shr r.val.i
+		case AST_OP_AND : l->val.i = l->val.i and r.val.i
+		case AST_OP_OR  : l->val.i = l->val.i or  r.val.i
+		case AST_OP_XOR : l->val.i = l->val.i xor r.val.i
+		case AST_OP_EQV : l->val.i = l->val.i eqv r.val.i
+		case AST_OP_IMP : l->val.i = l->val.i imp r.val.i
+		case AST_OP_NE  : l->val.i = l->val.i <>  r.val.i
+		case AST_OP_EQ  : l->val.i = l->val.i =   r.val.i
+		case AST_OP_GT  : l->val.i = l->val.i >   r.val.i
+		case AST_OP_LT  : l->val.i = l->val.i <   r.val.i
+		case AST_OP_LE  : l->val.i = l->val.i <=  r.val.i
+		case AST_OP_GE  : l->val.i = l->val.i >=  r.val.i
+		case AST_OP_ANDALSO : l->val.i = iif( l->val.i <> 0, r.val.i <> 0, 0 )
+		case AST_OP_ORELSE  : l->val.i = iif( l->val.i <> 0, -1, r.val.i <> 0 )
 		case AST_OP_INTDIV, AST_OP_MOD
 			'' Division by zero?
-			if( r->val.i = 0 ) then
+			if( r.val.i = 0 ) then
 				l->val.i = 0
 				if( astShouldShowConstErrors( ) ) then
 					errReport( FB_ERRMSG_DIVBYZERO )
@@ -541,7 +476,7 @@ private function hConstBop _
 			'' -2147483648 \ -1 = 2147483648,
 			'' which cannot be represented in a 32bit signed integer,
 			'' ditto.
-			elseif( (r->val.i = -1) and _
+			elseif( (r.val.i = -1) and _
 			        (((typeGetSize( l->dtype ) = 8) and (l->val.i = -9223372036854775808ull)) or _
 			         ((typeGetSize( l->dtype ) = 4) and (l->val.i = -2147483648u))) ) then
 				l->val.i = 0
@@ -550,11 +485,11 @@ private function hConstBop _
 				end if
 
 			elseif( op = AST_OP_INTDIV ) then
-				l->val.i = l->val.i \   r->val.i
+				l->val.i = l->val.i \   r.val.i
 			else
 				'' Integer division truncates toward zero, so this keeps the
 				'' remainder sign tied to the dividend on every host target.
-				l->val.i -= (l->val.i \ r->val.i) * r->val.i
+				l->val.i -= (l->val.i \ r.val.i) * r.val.i
 				end if
 			case else
 				errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
@@ -567,41 +502,41 @@ private function hConstBop _
 		'' slot; the explicit conversion retains the unsigned result's bits,
 		'' including values above the signed range, until dtype conversion.
 		select case as const( op )
-		case AST_OP_ADD : l->val.i = clngint( cunsg( l->val.i ) +   cunsg( r->val.i ) )
-		case AST_OP_SUB : l->val.i = clngint( cunsg( l->val.i ) -   cunsg( r->val.i ) )
-		case AST_OP_MUL : l->val.i = clngint( cunsg( l->val.i ) *   cunsg( r->val.i ) )
+		case AST_OP_ADD : l->val.i = clngint( cunsg( l->val.i ) +   cunsg( r.val.i ) )
+		case AST_OP_SUB : l->val.i = clngint( cunsg( l->val.i ) -   cunsg( r.val.i ) )
+		case AST_OP_MUL : l->val.i = clngint( cunsg( l->val.i ) *   cunsg( r.val.i ) )
 		case AST_OP_SHL
-			assert( cunsg( r->val.i ) < typeGetBits( l->dtype ) )
-			l->val.i = clngint( cunsg( l->val.i ) shl cunsg( r->val.i ) )
+			assert( cunsg( r.val.i ) < typeGetBits( l->dtype ) )
+			l->val.i = clngint( cunsg( l->val.i ) shl cunsg( r.val.i ) )
 		case AST_OP_SHR
-			assert( cunsg( r->val.i ) < typeGetBits( l->dtype ) )
-			l->val.i = clngint( cunsg( l->val.i ) shr cunsg( r->val.i ) )
-		case AST_OP_AND : l->val.i = clngint( cunsg( l->val.i ) and cunsg( r->val.i ) )
-		case AST_OP_OR  : l->val.i = clngint( cunsg( l->val.i ) or  cunsg( r->val.i ) )
-		case AST_OP_XOR : l->val.i = clngint( cunsg( l->val.i ) xor cunsg( r->val.i ) )
-		case AST_OP_EQV : l->val.i = clngint( cunsg( l->val.i ) eqv cunsg( r->val.i ) )
-		case AST_OP_IMP : l->val.i = clngint( cunsg( l->val.i ) imp cunsg( r->val.i ) )
-		case AST_OP_NE  : l->val.i = cunsg( l->val.i ) <>  cunsg( r->val.i )
-		case AST_OP_EQ  : l->val.i = cunsg( l->val.i ) =   cunsg( r->val.i )
-		case AST_OP_GT  : l->val.i = cunsg( l->val.i ) >   cunsg( r->val.i )
-		case AST_OP_LT  : l->val.i = cunsg( l->val.i ) <   cunsg( r->val.i )
-		case AST_OP_LE  : l->val.i = cunsg( l->val.i ) <=  cunsg( r->val.i )
-		case AST_OP_GE  : l->val.i = cunsg( l->val.i ) >=  cunsg( r->val.i )
-		case AST_OP_ANDALSO : l->val.i = iif( l->val.i <> 0, r->val.i <> 0, 0 )
-		case AST_OP_ORELSE  : l->val.i = iif( l->val.i <> 0, -1, r->val.i <> 0 )
+			assert( cunsg( r.val.i ) < typeGetBits( l->dtype ) )
+			l->val.i = clngint( cunsg( l->val.i ) shr cunsg( r.val.i ) )
+		case AST_OP_AND : l->val.i = clngint( cunsg( l->val.i ) and cunsg( r.val.i ) )
+		case AST_OP_OR  : l->val.i = clngint( cunsg( l->val.i ) or  cunsg( r.val.i ) )
+		case AST_OP_XOR : l->val.i = clngint( cunsg( l->val.i ) xor cunsg( r.val.i ) )
+		case AST_OP_EQV : l->val.i = clngint( cunsg( l->val.i ) eqv cunsg( r.val.i ) )
+		case AST_OP_IMP : l->val.i = clngint( cunsg( l->val.i ) imp cunsg( r.val.i ) )
+		case AST_OP_NE  : l->val.i = cunsg( l->val.i ) <>  cunsg( r.val.i )
+		case AST_OP_EQ  : l->val.i = cunsg( l->val.i ) =   cunsg( r.val.i )
+		case AST_OP_GT  : l->val.i = cunsg( l->val.i ) >   cunsg( r.val.i )
+		case AST_OP_LT  : l->val.i = cunsg( l->val.i ) <   cunsg( r.val.i )
+		case AST_OP_LE  : l->val.i = cunsg( l->val.i ) <=  cunsg( r.val.i )
+		case AST_OP_GE  : l->val.i = cunsg( l->val.i ) >=  cunsg( r.val.i )
+		case AST_OP_ANDALSO : l->val.i = iif( l->val.i <> 0, r.val.i <> 0, 0 )
+		case AST_OP_ORELSE  : l->val.i = iif( l->val.i <> 0, -1, r.val.i <> 0 )
 		case AST_OP_INTDIV, AST_OP_MOD
 			'' Division by zero?
-			if( r->val.i = 0 ) then
+			if( r.val.i = 0 ) then
 				l->val.i = 0
 				if( astShouldShowConstErrors( ) ) then
 					errReport( FB_ERRMSG_DIVBYZERO )
 				end if
 			elseif( op = AST_OP_INTDIV ) then
-				l->val.i = clngint( cunsg( l->val.i ) \ cunsg( r->val.i ) )
+				l->val.i = clngint( cunsg( l->val.i ) \ cunsg( r.val.i ) )
 			else
 				'' AST integer constants retain 64 bits on 32-bit compiler hosts.
 				dim as ulongint unsigned_left = cunsg( l->val.i )
-				dim as ulongint unsigned_right = cunsg( r->val.i )
+				dim as ulongint unsigned_right = cunsg( r.val.i )
 				dim as ulongint unsigned_result = unsigned_left mod unsigned_right
 				l->val.i = clngint( unsigned_result )
 				end if
@@ -639,15 +574,15 @@ private function hCheckPointer _
 	'' add op?
 	case AST_OP_ADD, AST_OP_SUB
 		'' another pointer?
-		function = not typeIsPtr( dtype )
+		return not typeIsPtr( dtype )
 
 	'' short-circuit ops?  operands will be checked against zero, so allow.
 	case AST_OP_ANDALSO, AST_OP_ORELSE
-		function = TRUE
+		return TRUE
 
 	'' relational op?
 	case else
-		function = astOpIsRelational( op )
+		return astOpIsRelational( op )
 	end select
 
 end function
@@ -777,7 +712,7 @@ private function hConvertUDT_l _
 		return astNewBOP( op, t, r, ex, options )
 	end if
 
-	function = NULL
+	return NULL
 
 end function
 
@@ -817,7 +752,7 @@ private function hConvertUDT_r _
 		return astNewBOP( op, l, t, ex, options or AST_OPOPT_NOCOERCION )
 	end if
 
-	function = NULL
+	return NULL
 
 end function
 
@@ -834,7 +769,9 @@ end function
 		proc = symbFindBopOvlProc( op, l, r, @err_num )
 		if( proc <> NULL ) then
 			'' build a proc call
-			if( (op = AST_OP_EQ) or (op = AST_OP_NE) ) then return fbSemanticModelCollectionEmptyComparisonCall(proc, l, r)
+			if( (op = AST_OP_EQ) orelse (op = AST_OP_NE) ) then
+				return fbSemanticModelCollectionEmptyComparisonCall( proc, l, r )
+			end if
 			return astBuildCall( proc, l, r )
 		else
 			if( err_num <> FB_ERRMSG_OK ) then
@@ -969,7 +906,7 @@ private function hCheckBopStrings _
 		byval case_operands as longint _
 	) as H_BOP_STRING_ACTION
 
-	dim as FBSYMBOL ptr litsym = any
+	dim as FBSYMBOL ptr llit = NULL, rlit = NULL
 
 	result = NULL
 
@@ -1031,32 +968,28 @@ private function hCheckBopStrings _
 
 		if( is_str ) then
 
-			'' check for string literals
-			litsym = NULL
 			select case typeGet( ldtype )
 			case FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR
-				litsym = astGetStrLitSymbol( l )
-				if( litsym <> NULL ) then
-					select case rdtype
-					case FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR
-						litsym = astGetStrLitSymbol( r )
-					case else
-						litsym = NULL
-					end select
-				end if
+				select case rdtype
+				case FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR
+					llit = astGetStrLitSymbol( l )
+					rlit = astGetStrLitSymbol( r )
+				end select
 			end select
 
 			'' concatenation?
 			if( op = AST_OP_ADD ) then
 				'' both literals?
-				if( litsym <> NULL ) then
+				if( (llit <> NULL) andalso (rlit <> NULL) ) then
 					'' ok to convert at compile-time?
-					if( (typeGetDtAndPtrOnly( ldtype ) = typeGetDtAndPtrOnly( rdtype )) or _
-					    ((env.wcharconv <> FB_WCHARCONV_NEVER) and _
-					     fbTargetCanFoldStrLitToWstr( FALSE ) and _
-					     ((env.clopt.target <> FB_COMPTARGET_DOS) or _
-					      (hDosWstrLiteralCanFold( l ) and hDosWstrLiteralCanFold( r )))) ) then
-						result = hWstrLiteralConcat( l, r )
+					if( (typeGetDtAndPtrOnly( ldtype ) = typeGetDtAndPtrOnly( rdtype )) orelse _
+					    ((env.wcharconv <> FB_WCHARCONV_NEVER) andalso _
+					     fbTargetCanFoldStrLitToWstr( FALSE ) andalso _
+					     ((env.clopt.target <> FB_COMPTARGET_DOS) orelse _
+					      (hWstrLiteralCanFold( *llit ) andalso hWstrLiteralCanFold( *rlit )))) ) then
+						result = hWstrLiteralConcat( *llit, *rlit )
+						astDelNode( r )
+						astDelNode( l )
 						return H_BOP_STRING_RETURN
 					end if
 				end if
@@ -1081,13 +1014,13 @@ private function hCheckBopStrings _
 			elseif( astOpIsRelational( op ) ) then
 				fbSemanticModelSelectedCaseOperands(case_operands, l, r, ldtype, rdtype, "wide")
 				'' both literals?
-				if( litsym <> NULL ) then
-					if( (typeGetDtAndPtrOnly( ldtype ) = typeGetDtAndPtrOnly( rdtype )) or _
-					    (fbTargetCanFoldStrLitToWstr( FALSE ) and _
-					     ((env.clopt.target <> FB_COMPTARGET_DOS) or _
-					      (hDosWstrLiteralCanFold( l ) and hDosWstrLiteralCanFold( r )))) or _
-					    (hWstrLiteralCanFoldCompare( l ) and hWstrLiteralCanFoldCompare( r )) ) then
-						result = hWstrLiteralCompare( op, l, r )
+				if( (llit <> NULL) andalso (rlit <> NULL) ) then
+					if( (typeGetDtAndPtrOnly( ldtype ) = typeGetDtAndPtrOnly( rdtype )) orelse _
+					    ((env.clopt.target <> FB_COMPTARGET_DOS) andalso fbTargetCanFoldStrLitToWstr( FALSE )) orelse _
+					    (hWstrLiteralCanFold( *llit ) andalso hWstrLiteralCanFold( *rlit )) ) then
+						result = hWstrLiteralCompare( op, *llit, *rlit )
+						astDelNode( r )
+						astDelNode( l )
 						return H_BOP_STRING_RETURN
 					end if
 				end if
@@ -1141,22 +1074,18 @@ private function hCheckBopStrings _
 			end if
 		end if
 
-		'' check for string literals
-		litsym = NULL
-		if( typeGet( ldtype ) = FB_DATATYPE_CHAR ) then
-			if( typeGet( rdtype ) = FB_DATATYPE_CHAR ) then
-				litsym = astGetStrLitSymbol( l )
-				if( litsym <> NULL ) then
-					litsym = astGetStrLitSymbol( r )
-				end if
-			end if
+		if( (typeGet( ldtype ) = FB_DATATYPE_CHAR) andalso (typeGet( rdtype ) = FB_DATATYPE_CHAR) ) then
+			llit = astGetStrLitSymbol( l )
+			rlit = astGetStrLitSymbol( r )
 		end if
 
 		'' concatenation?
 		if( op = AST_OP_ADD ) then
 			'' both literals?
-			if( litsym <> NULL ) then
-				result = hStrLiteralConcat( l, r )
+			if( (llit <> NULL) andalso (rlit <> NULL) ) then
+				result = hStrLiteralConcat( *llit, *rlit )
+				astDelNode( r )
+				astDelNode( l )
 				return H_BOP_STRING_RETURN
 			end if
 
@@ -1181,8 +1110,10 @@ private function hCheckBopStrings _
 			if( (typeGet( ldtype ) = FB_DATATYPE_USTRING) or (typeGet( rdtype ) = FB_DATATYPE_USTRING) ) then case_kind = "unicode"
 			fbSemanticModelSelectedCaseOperands(case_operands, l, r, ldtype, rdtype, case_kind)
 			'' both literals?
-			if( litsym <> NULL ) then
-				result = hStrLiteralCompare( op, l, r )
+			if( (llit <> NULL) andalso (rlit <> NULL) ) then
+				result = hStrLiteralCompare( op, *llit, *rlit )
+				astDelNode( r )
+				astDelNode( l )
 				return H_BOP_STRING_RETURN
 			end if
 
@@ -1245,7 +1176,7 @@ private sub hPromoteBopOperand _
 
 	if( rank < intrank ) then
 		hConvOperand( FB_DATATYPE_INTEGER, dtype, dclass, n )
-	elseif( (intrank < rank) and (rank < uintrank) ) then
+	elseif( (intrank < rank) andalso (rank < uintrank) ) then
 		'' Keep the integer promotions consistent for types ranked between
 		'' INTEGER and UINTEGER, such as ULONG on 32-bit targets.
 		hConvOperand( FB_DATATYPE_UINT, dtype, dclass, n )
@@ -1336,15 +1267,15 @@ private function hCoerceBopOperandTypes _
 	'' common numeric type is only a carrier for zero comparisons; integral
 	'' precision changes there do not change whether the operand is nonzero.
 	dim as AST_CONVOPT conversion_options = 0
-	if( (op = AST_OP_ANDALSO) or (op = AST_OP_ORELSE) ) then
+	if( (op = AST_OP_ANDALSO) orelse (op = AST_OP_ORELSE) ) then
 		conversion_options = AST_CONVOPT_SEMANTIC_TRANSPORT
 	end if
 
 	if( (ldtype <> rdtype) or (l->subtype <> r->subtype) ) then
 		'' Pointer arithmetic (but not handled above by hDoPointerArith())?
 		'' (assuming hCheckPtr() checks were already done)
-		if( (typeIsPtr( ldtype ) or typeIsPtr( rdtype )) and _
-		    ((op = AST_OP_ADD) or (op = AST_OP_SUB)) ) then
+		if( (typeIsPtr( ldtype ) orelse typeIsPtr( rdtype )) andalso _
+		    ((op = AST_OP_ADD) orelse (op = AST_OP_SUB)) ) then
 			'' The result is supposed to be the pointer type
 			if( typeIsPtr( ldtype ) ) then
 				dtype   = ldtype
@@ -1530,13 +1461,12 @@ private function hOptimizeConstBop _
 		'' and variables use the same target libm semantics.  Integer exponents
 		'' must keep folding because tests and user code rely on values such as
 		'' 2^32 being accepted as constant expressions.
-		if( (op = AST_OP_POW) andalso _
-		    (env.clopt.target = FB_COMPTARGET_XBOX) andalso _
-		    (typeGetClass( l->dtype ) = FB_DATACLASS_FPOINT) andalso _
-		    (frac( r->val.f ) <> 0.0) ) then
-			'' fall through and build the BOP node
-		else
-			l = hConstBop( op, dtype, subtype, l, r )
+		dim as integer target_pow = (op = AST_OP_POW) andalso _
+			(env.clopt.target = FB_COMPTARGET_XBOX) andalso _
+			(typeGetClass( l->dtype ) = FB_DATACLASS_FPOINT) andalso _
+			(frac( r->val.f ) <> 0.0)
+		if( target_pow = FALSE ) then
+			l = hConstBop( op, dtype, subtype, l, *r )
 
 			astGetFullType( l ) = dtype
 			l->subtype = subtype
@@ -1724,14 +1654,12 @@ private function hNewBOP _
 	dim as FBSYMBOL ptr subtype = any
 	dim as integer do_promote = any
 
-	function = NULL
-
 	'' Binary operators need a complete value representation. Pointer values
 	'' to incomplete types remain valid and are handled by the pointer rules.
 	if( astTypeIsIncompleteValue( astGetFullType( l ) ) or _
 	    astTypeIsIncompleteValue( astGetFullType( r ) ) ) then
 		errReport( FB_ERRMSG_INCOMPLETETYPE )
-		exit function
+		return NULL
 	end if
 
 	'' check op overloading
@@ -1761,7 +1689,7 @@ private function hNewBOP _
 
 		'' recursion?
 		if( (options and AST_OPOPT_NOCOERCION) <> 0 ) then
-			exit function
+			return NULL
 		end if
 
 		'' l or both UDTs?
@@ -1782,7 +1710,7 @@ private function hNewBOP _
 			return hDoPointerArith( op, l, r )
 		else
 			if( hCheckPointer( op, rdtype, rdclass ) = FALSE ) then
-				exit function
+				return NULL
 			end if
 		end if
 
@@ -1792,7 +1720,7 @@ private function hNewBOP _
 			return hDoPointerArith( op, r, l, TRUE )
 		else
 			if( hCheckPointer( op, ldtype, ldclass ) = FALSE ) then
-				exit function
+				return NULL
 			end if
 		end if
 	end if
@@ -1820,13 +1748,18 @@ private function hNewBOP _
 	case H_BOP_STRING_RETURN
 		return n
 	case H_BOP_STRING_ERROR
-		exit function
+		return NULL
+	case H_BOP_STRING_CONTINUE
+		'' The operands still need the remaining operator checks.
+	case else
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
 	end select
 
 	dim as integer is_boolean = FALSE
 
 	'' Any boolean operand(s)?
-	if( (typeGetDtAndPtrOnly( ldtype ) = FB_DATATYPE_BOOLEAN) or _
+	if( (typeGetDtAndPtrOnly( ldtype ) = FB_DATATYPE_BOOLEAN) orelse _
 	    (typeGetDtAndPtrOnly( rdtype ) = FB_DATATYPE_BOOLEAN) ) then
 		'' Logic BOP which could be pure boolean?
 		select case as const op
@@ -1842,7 +1775,7 @@ private function hNewBOP _
 
 		case else
 			'' No other BOP's allowed with booleans
-			exit function
+			return NULL
 		end select
 
 		if( hShouldWarnAboutMixedBool( l, r ) ) then
@@ -1886,7 +1819,7 @@ private function hNewBOP _
 	'' Logical operands normalize truth independently. Observe them before
 	'' numeric carrier promotion, which can turn an integer operand into a
 	'' floating value even though its source truth test loses no information.
-	if( (op = AST_OP_ANDALSO) or (op = AST_OP_ORELSE) ) then
+	if( (op = AST_OP_ANDALSO) orelse (op = AST_OP_ORELSE) ) then
 		if( ldclass = FB_DATACLASS_FPOINT ) then
 			fbSemanticModelNumericConversion(l, FB_DATATYPE_BOOLEAN, NULL, 0)
 		end if
@@ -1912,7 +1845,7 @@ private function hNewBOP _
 
 	if( hCoerceBopOperandTypes( op, l, r, ldtype, rdtype, ldclass, _
 	                            rdclass, dtype, subtype ) = FALSE ) then
-		exit function
+		return NULL
 	end if
 
 	hWarnBopMixedSignedness( op, l, r, ldtype0, rdtype0, ldtype, rdtype )
@@ -1942,7 +1875,12 @@ private function hNewBOP _
 	case H_BOP_CONST_RETURN
 		return n
 	case H_BOP_CONST_ERROR
-		exit function
+		return NULL
+	case H_BOP_CONST_CONTINUE
+		'' The operands still need the remaining operator checks.
+	case else
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
 	end select
 
 	''::::::
@@ -2025,7 +1963,7 @@ private function hNewBOP _
 
 	n->op.options = options
 
-	function = n
+	return n
 end function
 
 function astNewBOP _
@@ -2060,8 +1998,6 @@ private function hNewSelfBOP _
 	dim as FBSYMBOL ptr proc = any
 	dim as FB_ERRMSG err_num = FB_ERRMSG_OK
 
-	function = NULL
-
 	'' check op overloading
 	proc = symbFindSelfBopOvlProc( op, l, r, @err_num )
 	if( proc ) then
@@ -2090,7 +2026,7 @@ private function hNewSelfBOP _
 	'' astNewBOP() may fail if the two operands aren't compatible (depending on the operation).
 	if( r = NULL ) then
 		astDelTree( t )
-		exit function
+		return NULL
 	end if
 	'' The selected arithmetic type is still visible before destination conversion.
 	fbSemanticModelCompoundResult(r, semantic_operands)
@@ -2107,14 +2043,14 @@ private function hNewSelfBOP _
 	'' assigned back to an integer lhs.
 	if( l = NULL ) then
 		astDelTree( t )
-		exit function
+		return NULL
 	end if
 	if( semantic_operands > 0 ) then
 		fbSemanticModelAssignmentTarget(semantic_rhs, semantic_target, semantic_dtype, semantic_subtype, "assignment")
 	end if
 	t = astNewLINK( t, l, AST_LINK_RETURN_NONE )
 
-	function = t
+	return t
 end function
 
 function astNewSelfBOP _
@@ -2129,24 +2065,24 @@ function astNewSelfBOPWithOperands _
 	return hNewSelfBOP(op, l, r, ex, options, semantic_operands)
 end function
 
-function astLoadBOP( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadBOP( byref n as ASTNODE ) as IRVREG ptr
 	dim as ASTNODE ptr l = any, r = any
 	dim as integer op = any
 	dim as IRVREG ptr v1 = any, v2 = any, vr = NULL
 
-	op = n->op.op
-	l  = n->l
-	r  = n->r
+	op = n.op.op
+	l  = n.l
+	r  = n.r
 
-	if( (l = NULL) or (r = NULL) ) then
+	if( (l = NULL) orelse (r = NULL) ) then
 		return NULL
 	end if
 
 	if( l->class = AST_NODECLASS_CONV ) then
-		astUpdateCONVFD2FS( l, n->dtype, TRUE )
+		astUpdateCONVFD2FS( l, n.dtype, TRUE )
 	end if
 	if( r->class = AST_NODECLASS_CONV ) then
-		astUpdateCONVFD2FS( r, n->dtype, TRUE )
+		astUpdateCONVFD2FS( r, n.dtype, TRUE )
 	end if
 
 	'' need some other algo here to select which operand is better to evaluate
@@ -2157,35 +2093,35 @@ function astLoadBOP( byval n as ASTNODE ptr ) as IRVREG ptr
 
 	if( ast.doemit ) then
 		'' ex=label? Then this is an optimized conditional branch
-		if( n->op.ex <> NULL ) then
+		if( n.op.ex <> NULL ) then
 			vr = NULL
-			irEmitBOP( op, v1, v2, NULL, n->op.ex, _
-			    iif( n->op.options and AST_OPOPT_DOINVERSE, _
+			irEmitBOP( op, v1, v2, NULL, n.op.ex, _
+			    iif( n.op.options and AST_OPOPT_DOINVERSE, _
 				IR_EMITOPT_REL_DOINVERSE, _
 				IR_EMITOPT_NONE ) )
 		else
-			if( (n->op.options and AST_OPOPT_ALLOCRES) <> 0 ) then
+			if( (n.op.options and AST_OPOPT_ALLOCRES) <> 0 ) then
 				'' Self-BOPs: Always re-use the lhs vreg to store the result,
 				'' that way no assignment is needed anymore,
 				'' at least from the x86 ASM backend's point of view.
 				'' Keep pointed-to qualifiers on address arithmetic temporaries.
 				'' The C backend needs them when the result is consumed directly;
 				'' dropping them forces a cast to a mutable pointer between reads.
-				dim as integer result_dtype = astGetDataType( n )
+				dim as integer result_dtype = astGetDataType( @n )
 				if( typeIsPtr( result_dtype ) ) then
-					result_dtype = typeUnsetIsConst( astGetFullType( n ) )
+					result_dtype = typeUnsetIsConst( n.dtype )
 				end if
-				vr = irAllocVREG( result_dtype, n->subtype )
-				vr->vector = n->vector
+				vr = irAllocVREG( result_dtype, n.subtype )
+				vr->vector = n.vector
 			else
 				'' Normal BOPs: The result must be stored into a newly allocated vreg,
 				'' although the ASM backend may end up optimizing it out (hReuse()).
 				vr = NULL
-				v1->vector = n->vector
+				v1->vector = n.vector
 			end if
 
 			irEmitBOP( op, v1, v2, vr, NULL, _
-			    iif( n->op.options and AST_OPOPT_DOINVERSE, _
+			    iif( n.op.options and AST_OPOPT_DOINVERSE, _
 				IR_EMITOPT_REL_DOINVERSE, _
 				IR_EMITOPT_NONE ) )
 
@@ -2201,7 +2137,7 @@ function astLoadBOP( byval n as ASTNODE ptr ) as IRVREG ptr
 	astDelNode( l )
 	astDelNode( r )
 
-	function = vr
+	return vr
 end function
 
 '' end of ast/nodes/ast-node-bop.bas

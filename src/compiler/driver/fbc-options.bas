@@ -2,6 +2,9 @@
 '' -----------------------------------------
 ''
 '' File: driver/fbc-options.bas
+'' The module owns the mapping between accepted GNU target names and compiler
+'' options.
+'' Ownership: The option reader closes each argument file after consuming its lines.
 ''
 '' Purpose:
 ''
@@ -1020,7 +1023,7 @@ private sub hHandleOptPipeline _
 	case OPT_TARGET
 		dim as integer os, cputype, is_gnu_triplet
 		hParseTargetArg( arg, os, cputype, is_gnu_triplet )
-		if( (os < 0) or (cputype < 0) ) then
+		if( (os < 0) orelse (cputype < 0) ) then
 			hFatalInvalidOption( arg, is_source )
 		end if
 
@@ -1029,7 +1032,7 @@ private sub hHandleOptPipeline _
 
 #ifndef ENABLE_STANDALONE
 		'' Preserve GNU triplets as tool prefixes for cross compilation.
-		if( (os <> FB_DEFAULT_TARGET) or _
+		if( (os <> FB_DEFAULT_TARGET) orelse _
 		    (cputype <> FB_DEFAULT_CPUTYPE) or _
 		    is_gnu_triplet ) then
 			'' Friendly platform aliases resolve through their platform module;
@@ -1581,7 +1584,7 @@ private sub parseArgsFromFile _
 		byref filename as string, _
 		byval is_source as integer _
 	)
-	dim as integer f = freefile()
+	var f = freefile( )
 	if (open(filename, for input, as #f)) then
 		errReportEx( FB_ERRMSG_FILEACCESSERROR, filename, -1 )
 		fbcEnd(1)

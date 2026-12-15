@@ -168,9 +168,27 @@ dim shared as OBJINFOPARSERCTX parser
 '' Module state: canonical section name used by all object-format readers.
 dim shared as zstring * 9 fbctinfname = ".fbctinf"
 
+'' File offsets and lengths can be wider than a host pointer. Check the
+'' offset first so neither the end position nor the remaining size wraps.
+private function hFitsObject( byval offset as ulongint, byval count as ulongint ) as integer
+	if( objdata.size <= 0 ) then return FALSE
+	if( offset > culngint( objdata.size ) ) then return FALSE
+	return count <= culngint( objdata.size ) - offset
+end function
+
 '' ELF main headers
+const EI_NIDENT = 16
+const EI_CLASS = 4
+const EI_DATA = 5
+const EI_OSABI = 7
+const ELFCLASS32 = 1
+const ELFCLASS64 = 2
+const ELFDATA2LSB = 1
+const ELFDATA2MSB = 2
+const ELF_OSABI_FREEBSD = 9
+const ELF_OSABI_SYSV = 0
 type ELF32_H field = 1
-	e_ident(0 to 15)  as ubyte
+	e_ident(0 to EI_NIDENT-1)  as ubyte
 	e_type            as ushort
 	e_machine         as ushort
 	e_version         as ulong
@@ -186,7 +204,7 @@ type ELF32_H field = 1
 	e_shstrndx        as ushort
 end type
 type ELF64_H field = 1
-	e_ident(0 to 15)  as ubyte
+	e_ident(0 to EI_NIDENT-1)  as ubyte
 	e_type            as ushort
 	e_machine         as ushort
 	e_version         as ulong
@@ -202,7 +220,7 @@ type ELF64_H field = 1
 	e_shstrndx        as ushort
 end type
 
-dim shared as ubyte elfmagic(0 to 15) = _
+dim shared as ubyte elfmagic(0 to EI_NIDENT-1) = _
 { _
 	&h7f, _     '' '.'
 	&h45, _     '' 'E'
@@ -264,113 +282,50 @@ end type
 '' different field offsets and sizes), and there are a few constant values that
 '' are different too.
 
-#macro ELFLOADINGCODE(ELF_H, ELF_SH, ELF_MAGIC_4)
+#macro ELFLOADINGCODE(ELF_H, ELF_SH, ELF_CLASS)
 
 '' ELF_H        - elf main header (ELF32_H or ELF64_H)
 '' ELF_SH       - typename of the section header type (ELF32_SH or ELF64_SH)
-'' ELF_MAGIC_4  - 1 for 32 bit, 2 for 64-bit
+'' ELF_CLASS  - 1 for 32 bit, 2 for 64-bit
 
-private function hCheck##ELF_SH _
-	( _
-		byval h as ELF_H ptr, _
-		byval index as integer _
-	) as ELF_SH ptr
-
-	dim as ELF_SH ptr sh = any
-	dim as integer headeroffset = any
-
-	headeroffset = h->e_shoff + (index * sizeof( ELF_SH ))
-
-	'' Enough room for the header?
-	if( (culngint( headeroffset ) + sizeof( ELF_SH )) > objdata.size ) then
-		INFO( "elf: no room for section header" )
-		exit function
-	end if
-
-	sh = cptr( ELF_SH ptr, cptr( ubyte ptr, objdata.p ) + headeroffset )
-
-	'' Verify the sh_offset/sh_size fields
-	if( (culngint( sh->sh_offset ) + sh->sh_size) > objdata.size ) then
-		INFO( "elf: invalid sh_offset/sh_size fields" )
-		exit function
-	end if
-
-	function = sh
-end function
-
-private function hGetSectionName##ELF_SH _
-	( _
-		byval h as ELF_H ptr, _
-		byval index as integer, _
-		byval nametb as integer _
-	) as zstring ptr
-
-	const MAXNAMELEN = 32
-	static as zstring * MAXNAMELEN+1 sectionname
-
-	dim as ELF_SH ptr sh = any
-	dim as integer i = any, j = any, ch = any
-
-	sh = hCheck##ELF_SH( h, index )
-	if( sh = NULL ) then
-		exit function
-	end if
-
-	'' null-terminated string starting at the given name offset relative to
-	'' the beginning of the name tb
-	i = nametb + sh->sh_name
-	j = 0
-	while( (i < objdata.size) and (j < MAXNAMELEN) )
-		ch = objdata.p[i]
-		if( ch = 0 ) then
-			exit while
-		end if
-		sectionname[j] = ch
-		i += 1
-		j += 1
-	wend
-	sectionname[j] = 0
-
-	function = @sectionname
+'' The caller validates the complete section table before indexing it.
+private function hCheck##ELF_SH( byref sh as const ELF_SH ) as integer
+	return hFitsObject( sh.sh_offset, sh.sh_size )
 end function
 
 private sub hLoadFbctinfFrom##ELF_H( byval ELF_MACHINE as integer )
-	dim as ELF_H ptr h = any
-	dim as ELF_SH ptr sh = any, nametb = any
-	dim as zstring ptr sectionname = any
+	dim as ELF_H ptr h = cptr( ELF_H ptr, objdata.p )
 
 	fbctinf.p = NULL
 	fbctinf.size = 0
 
-	if( objdata.size < sizeof( ELF_H ) ) then
+	if( (h = NULL) orelse (objdata.size < sizeof( ELF_H )) ) then
 		INFO( "elf: no room for main header" )
 		exit sub
 	end if
 
-	h = cptr( any ptr, objdata.p )
-
 	'' set 32 or 64 bits
-	elfmagic(4) = ELF_MAGIC_4
+	elfmagic(EI_CLASS) = ELF_CLASS
 
 	'' set little endian or big endian
 	if( fbIsHostBigEndian( ) ) then
-		elfmagic(5) = 2 '' big endian
+		elfmagic(EI_DATA) = ELFDATA2MSB '' big endian
 	else
-		elfmagic(5) = 1 '' little endian
+		elfmagic(EI_DATA) = ELFDATA2LSB '' little endian
 	end if
 
 	'' set the target system expected
 	if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_FREEBSD ) then
-		elfmagic(7) = &h09  '' FreeBSD
+		elfmagic(EI_OSABI) = ELF_OSABI_FREEBSD  '' FreeBSD
 	else
-		elfmagic(7) = 0     '' System V
+		elfmagic(EI_OSABI) = ELF_OSABI_SYSV     '' System V
 	end if
 
 	'' check that magic given is the magic needed
-	for i as integer = 0 to 15
+	for i as integer = 0 to ubound( elfmagic )
 		'' LLVM's Linux object writer marks e_ident[EI_OSABI] as GNU (3).
 		'' Both GNU and System V objects are valid inputs for a Linux link.
-		if( (i = 7) andalso (fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_LINUX) andalso _
+		if( (i = EI_OSABI) andalso (fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_LINUX) andalso _
 		    (h->e_ident(i) = ELF_OSABI_GNU) ) then
 			continue for
 		end if
@@ -404,12 +359,6 @@ private sub hLoadFbctinfFrom##ELF_H( byval ELF_MACHINE as integer )
 		exit sub
 	end if
 
-	'' number of section headers
-	if( (culngint( h->e_shnum ) * sizeof( ELF_SH )) > objdata.size ) then
-		INFO( "elf: invalid e_shnum" )
-		exit sub
-	end if
-
 	'' index of .shstrtab's section header
 	'' The ELF field is unsigned; its upper bound is the validity check.
 	if( h->e_shstrndx >= h->e_shnum ) then
@@ -417,44 +366,49 @@ private sub hLoadFbctinfFrom##ELF_H( byval ELF_MACHINE as integer )
 		exit sub
 	end if
 
-	'' section header tb file offset
-	if( (culngint( h->e_shoff ) + (h->e_shnum * sizeof( ELF_SH ))) > objdata.size ) then
-		INFO( "elf: invalid e_shoff" )
+	'' e_shnum is a ushort. Widen it before multiplying on 32-bit hosts.
+	if( hFitsObject( h->e_shoff, culngint( h->e_shnum ) * sizeof( ELF_SH ) ) = FALSE ) then
+		INFO( "elf: invalid section header table" )
 		exit sub
 	end if
 
-	'' Look up the section header for .shstrtab (index in section header tb
-	'' is given as head->e_shstrndx), and find the offset to the section's content.
-	nametb = hCheck##ELF_SH( h, h->e_shstrndx )
-	if( nametb = NULL ) then
+	dim as ELF_SH ptr sections = cptr( ELF_SH ptr, objdata.p + cint( h->e_shoff ) )
+	dim byref nametb as ELF_SH = sections[h->e_shstrndx]
+	if( hCheck##ELF_SH( nametb ) = FALSE ) then
 		INFO( "elf: can't read string table" )
 		exit sub
 	end if
 
-	'' Look up section names (relies on knowing the .shstrtab data, the section name tb)
-	'' Starting at section header 1 because 0 always is an empty (NULL) section header
+	'' sh_name is relative to .shstrtab. Require the complete name and its
+	'' terminator inside that section before comparing any bytes.
+	dim as integer namesize = cint( nametb.sh_size )
+	if( namesize < sizeof( fbctinfname ) ) then exit sub
+	dim as ubyte ptr names = objdata.p + cint( nametb.sh_offset )
 	for i as integer = 1 to h->e_shnum - 1
-		sectionname = hGetSectionName##ELF_SH( h, i, nametb->sh_offset )
-		if( sectionname ) then
-			INFO( "elf: seeing section '" + *sectionname + "'" )
-			if( *sectionname = fbctinfname ) then
-				sh = hCheck##ELF_SH( h, i )
-				if( sh ) then
-					fbctinf.p = objdata.p + sh->sh_offset
-					fbctinf.size = sh->sh_size
-					exit for
-				end if
-			end if
+		dim byref sh as ELF_SH = sections[i]
+		if( sh.sh_name > cuint( namesize - sizeof( fbctinfname ) ) ) then continue for
+		for j as integer = 0 to sizeof( fbctinfname ) - 1
+			if( names[cint( sh.sh_name ) + j] <> fbctinfname[j] ) then continue for, for
+		next
+		if( hCheck##ELF_SH( sh ) ) then
+			fbctinf.p = objdata.p + cint( sh.sh_offset )
+			fbctinf.size = cint( sh.sh_size )
+			exit for
 		end if
 	next
 end sub
 
 #endmacro
 
-ELFLOADINGCODE( ELF32_H, ELF32_SH, 1 )
-ELFLOADINGCODE( ELF64_H, ELF64_SH, 2 )
+ELFLOADINGCODE( ELF32_H, ELF32_SH, ELFCLASS32 )
+ELFLOADINGCODE( ELF64_H, ELF64_SH, ELFCLASS64 )
 
 '' COFF main header
+const IMAGE_FILE_MACHINE_I386 = &h014C
+const IMAGE_FILE_MACHINE_AMD64 = &h8664
+const IMAGE_FILE_MACHINE_ARM64 = &hAA64
+const COFF_SECTION_NAME_LENGTH = 8
+
 type COFF_H field = 1
 	magic       as ushort  '' magic number (type of target machine)
 	seccount    as ushort  '' number of sections/entries in section tb
@@ -468,7 +422,7 @@ end type
 
 '' COFF section header
 type COFF_SH field = 1
-	name(0 to 7)    as ubyte  '' section name
+	name(0 to COFF_SECTION_NAME_LENGTH-1) as ubyte  '' section name
 	paddr       as ulong  '' physical address
 	vaddr       as ulong  '' virtual address
 	size        as ulong  '' section size
@@ -481,18 +435,15 @@ type COFF_SH field = 1
 end type
 
 private sub hLoadFbctinfFromCOFF( byval magic as ushort )
-	dim as COFF_H ptr h = any
-	dim as COFF_SH ptr sh = any, shbase = any
+	dim as COFF_H ptr h = cptr( COFF_H ptr, objdata.p )
 
 	fbctinf.p = NULL
 	fbctinf.size = 0
 
-	if( objdata.size < sizeof( COFF_H ) ) then
+	if( (h = NULL) orelse (objdata.size < sizeof( COFF_H )) ) then
 		INFO( "coff: no room for main header" )
 		exit sub
 	end if
-
-	h = cptr( any ptr, objdata.p )
 
 	'' COFF magic
 	if( h->magic <> magic ) then
@@ -507,21 +458,20 @@ private sub hLoadFbctinfFromCOFF( byval magic as ushort )
 	end if
 
 	'' Enough room for whole section header table?
-	if( (sizeof( COFF_H ) + culngint( h->seccount ) * sizeof( COFF_SH )) > objdata.size ) then
+	if( hFitsObject( sizeof( COFF_H ), culngint( h->seccount ) * sizeof( COFF_SH ) ) = FALSE ) then
 		INFO( "coff: no room for section header table" )
 		exit sub
 	end if
 
-	shbase = cptr( COFF_SH ptr, cptr( ubyte ptr, h ) + sizeof( COFF_H ) )
-	const COFF_SECTION_NAME_LAST_INDEX = 7
+	dim as COFF_SH ptr shbase = cptr( COFF_SH ptr, objdata.p + sizeof( COFF_H ) )
 
 	for i as integer = 0 to (h->seccount - 1)
-		sh = shbase + i
+		dim byref sh as COFF_SH = shbase[i]
 
 		#ifdef DEBUG_OBJINFO
-			dim temp as zstring * 9
-			for j as integer = 0 to COFF_SECTION_NAME_LAST_INDEX
-				temp[j] = sh->name(j)
+			dim temp as zstring * (COFF_SECTION_NAME_LENGTH + 1)
+			for j as integer = 0 to COFF_SECTION_NAME_LENGTH - 1
+				temp[j] = sh.name(j)
 			next
 			INFO( "coff: seeing section '" + temp + "'" )
 		#endif
@@ -530,19 +480,19 @@ private sub hLoadFbctinfFromCOFF( byval magic as ushort )
 		'' padded with nulls. If it takes up all 8 chars, there's no
 		'' null padding at the end. Since ".fbctinf" takes up all 8
 		'' chars we can simply compare each char 1 by 1.
-		for j as integer = 0 to COFF_SECTION_NAME_LAST_INDEX
-			if( sh->name(j) <> fbctinfname[j] ) then
+		for j as integer = 0 to COFF_SECTION_NAME_LENGTH - 1
+			if( sh.name(j) <> fbctinfname[j] ) then
 				continue for, for
 			end if
 		next
 
-		if( (culngint( sh->dataoffset ) + sh->size) > objdata.size ) then
+		if( hFitsObject( sh.dataoffset, sh.size ) = FALSE ) then
 			INFO( "coff: invalid section header data offset" )
 			exit sub
 		end if
 
-		fbctinf.p = objdata.p + sh->dataoffset
-		fbctinf.size = sh->size
+		fbctinf.p = objdata.p + cint( sh.dataoffset )
+		fbctinf.size = cint( sh.size )
 		exit for
 	next
 end sub
@@ -587,11 +537,13 @@ const MH_OBJECT = 1  ' MH_OBJECT
 const LC_SEGMENT = &h1
 const LC_SEGMENT_64 = &h19
 
+const MACH_NAME_LENGTH = 16
+
 #macro DEFINE_SEGMENT_COMMAND(NAME, SIZE_TYPE)
 type NAME
 	cmd         as ulong
 	cmdsize     as ulong
-	segname(15) as ubyte
+	segname(0 to MACH_NAME_LENGTH-1) as ubyte
 	vmaddr      as SIZE_TYPE
 	vmsize      as SIZE_TYPE
 	fileoff     as SIZE_TYPE
@@ -609,8 +561,8 @@ DEFINE_SEGMENT_COMMAND(SEGMENT_COMMAND_64, ulongint) 'struct segment_command_64
 #macro DEFINE_SECTION(NAME, SIZE_TYPE, RESERVED3)
 '' Defined in /usr/include/mach-o/loader.h
 type NAME
-	sectname     as zstring * 16
-	segname      as zstring * 16
+	sectname     as zstring * MACH_NAME_LENGTH
+	segname      as zstring * MACH_NAME_LENGTH
 	addr         as SIZE_TYPE
 	size         as SIZE_TYPE
 	offset       as ulong
@@ -631,38 +583,36 @@ DEFINE_SECTION(SECTION_64, ulongint, reserved3 as ulong) 'struct section_64
 #macro MACHO_SECTION_CODE(BITS)
 
 '' Iterate over the sections of a segment load command. Returns non-zero on error.
-private function hProcessMachOSegment##BITS( byval loadcmd as LOAD_COMMAND_H ptr ) as integer
-	dim segmentp as SEGMENT_COMMAND_##BITS ptr
-	dim sectionp as SECTION_##BITS ptr
-
-	segmentp = cptr( SEGMENT_COMMAND_##BITS ptr, loadcmd )
-	if( segmentp + 1 > objdata.p + objdata.size ) then
-		INFO( "mach-o: segment load_command past end of file" )
-		return 1
+private function hProcessMachOSegment##BITS( byref loadcmd as LOAD_COMMAND_H ) as integer
+	if( loadcmd.cmdsize < sizeof( SEGMENT_COMMAND_##BITS ) ) then
+		INFO( "mach-o: incomplete segment command" )
+		return TRUE
 	end if
 
-	'' Section headers follow immediately after the segment header
-	sectionp = cptr( SECTION_##BITS ptr, segmentp + 1 )
-	for sectionidx as integer = 0 to segmentp->nsects - 1
-		if( sectionp + 1 > objdata.p + objdata.size ) then
-			INFO( "mach-o: section header past end of file" )
-			return 1
-		end if
+	'' Section headers immediately follow the segment. They belong to this
+	'' command and cannot extend into the next one, even within the same file.
+	dim byref segment as SEGMENT_COMMAND_##BITS = *cptr( SEGMENT_COMMAND_##BITS ptr, @loadcmd )
+	dim as integer remaining = cint( loadcmd.cmdsize ) - sizeof( SEGMENT_COMMAND_##BITS )
+	if( segment.nsects > cuint( remaining \ sizeof( SECTION_##BITS ) ) ) then
+		INFO( "mach-o: section headers exceed segment command" )
+		return TRUE
+	end if
 
-		INFO( "mach-o: found segment=" & sectionp->segname & " section=" & sectionp->sectname )
-		if( sectionp->sectname = FB_INFOSEC_NAME ) then
-			if( sectionp->offset + sectionp->size > objdata.size ) then
+	dim as SECTION_##BITS ptr sections = cptr( SECTION_##BITS ptr, @segment + 1 )
+	for i as integer = 0 to cint( segment.nsects ) - 1
+		dim byref sect as SECTION_##BITS = sections[i]
+		if( sect.sectname = FB_INFOSEC_NAME ) then
+			if( hFitsObject( sect.offset, sect.size ) = FALSE ) then
 				INFO( "mach-o: fbctinf section data past end of file" )
-				return 1
+				return TRUE
 			end if
 
-			fbctinf.p = objdata.p + sectionp->offset
-			fbctinf.size = sectionp->size
+			fbctinf.p = objdata.p + cint( sect.offset )
+			fbctinf.size = cint( sect.size )
 			exit for
 		end if
-
-		sectionp += 1
 	next
+	return FALSE
 end function
 
 #endmacro
@@ -671,22 +621,18 @@ MACHO_SECTION_CODE(32)
 MACHO_SECTION_CODE(64)
 
 private sub hLoadFbctinfFromMachO( )
-	dim header as MACH_H ptr = any
-	dim loadcmd as LOAD_COMMAND_H ptr = any
-	dim dataptr as ubyte ptr = any
-
 	fbctinf.p = NULL
 	fbctinf.size = 0
 
-	if( objdata.size < sizeof( MACH_H ) ) then
+	if( (objdata.p = NULL) orelse (objdata.size < sizeof( MACH_H )) ) then
 		INFO( "mach-o: no room for header" )
 		exit sub
 	end if
 
-	header = cptr( any ptr, objdata.p )
+	dim byref header as MACH_H = *cptr( MACH_H ptr, objdata.p )
 
 	'' Check magic
-	if( header->magic <> MH_MAGIC_32 and header->magic <> MH_MAGIC_64 ) then
+	if( (header.magic <> MH_MAGIC_32) andalso (header.magic <> MH_MAGIC_64) ) then
 		INFO( "mach-o: magic constant mismatch" )
 		exit sub
 	end if
@@ -694,131 +640,95 @@ private sub hLoadFbctinfFromMachO( )
 	'' Check cpu type matches
 	select case( fbGetCpuFamily( ) )
 	case FB_CPUFAMILY_X86
-		if( header->cputype <> MACH_CPU_TYPE_X86 ) then
+		if( header.cputype <> MACH_CPU_TYPE_X86 ) then
 			INFO( "mach-o: CPU type is not x86" )
 			exit sub
 		end if
 	case FB_CPUFAMILY_X86_64
-		if( header->cputype <> MACH_CPU_TYPE_X86_64 ) then
+		if( header.cputype <> MACH_CPU_TYPE_X86_64 ) then
 			INFO( "mach-o: CPU type is not x86_64" )
 			exit sub
 		end if
 	case FB_CPUFAMILY_ARM
-		if( header->cputype <> MACH_CPU_TYPE_ARM ) then
+		if( header.cputype <> MACH_CPU_TYPE_ARM ) then
 			INFO( "mach-o: CPU type is not 32bit ARM" )
 			exit sub
 		end if
 	case FB_CPUFAMILY_AARCH64
-		if( header->cputype <> MACH_CPU_TYPE_ARM64 ) then
+		if( header.cputype <> MACH_CPU_TYPE_ARM64 ) then
 			INFO( "mach-o: CPU type is not ARM64" )
 			exit sub
 		end if
 	end select
 
 	'' Check file type
-	if( header->filetype <> MH_OBJECT ) then
+	if( header.filetype <> MH_OBJECT ) then
 		INFO( "mach-o: Not an object file" )
 		exit sub
 	end if
 
-	'' 64 bit mach-o files have 4 bytes padding after header so load commands are 8-byte aligned
-	dataptr = objdata.p + sizeof( MACH_H )
-	if( header->magic = MH_MAGIC_64 ) then
-		dataptr += 4
-	end if
+	'' The 64-bit header ends with one reserved 32-bit word.
+	dim as integer posn = sizeof( MACH_H )
+	if( header.magic = MH_MAGIC_64 ) then posn += sizeof( ulong )
+	if( hFitsObject( posn, header.sizeofcmds ) = FALSE ) then exit sub
+	dim as integer remaining = cint( header.sizeofcmds )
+	if( header.ncmds > cuint( remaining \ sizeof( LOAD_COMMAND_H ) ) ) then exit sub
 
-	'' Iterate over load commands. Note: 'segment' load commands are not the same
-	'' thing as the memory segments the sections belong to. Instead, to reduce space overhead
-	'' of .o files, all sections are stored under a single segment load command regardless of
-	'' their actual segment.
-	for cmdidx as integer = 0 to header->ncmds - 1
-		loadcmd = cptr( LOAD_COMMAND_H ptr, dataptr )
-
-		if( loadcmd + 1 > objdata.p + objdata.size ) then
-			INFO( "mach-o: load_command past end of file" )
+	for i as integer = 1 to cint( header.ncmds )
+		if( remaining < sizeof( LOAD_COMMAND_H ) ) then exit sub
+		dim byref loadcmd as LOAD_COMMAND_H = *cptr( LOAD_COMMAND_H ptr, objdata.p + posn )
+		if( (loadcmd.cmdsize < sizeof( LOAD_COMMAND_H )) orelse _
+		    (loadcmd.cmdsize > cuint( remaining )) ) then
+			INFO( "mach-o: invalid load command size" )
 			exit sub
 		end if
 
-		INFO( "mach-o: load command " & loadcmd->cmd )
-		if( loadcmd->cmd = LC_SEGMENT ) then
-			if( hProcessMachOSegment32( loadcmd ) ) then
-				exit sub
-			end if
-		elseif( loadcmd->cmd = LC_SEGMENT_64 ) then
-			if( hProcessMachOSegment64( loadcmd ) ) then
-				exit sub
-			end if
-		end if
+		INFO( "mach-o: load command " & loadcmd.cmd )
+		select case loadcmd.cmd
+		case LC_SEGMENT
+			if( hProcessMachOSegment32( loadcmd ) ) then exit sub
+		case LC_SEGMENT_64
+			if( hProcessMachOSegment64( loadcmd ) ) then exit sub
+		end select
 
-		dataptr += loadcmd->cmdsize
+		posn += cint( loadcmd.cmdsize )
+		remaining -= cint( loadcmd.cmdsize )
 	next
 end sub
 
 
 '' .a archive entry header
+const AR_NAME_FIELD_LENGTH = 16
+const AR_TIME_FIELD_LENGTH = 12
+const AR_ID_FIELD_LENGTH = 6
+const AR_MODE_FIELD_LENGTH = 8
+const AR_SIZE_FIELD_LENGTH = 10
+const AR_MAGIC_BYTE_COUNT = 8
+
 type AR_H field = 1
 	'' (all values right-padded with ASCII spaces)
-	name(0 to 15)       as ubyte '' ASCII
-	modifytime(0 to 11) as ubyte '' decimal
-	ownerid(0 to 5)     as ubyte '' decimal
-	groupid(0 to 5)     as ubyte '' decimal
-	mode(0 to 7)        as ubyte '' octal
-	size(0 to 9)        as ubyte '' decimal
+	name       as string * AR_NAME_FIELD_LENGTH
+	modifytime as string * AR_TIME_FIELD_LENGTH '' decimal
+	ownerid    as string * AR_ID_FIELD_LENGTH   '' decimal
+	groupid    as string * AR_ID_FIELD_LENGTH   '' decimal
+	mode       as string * AR_MODE_FIELD_LENGTH '' octal
+	size       as string * AR_SIZE_FIELD_LENGTH '' decimal
 	magic(0 to 1)       as ubyte '' &h60 &h0A
 end type
 
-dim shared as ubyte armagic(0 to 7) = _
+dim shared as ubyte armagic(0 to AR_MAGIC_BYTE_COUNT-1) = _
 { _
 	asc( "!" ), asc( "<" ), asc( "a" ), asc( "r" ), _
 	asc( "c" ), asc( "h") , asc( ">" ), asc( !"\n" ) _
 }
 
-private function hLoadArString _
-	( _
-		byval p as ubyte ptr, _
-		byval length as integer _
-	) as zstring ptr
-
-	'' Biggest field in the ar header is 16 bytes
-	const MAXLEN = 16
-	static as zstring * MAXLEN+1 s
-	dim as integer last = any, i = any
-
-	assert( length <= MAXLEN )
-
-	'' Find last char (skipping right-padding spaces)
-	last = length - 1
-	while( last >= 0 )
-		if( p[last] <> asc( " " ) ) then
-			exit while
-		end if
-		last -= 1
-	wend
-
-	'' Copy into string
-	i = 0
-	while( i <= last )
-		s[i] = p[i]
-		i += 1
-	wend
-	s[i] = 0 '' null terminator
-
-	function = @s
-end function
-
 private sub hLoadObjFromAr( )
-	dim as AR_H ptr h = any
-	dim as string filename
-	dim as integer i = any, filesize = any
-	const AR_NAME_FIELD_LENGTH = 16
-	const AR_SIZE_FIELD_LENGTH = 10
+	dim as integer i = any
 
 	objdata.p = NULL
 	objdata.size = 0
-	const AR_MAGIC_BYTE_COUNT = 8
 
-	'' 8 magic bytes
-	if( ardata.size < AR_MAGIC_BYTE_COUNT ) then
+	if( (ardata.p = NULL) orelse (ardata.size < AR_MAGIC_BYTE_COUNT) ) then
 		exit sub
 	end if
 
@@ -830,31 +740,28 @@ private sub hLoadObjFromAr( )
 
 	i = AR_MAGIC_BYTE_COUNT
 	do
-		'' Enough room for header?
-		if( ((i + sizeof( AR_H )) > ardata.size) ) then
-			exit sub
-		end if
-
-		h = cptr( AR_H ptr, cptr( ubyte ptr, ardata.p ) + i )
-		filename = *hLoadArString( @h->name(0), AR_NAME_FIELD_LENGTH )
-		filesize = val( *hLoadArString( @h->size(0), AR_SIZE_FIELD_LENGTH ) )
-
-		INFO( "ar: found " + filename + ", " + str( filesize ) + " bytes" )
-
-		if( filesize < 0 ) then
-			filesize = 0
-		elseif( (filesize > ardata.size) or _
-			(filesize > (ardata.size - i)) ) then
-			filesize = ardata.size - i
-		end if
-
-		'' Skip over header
+		if( ardata.size - i < sizeof( AR_H ) ) then exit sub
+		dim byref h as AR_H = *cptr( AR_H ptr, ardata.p + i )
 		i += sizeof( AR_H )
+
+		'' The decimal size excludes the header and the alignment byte.
+		'' All ten digits fit in a LONGINT even on a 32-bit host.
+		dim as longint memberbytes = 0
+		for j as integer = 0 to AR_SIZE_FIELD_LENGTH - 1
+			dim as integer ch = h.size[j]
+			if( ch = asc( " " ) ) then exit for
+			if( (ch < asc( "0" )) orelse (ch > asc( "9" )) ) then exit sub
+			memberbytes = memberbytes * 10 + (ch - asc( "0" ))
+		next
+		if( memberbytes > ardata.size - i ) then exit sub
+		dim as integer filesize = cint( memberbytes )
+		dim as string filename = rtrim( h.name )
+		INFO( "ar: found " + filename + ", " + str( filesize ) + " bytes" )
 
 		select case( filename )
 		case "__fb_ct.inf", "__fb_ct.inf/"
 			if( filesize > 0 ) then
-				objdata.p = cptr( ubyte ptr, ardata.p ) + i
+				objdata.p = ardata.p + i
 				objdata.size = filesize
 			end if
 			exit do
@@ -873,6 +780,7 @@ private sub hLoadObjFromAr( )
 
 		'' Skip over file data
 		i += filesize
+		if( i = ardata.size ) then exit sub
 
 		'' Archive headers are 2-byte aligned
 		i += i and 1
@@ -882,33 +790,30 @@ end sub
 private sub hLoadFile _
 	( _
 		byref filename as string, _
-		byval buf as DATABUFFER ptr _
+		byref buf as DATABUFFER _
 	)
 
-	dim as integer f = any, size = any
-	dim as ubyte ptr p = any
+	buf.p = NULL
+	buf.size = 0
 
-	buf->p = NULL
-	buf->size = 0
-
-	f = freefile( )
+	dim as long f = freefile( )
 	if( open( filename, for binary, access read, as #f ) <> 0 ) then
 		INFO( "file not found: " + filename )
 		exit sub
 	end if
 
-	size = lof( f )
-
-	if( size > 0 ) then
-		p = xallocate( size )
-		if( get( #f, , *p, size, size ) = 0 ) then
-			buf->p = p
-			buf->size = size
+	'' LOF is 64-bit. Both xallocate and the parser use signed host sizes.
+	const MAX_BUFFER_SIZE = cint( (not cuint( 0 )) shr 1 )
+	dim as longint filesize = lof( f )
+	if( (filesize > 0) andalso (filesize <= MAX_BUFFER_SIZE) ) then
+		dim as integer size = cint( filesize )
+		dim as ubyte ptr p = xallocate( size )
+		dim as uinteger bytesread = 0
+		if( (get( #f, , *p, size, bytesread ) = 0) andalso (bytesread = cuint( size )) ) then
+			buf.p = p
+			buf.size = size
 		else
 			deallocate( p )
-			p = NULL
-			close #f
-			exit sub
 		end if
 	end if
 
@@ -922,13 +827,13 @@ private sub hLoadFbctinfFromObj( )
 		select case( fbGetCpuFamily( ) )
 		case FB_CPUFAMILY_X86_64
 			INFO( "reading x86-64 COFF: " + parser.filename )
-			hLoadFbctinfFromCOFF( &h8664 )
+			hLoadFbctinfFromCOFF( IMAGE_FILE_MACHINE_AMD64 )
 		case FB_CPUFAMILY_X86
 			INFO( "reading i386 COFF: " + parser.filename )
-			hLoadFbctinfFromCOFF( &h014C )
+			hLoadFbctinfFromCOFF( IMAGE_FILE_MACHINE_I386 )
 		case FB_CPUFAMILY_AARCH64
 			INFO( "reading aarch64 COFF: " + parser.filename )
-			hLoadFbctinfFromCOFF( &hAA64 )
+			hLoadFbctinfFromCOFF( IMAGE_FILE_MACHINE_ARM64 )
 		end select
 	elseif( fbTargetSupportsELF( ) ) then
 		select case( fbGetCpuFamily( ) )
@@ -985,7 +890,8 @@ private sub hLoadFbctinfFromObj( )
 	INFO( "found .fbctinf (" + str( fbctinf.size ) + " bytes)" )
 
 	'' Check whether it's the old or new format
-	if( fbctinf.p[0] = &h10 ) then
+	const OLD_INFO_MARKER = &h10
+	if( fbctinf.p[0] = OLD_INFO_MARKER ) then
 		INFO( ".fbctinf is using the old format" )
 		parser.is_old = TRUE
 		parser.i = 1  '' Skip the header byte
@@ -1033,7 +939,7 @@ end sub
 sub objinfoReadObj( byref objfile as string )
 	objinfoInit( objfile )
 
-	hLoadFile( objfile, @objdata )
+	hLoadFile( objfile, objdata )
 	if( objdata.size = 0 ) then
 		exit sub
 	end if
@@ -1044,7 +950,7 @@ end sub
 sub objinfoReadLibfile( byref libfile as string )
 	objinfoInit( libfile )
 
-	hLoadFile( libfile, @ardata )
+	hLoadFile( libfile, ardata )
 	if( ardata.size = 0 ) then
 		exit sub
 	end if
@@ -1126,7 +1032,7 @@ function objinfoReadNext( byref dat as string ) as integer
 				parser.i += 1
 
 				'' Validate the section id, and also stop on EOL
-				if( (parser.old_section <= FB_INFOSEC_EOL) or _
+				if( (parser.old_section <= FB_INFOSEC_EOL) orelse _
 				    (parser.old_section >  FB_INFOSEC_CMD) ) then
 					parser.old_section = -1
 					parser.i = fbctinf.size
@@ -1191,7 +1097,7 @@ function objinfoReadNext( byref dat as string ) as integer
 		next
 	end if
 
-	function = -1
+	return -1
 end function
 
 function objinfoGetFilename( ) as zstring ptr

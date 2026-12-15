@@ -98,7 +98,7 @@ private function fbcArosPlatformGetToolPrefix( byval cputype as integer ) as str
 		return "x86_64-aros"
 	end select
 
-	function = ""
+	return ""
 end function
 
 private sub fbcArosPlatformAdjustParsedCpuType _
@@ -202,7 +202,7 @@ private function fbcArosPlatformAddCCompilerCpuOptions( byref ccline as string )
 		return FALSE
 	end select
 
-	function = TRUE
+	return TRUE
 end function
 
 private sub fbcArosPlatformAddAssemblerOptions( byref ascline as string )

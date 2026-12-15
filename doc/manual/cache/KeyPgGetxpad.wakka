@@ -30,6 +30,10 @@ Reads Xbox-style controller state from the graphics library.
 
 	The named ##XPAD_BUTTON_*##, ##XPAD_DPAD_*##, and ##XPAD_STATUS_*## constants are declared in ##fbgfx.bi## under the ##FB## namespace.  The function itself is an intrinsic and does not require an include file to call.
 
+	On the JS target, use HTTPS or localhost and press a controller button while the page has focus.  An embedded page may need permission to use the Gamepad API.  For devices without a standard browser mapping, ##**Getxpad**## assumes standard control positions.  Use ##[[KeyPgGetjoystick|Getjoystick]]## to read these devices in browser order.
+
+	JS checks the requested browser slot (##0## through ##15##) on every call.  Slots can have gaps.  An empty slot returns ##XPAD_STATUS_MISSING## until either input function has seen a controller there.  After removal it returns ##XPAD_STATUS_DISCONNECTED## with all controls cleared.  Keep polling and yield between frames with ##[[KeyPgSleep|Sleep]] 15, 1## to detect connections and reconnections.
+
 {{fbdoc item="ex"}}
 	See ##examples/xpad/first-pad.bas##, ##examples/xpad/active-state.bas##, and ##examples/xpad/stick-view.bas##.
 

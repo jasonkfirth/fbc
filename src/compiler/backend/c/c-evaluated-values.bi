@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-evaluated-values.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Preserve evaluation when a scalar destination is unobserved.
 	Responsibilities: Supply a typed C value context and emit each helper once.
 	This file intentionally does NOT contain: AST lifetime changes, expression

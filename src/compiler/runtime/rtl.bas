@@ -128,23 +128,114 @@ sub rtlEnd
 
 end sub
 
+'' -------------------------------------------------------------------------
+'' Intrinsic parameter tables
+'' -------------------------------------------------------------------------
+
+private function hIntrinsicDefault( byref arg as const FB_RTL_PARAMDEF ) as ASTNODE ptr
+	if( arg.isopt = FALSE ) then return NULL
+	select case as const typeGetDtAndPtrOnly( arg.dtype )
+	case FB_DATATYPE_STRING, FB_DATATYPE_USTRING
+		return astNewCONSTstr( "" )
+	case FB_DATATYPE_SINGLE, FB_DATATYPE_DOUBLE
+		return astNewCONSTf( cdbl( arg.optval ), arg.dtype )
+	case else
+		return astNewCONSTi( arg.optval, arg.dtype )
+	end select
+end function
+
+private sub hDiscardIntrinsic( byval proc as FBSYMBOL ptr )
+	'' symbPreAddProc sets the owner for lookups, but the procedure is not
+	'' linked into its namespace until symbAddProc. Only unlink its parameters.
+	if( proc = NULL ) then exit sub
+	while( proc->proc.paramtb.head <> NULL )
+		symbFreeSymbol( proc->proc.paramtb.head )
+	wend
+	symbFreeSymbol_RemOnly( proc )
+end sub
+
+private function hIntrinsicCallback _
+	( _
+		byref def as const FB_RTL_PROCDEF, _
+		byref slot as integer _
+	) as FBSYMBOL ptr
+
+	'' A callback occupies its own slot, one per argument and one for
+	'' the result. The count in optval excludes both ends of this range.
+	dim as integer argc = def.paramTb(slot).optval
+	if( (argc < 0) orelse (argc >= def.params - slot - 1) ) then return NULL
+
+	dim as FBSYMBOL ptr inner_proc = symbPreAddProc( NULL )
+	for i as integer = slot + 1 to slot + argc
+		with def.paramTb(i)
+			dim as FBSYMBOL ptr param = symbAddProcParam( inner_proc, NULL, .dtype, NULL, _
+				iif( .mode = FB_PARAMMODE_BYDESC, -1, 0 ), .mode, 0, 0 )
+			if( param = NULL ) then
+				hDiscardIntrinsic( inner_proc )
+				return NULL
+			end if
+			symbMakeParamOptional( inner_proc, param, hIntrinsicDefault( def.paramTb(i) ) )
+		end with
+	next
+
+	'' Thread callbacks retain FBCALL. C error callbacks use CDECL even
+	'' when the entry point is stdcall.
+	dim as FB_FUNCMODE callbackmode = env.target.fbcall
+	if( def.options and FB_RTL_OPT_CDECLCALLBACK ) then callbackmode = FB_FUNCMODE_CDECL
+	slot += argc + 1
+	return symbAddProcPtr( inner_proc, def.paramTb(slot).dtype, NULL, 0, 0, callbackmode )
+end function
+
+private function hIntrinsicParams _
+	( _
+		byval proc as FBSYMBOL ptr, _
+		byref def as const FB_RTL_PROCDEF _
+	) as integer
+
+	if( (def.params < 0) orelse (def.params > ubound( def.paramTb ) + 1) ) then return FALSE
+
+	dim as integer slot = 0
+	while( slot < def.params )
+		'' Capture the outer parameter before advancing over a callback.
+		dim as integer dtype = def.paramTb(slot).dtype
+		dim as FB_PARAMMODE mode = def.paramTb(slot).mode
+		dim as FBSYMBOL ptr subtype = NULL
+		dim as ASTNODE ptr optval = NULL
+		if( def.paramTb(slot).isopt andalso _
+		    (typeGetDtAndPtrOnly( dtype ) = typeAddrOf( FB_DATATYPE_FUNCTION )) ) then
+			subtype = hIntrinsicCallback( def, slot )
+			if( subtype = NULL ) then return FALSE
+		else
+			optval = hIntrinsicDefault( def.paramTb(slot) )
+		end if
+
+		if( dtype = FB_DATATYPE_INVALID ) then dtype = typeAddrOf( FB_DATATYPE_VOID )
+		dim as FBSYMBOL ptr param = symbAddProcParam( proc, NULL, dtype, subtype, _
+			iif( mode = FB_PARAMMODE_BYDESC, -1, 0 ), mode, 0, 0 )
+		if( param = NULL ) then return FALSE
+		symbMakeParamOptional( proc, param, optval )
+		slot += 1
+	wend
+	return TRUE
+end function
+
 sub rtlAddIntrinsicProcs _
 	( _
 		byval procdef as const FB_RTL_PROCDEF ptr, _
-		byval is_sfxlib as integer = FALSE, _
-		byval is_gfxlib as integer = FALSE, _
-		byval semantic_domain as FB_RTL_SEMANTIC_DOMAIN = FB_RTL_DOMAIN_UNKNOWN _
+		byval is_sfxlib as integer, _
+		byval is_gfxlib as integer, _
+		byval semantic_domain as FB_RTL_SEMANTIC_DOMAIN _
 	)
-	dim as FBSYMBOL ptr param = any
 	dim as integer callconv = any
 
-	'' for each proc..
-	do
-		if( procdef->name = NULL ) then
-			exit do
-		end if
+	'' The last record has no name.  Keep the base of the definition
+	'' table fixed while building symbols from each read-only row.
+	if( procdef = NULL ) then exit sub
+	dim as integer i = 0
+	do while( procdef[i].name <> NULL )
+		dim byref definition as const FB_RTL_PROCDEF = procdef[i]
 
-		callconv = procdef->callconv
+		callconv = definition.callconv
 
 		'' Use the default FBCALL?
 		if( callconv = FB_FUNCMODE_FBCALL ) then
@@ -152,27 +243,27 @@ sub rtlAddIntrinsicProcs _
 		end if
 
 		dim as integer doadd = TRUE
-		if( procdef->options and FB_RTL_OPT_MT ) then
+		if( definition.options and FB_RTL_OPT_MT ) then
 			doadd = fbLangOptIsSet( FB_LANG_OPT_MT )
 		end if
 
-		if( procdef->options and FB_RTL_OPT_X86ONLY ) then
+		if( definition.options and FB_RTL_OPT_X86ONLY ) then
 			doadd and= (fbGetCpuFamily( ) = FB_CPUFAMILY_X86)
 		end if
 
 		if( doadd ) then
-			if( (procdef->options and FB_RTL_OPT_QBONLY) <> 0 ) then
+			if( (definition.options and FB_RTL_OPT_QBONLY) <> 0 ) then
 				doadd = ( env.clopt.lang = FB_LANG_QB )
 			end if
-			if( (procdef->options and FB_RTL_OPT_FBONLY) <> 0 ) then
+			if( (definition.options and FB_RTL_OPT_FBONLY) <> 0 ) then
 				doadd = ( env.clopt.lang = FB_LANG_FB )
 			end if
-			if( (procdef->options and FB_RTL_OPT_NOFB) <> 0 ) then
+			if( (definition.options and FB_RTL_OPT_NOFB) <> 0 ) then
 				doadd = ( env.clopt.lang <> FB_LANG_FB )
 			end if
 		end if
 
-		if( (procdef->options and FB_RTL_OPT_REQUIRED) = 0 ) then
+		if( (definition.options and FB_RTL_OPT_REQUIRED) = 0 ) then
 			if( env.clopt.nobuiltins ) then
 				doadd = FALSE
 			end if
@@ -180,98 +271,20 @@ sub rtlAddIntrinsicProcs _
 
 		if( doadd ) then
 			dim as FBSYMBOL ptr proc = symbPreAddProc( NULL )
+			if( hIntrinsicParams( proc, definition ) = FALSE ) then
+				hDiscardIntrinsic( proc )
+				errReportEx( FB_ERRMSG_INTERNAL, *definition.name )
+				exit sub
+			end if
 
-			'' for each parameter..
-			for i as integer = 0 to procdef->params-1
-				with procdef->paramTb(i)
-					dim as FBSYMBOL ptr subtype = NULL
-					dim as integer dtype = any
-					dim as ASTNODE ptr param_optval = any
-					if( .isopt ) then
-						select case as const typeGetDtAndPtrOnly( .dtype )
-						case FB_DATATYPE_STRING, FB_DATATYPE_USTRING
-							'' only NULL can be used
-							param_optval = astNewCONSTstr( "" )
-
-						case FB_DATATYPE_SINGLE, FB_DATATYPE_DOUBLE
-							param_optval = astNewCONSTf( .optval, .dtype )
-
-						'' function pointers need a symbol built so they can check matches
-						case typeAddrOf( FB_DATATYPE_FUNCTION )
-							dim as ASTNODE ptr inner_param_optval = any
-							dim as FBSYMBOL ptr inner_proc = any
-
-							'' scan through the next args as child args
-							inner_proc = symbPreAddProc( NULL )
-							for func_arg as integer = 0 to .optval-1
-								i += 1
-
-								with procdef->paramTb(i)
-									if( .isopt ) then
-										select case as const typeGetDtAndPtrOnly( .dtype )
-										case FB_DATATYPE_STRING, FB_DATATYPE_USTRING
-											'' only NULL can be used
-											inner_param_optval = astNewCONSTstr( "" )
-
-										case FB_DATATYPE_SINGLE, FB_DATATYPE_DOUBLE
-											inner_param_optval = astNewCONSTf( .optval, .dtype )
-
-										case else
-											inner_param_optval = astNewCONSTi( .optval, .dtype )
-										end select
-									else
-										inner_param_optval = NULL
-									end if
-
-									param = symbAddProcParam( inner_proc, NULL, .dtype, NULL, iif( .mode = FB_PARAMMODE_BYDESC, -1, 0 ), .mode, 0, 0 )
-									symbMakeParamOptional( inner_proc, param, inner_param_optval )
-								end with
-							next
-
-							'' next arg is result type
-
-							i += 1
-							with procdef->paramTb(i)
-								'' add it
-								'' Thread callbacks retain FBCALL. C error callbacks
-								'' use CDECL even when the entry point is stdcall.
-								dim as FB_FUNCMODE callbackmode = env.target.fbcall
-								if( procdef->options and FB_RTL_OPT_CDECLCALLBACK ) then
-									callbackmode = FB_FUNCMODE_CDECL
-								end if
-								subtype = symbAddProcPtr( inner_proc, .dtype, NULL, 0, 0, callbackmode )
-							end with
-
-							param_optval = NULL
-
-						case else
-							param_optval = astNewCONSTi( .optval, .dtype )
-
-						end select
-					else
-						param_optval = NULL
-					end if
-
-					dtype = .dtype
-					if( dtype = FB_DATATYPE_INVALID ) then
-						dtype = typeAddrOf( FB_DATATYPE_VOID )
-					end if
-
-					param = symbAddProcParam( proc, NULL, dtype, subtype, iif( .mode = FB_PARAMMODE_BYDESC, -1, 0 ), .mode, 0, 0 )
-
-					symbMakeParamOptional( proc, param, param_optval )
-				end with
-			next
-
-			''
 			dim as FB_SYMBATTRIB attrib = FB_SYMBATTRIB_NONE
 			dim as FB_PROCATTRIB pattrib = FB_PROCATTRIB_NONE
 
-			if( (procdef->options and FB_RTL_OPT_OVER) <> 0 ) then
+			if( (definition.options and FB_RTL_OPT_OVER) <> 0 ) then
 				pattrib = FB_PROCATTRIB_OVERLOADED
 			end if
 
-			if( (procdef->options and FB_RTL_OPT_STRSUFFIX) <> 0 ) then
+			if( (definition.options and FB_RTL_OPT_STRSUFFIX) <> 0 ) then
 				attrib or= FB_SYMBATTRIB_SUFFIXED
 			end if
 
@@ -284,11 +297,11 @@ sub rtlAddIntrinsicProcs _
 				pattrib or= FB_PROCATTRIB_GFXLIB
 			end if
 
-			dim as const zstring ptr pname = procdef->name
-			dim as const zstring ptr palias = procdef->alias
+			dim as const zstring ptr pname = definition.name
+			dim as const zstring ptr palias = definition.alias
 
 			'' add the '__' prefix if the proc wasn't present in QB and we are in '-lang qb' mode
-			if( (procdef->options and FB_RTL_OPT_NOQB) <> 0 ) then
+			if( (definition.options and FB_RTL_OPT_NOQB) <> 0 ) then
 				if( fbLangIsSet( FB_LANG_QB ) ) then
 					if( palias = NULL ) then
 						static as string tmp_alias
@@ -312,30 +325,29 @@ sub rtlAddIntrinsicProcs _
 			end if
 
 			proc = symbAddProc( proc, pname, palias, _
-			                    procdef->dtype, NULL, attrib, pattrib, callconv, _
+			                    definition.dtype, NULL, attrib, pattrib, callconv, _
 			                    symb_opts )
 
 			if( proc <> NULL ) then
-				symbSetProcCallback( proc, procdef->callback )
+				symbSetProcCallback( proc, definition.callback )
 				proc->proc.rtl.semantic_domain = semantic_domain
-				proc->proc.rtl.semantic_effects = rtlSemanticEffects(semantic_domain, procdef)
-				proc->proc.rtl.semantic_options = procdef->options
-				if( procdef->options and FB_RTL_OPT_UTF8ARGS ) then
+				proc->proc.rtl.semantic_effects = rtlSemanticEffects(semantic_domain, @definition)
+				proc->proc.rtl.semantic_options = definition.options
+				if( definition.options and FB_RTL_OPT_UTF8ARGS ) then
 					proc->stats or= FB_SYMBSTATS_UTF8ARGS
 				end if
-				if( (procdef->options and FB_RTL_OPT_ERROR) <> 0 ) then
+				if( (definition.options and FB_RTL_OPT_ERROR) <> 0 ) then
 					symbSetIsThrowable( proc )
 				end if
-				if( procdef->options and FB_RTL_OPT_CANBECLONED ) then
+				if( definition.options and FB_RTL_OPT_CANBECLONED ) then
 					proc->stats or= FB_SYMBSTATS_CANBECLONED
 				end if
 			else
-				errReportEx( FB_ERRMSG_DUPDEFINITION, *procdef->name )
+				errReportEx( FB_ERRMSG_DUPDEFINITION, *definition.name )
 			end if
 		end if
 
-		'' next
-		procdef += 1
+		i += 1
 	loop
 end sub
 
@@ -346,36 +358,34 @@ function rtlProcLookup _
 		byval pidx as integer _
 	) as FBSYMBOL ptr
 
-	dim as FBSYMCHAIN ptr chain_ = any
+	if( (pname = NULL) orelse (pidx < lbound( rtlLookupTB )) orelse (pidx > ubound( rtlLookupTB )) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
 	'' not cached yet? -- this won't work if #undef is used
 	'' what is pretty unlikely with internal fb_* procs
 	if( rtlLookupTB( pidx ) = NULL ) then
-		chain_ = symbLookupAt( @symbGetGlobalNamespc( ), pname, FALSE, FALSE )
+		var chain_ = symbLookupAt( @symbGetGlobalNamespc( ), pname, FALSE, FALSE )
+		if( (chain_ = NULL) andalso fbLangIsSet( FB_LANG_QB ) ) then
+			'' QB hides some intrinsics under their prefixed names.
+			static as string tmp_name
+			tmp_name = "__" + *pname
+			pname = strptr( tmp_name )
+			chain_ = symbLookupAt( @symbGetGlobalNamespc( ), pname, FALSE, FALSE )
+		end if
 		if( chain_ = NULL ) then
-			'' try to prefix it with a '__' if in -lang qb mode
 			if( fbLangIsSet( FB_LANG_QB ) ) then
-				static as string tmp_name
-				tmp_name = "__" + *pname
-				pname = strptr( tmp_name )
-				chain_ = symbLookupAt( @symbGetGlobalNamespc( ), pname, FALSE, FALSE )
-				if( chain_ = NULL ) then
-					errReportEx( FB_ERRMSG_UNDEFINEDBUILTINSYMBOL, *pname )
-					rtlLookupTB( pidx ) = NULL
-				else
-					rtlLookupTB( pidx ) = chain_->sym
-				end if
-
+				errReportEx( FB_ERRMSG_UNDEFINEDBUILTINSYMBOL, *pname )
 			else
 				errReportEx( FB_ERRMSG_UNDEFINEDSYMBOL, *pname )
-				rtlLookupTB( pidx ) = NULL
 			end if
-		else
-			rtlLookupTB( pidx ) = chain_->sym
+			return NULL
 		end if
+		rtlLookupTB( pidx ) = chain_->sym
 	end if
 
-	function = rtlLookupTB( pidx )
+	return rtlLookupTB( pidx )
 
 end function
 
@@ -427,7 +437,7 @@ function rtlOvlProcCall _
 		arg = nxt
 	loop
 
-	function = procexpr
+	return procexpr
 
 end function
 
@@ -435,7 +445,6 @@ end function
 '' note: this function must be called *before* astNewARG(e) because the
 ''       expression 'e' can be changed inside the former (address-of string's etc)
 function rtlCalcExprLen( byval expr as ASTNODE ptr ) as longint
-	dim as FBSYMBOL ptr s = any
 	dim as integer dtype = any
 
 	dtype = astGetDataType( expr )
@@ -532,7 +541,7 @@ private function hFindStringCastCall( byval expr as ASTNODE ptr ) as ASTNODE ptr
 		end select
 	loop
 
-	function = NULL
+	return NULL
 end function
 
 private function hBuildOverloadedStrLen _
@@ -602,7 +611,7 @@ private function hBuildOverloadedStrLen _
 		is_negative, astNewCONSTi( 0 ), 0, astNewVAR( length_temp ), 0 )
 	assert( clamped_length <> NULL )
 
-	function = astNewBOP( _
+	return astNewBOP( _
 		AST_OP_ADD, clamped_length, astNewCONSTi( 1 ) )
 end function
 
@@ -631,9 +640,9 @@ function rtlBuildStrLenExpr _
 	''
 	select case as const typeGet( dtype )
 	case FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR
-		function = astNewCONSTi( 0 )
+		return astNewCONSTi( 0 )
 	case else
-		function = astNewCONSTi( rtlCalcStrLen( expr, dtype ) )
+		return astNewCONSTi( rtlCalcStrLen( expr, dtype ) )
 	end select
 end function
 

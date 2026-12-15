@@ -133,7 +133,7 @@ private function fbcWin32PlatformMapLibName( byref libname as string ) as string
 		end if
 	end if
 
-	function = libname
+	return libname
 end function
 
 private sub fbcWin32PlatformAddLinkerFrameworks( byref ldcline as string )

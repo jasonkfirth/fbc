@@ -43,7 +43,7 @@ type SYMBKWD
 end type
 
 '' keywords: name, id (token), class, option
-dim shared kwdTb( 0 to FB_TOKENS-1 ) as SYMBKWD => _
+dim shared kwdTb( 0 to FB_TOKENS-1 ) as const SYMBKWD => _
 { _
 	( @"AND"        , FB_TK_AND         , FB_TKCLASS_OPERATOR ), _
 	( @"OR"         , FB_TK_OR          , FB_TKCLASS_OPERATOR ), _
@@ -308,8 +308,8 @@ dim shared kwdTb( 0 to FB_TOKENS-1 ) as SYMBKWD => _
 
 '' FALSE/TRUE are names of keyword constants but
 '' Module state: canonical keyword spellings that do not fit in the KwdTb().
-dim shared kwdFALSE as zstring * 6 = "FALSE"
-dim shared kwdTRUE as zstring * 5  = "TRUE"
+const kwdFALSE = "FALSE"
+const kwdTRUE = "TRUE"
 
 '':::::
 sub symbKeywordInit( )
@@ -380,7 +380,7 @@ function symbAddKeyword _
 	k->key.id = id
 	k->key.tkclass = class_
 
-	function = k
+	return k
 
 end function
 
@@ -393,7 +393,7 @@ function symbKeywordGetText( byval tk as integer ) as const zstring ptr
 			return kwdTb(i).name
 		end if
 	next
-	function = @""
+	return @""
 end function
 
 function symbKeywordGetIllegalRedefErr( byval tk as integer ) as FB_ERRMSG
@@ -443,7 +443,7 @@ sub symbKeywordConstsInit( )
 
 	attrib = FB_SYMBATTRIB_CONST or FB_SYMBATTRIB_LITERAL
 
-	v.i = cint(0)
+	v.i = 0
 	if( fbLangIsSet( FB_LANG_QB ) ) then
 		id = "__" + kwdFALSE
 	else
@@ -455,7 +455,7 @@ sub symbKeywordConstsInit( )
 		symbSetCanRedef( sym )
 	end if
 
-	v.i = cint(-1)
+	v.i = -1
 	if( fbLangIsSet( FB_LANG_QB ) ) then
 		id = "__" + kwdTRUE
 	else

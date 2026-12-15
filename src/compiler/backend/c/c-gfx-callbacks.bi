@@ -1,5 +1,6 @@
 '' Project: FreeBASIC C backend
 '' File: backend/c/c-gfx-callbacks.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Preserve the native graphics blender ABI and BASIC callback types.
 '' Responsibilities: Select BLENDER parameters and adapt typed user data or conventions.
 '' This file intentionally does NOT contain: pixel operations or graphics state.

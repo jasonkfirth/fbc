@@ -2,6 +2,7 @@
 '' -----------------------------------------
 ''
 '' File: support/hlp.bas
+'' Ownership: File probes close the handles they open. Format detection borrows the open handle.
 ''
 '' Purpose:
 ''
@@ -36,40 +37,22 @@ function hHexUInt _
 		byval value as uinteger _
 	) as zstring ptr static
 
-	static as zstring * 8 + 1 res
-	dim as zstring ptr p
-	dim as integer lgt, maxlen
-	const USHORT_MAX = 65535
+	'' Generated labels use four digits until the counter outgrows a
+	'' USHORT, then eight. Return a suffix of the same scratch buffer.
+	static as const zstring * 16 + 1 digits = "0123456789ABCDEF"
+	const DIGIT_BITS = 4
+	const SHORT_WIDTH = sizeof(ushort) * 2
+	const LONG_WIDTH = sizeof(ulong) * 2
+	static as zstring * LONG_WIDTH + 1 res
 
-	static as integer hexTB(0 to 15) = _
-	{ _
-		asc( "0" ), asc( "1" ), asc( "2" ), asc( "3" ), _
-		asc( "4" ), asc( "5" ), asc( "6" ), asc( "7" ), _
-		asc( "8" ), asc( "9" ), asc( "A" ), asc( "B" ), _
-		asc( "C" ), asc( "D" ), asc( "E" ), asc( "F" ) _
-	}
-
-	maxlen = 4
-	if( value > USHORT_MAX ) then
-		maxlen = 8
-	end if
-
-	p = @res + 8-1
-	lgt = 0
-
-	do
-		*p = hexTB( value and &h0000000F )
-
-		lgt +=1
-		if( lgt = maxlen ) then
-			exit do
-		end if
-
-		p -= 1
-		value shr= 4
-	loop
-
-	function = p
+	dim as integer first, digit_count
+	digit_count = iif( value > cushort( -1 ), LONG_WIDTH, SHORT_WIDTH )
+	first = LONG_WIDTH - digit_count
+	for i as integer = LONG_WIDTH - 1 to first step -1
+		res[i] = digits[value and ((1 shl DIGIT_BITS) - 1)]
+		value shr= DIGIT_BITS
+	next
+	return @res + first
 
 end function
 
@@ -81,12 +64,12 @@ function hFloatToHex _
 
 	'' Emit the raw bits that make up the float
 	if( typeGet( dtype ) = FB_DATATYPE_DOUBLE ) then
-		function = "0x" + hex( fbHostFloatBits( value ), 16 )
+		function = "0x" + hex( fbHostFloatBits( value ), sizeof(double) * 2 )
 	else
-		dim as single singlevalue = value
+		dim as single singlevalue = csng( value )
 		'' Using an intermediate uinteger to allow compiling with FB
 		'' versions before the overload resolution overhaul
-		function = "0x" + hex( cuint( *cptr( ulong ptr, @singlevalue ) ), 8 )
+		function = "0x" + hex( cuint( *cptr( ulong ptr, @singlevalue ) ), sizeof(single) * 2 )
 	end if
 end function
 
@@ -96,14 +79,19 @@ function hFloatToHex_C99 _
 	) as string
 
 	'' float hex format defined in C99 spec: e.g. 0x1.fp+3
-	const DOUBLE_EXPONENT_BIAS = 1023
-	const DOUBLE_MANTISSA_HEX_DIGITS = 13
+	'' The binary64 fraction occupies 13 hex digits. Keep the sign
+	'' separate so the spelling of negative zero survives.
+	const FRACTION_BITS = 52
+	const EXPONENT_BITS = 11
+	const DOUBLE_EXPONENT_BIAS = (1 shl (EXPONENT_BITS - 1)) - 1
+	const DOUBLE_MANTISSA_HEX_DIGITS = FRACTION_BITS \ 4
+	const EXPONENT_MASK = (1ull shl EXPONENT_BITS) - 1
+	const FRACTION_MASK = (1ull shl FRACTION_BITS) - 1
 
 	dim as ulongint n = fbHostFloatBits( value )
-
-	dim as integer sign = n shr 63
-	dim as integer exp2 = (n shr 52) and (1u shl 11 - 1)
-	dim as ulongint mantissa = n and (1ull shl 52 - 1)
+	var sign = n shr (FRACTION_BITS + EXPONENT_BITS)
+	dim as integer exp2 = cint( (n shr FRACTION_BITS) and EXPONENT_MASK )
+	dim as ulongint mantissa = n and FRACTION_MASK
 
 	dim as string ret
 
@@ -175,21 +163,18 @@ function hFileExists _
 	( _
 		byval filename as zstring ptr _
 	) as integer static
-	dim f as integer
+	if( filename = NULL ) then return FALSE
+	dim as long f
+	f = freefile
 #if defined( __FB_CYGWIN__ )
 	dim as string normalized
 	normalized = pathNormalizeHost( *filename )
 	filename = strptr( normalized )
 #endif
 
-	f = freefile
-
-	if( open( *filename, for input, as #f ) = 0 ) then
-		function = TRUE
-		close #f
-	else
-		function = FALSE
-	end if
+	if( open( *filename, for input, as #f ) <> 0 ) then return FALSE
+	close #f
+	return TRUE
 
 end function
 
@@ -200,32 +185,27 @@ sub hUcase _
 		byval dst as zstring ptr _
 	) static
 
-	dim as integer c
-	dim as const zstring ptr s
-	dim as zstring ptr d
 	const ASCII_CASE_OFFSET = CHAR_ALOW - CHAR_AUPP
+	if( dst = NULL ) then exit sub
+	if( src = NULL ) then
+		(*dst)[0] = 0
+		exit sub
+	end if
 
-	s = cast( zstring ptr, src )
-	d = dst
-
+	'' The source and destination may be the same buffer. Fold ASCII
+	'' letters only and preserve all other input bytes.
+	dim as integer i
+	i = 0
 	do
-		c = *s
-		if( c >= CHAR_ALOW ) then
-			if( c <= CHAR_ZLOW ) then
-				c -= ASCII_CASE_OFFSET
-			end if
-		elseif( c = 0 ) then
-			exit do
+		dim as ubyte c
+		c = (*src)[i]
+		if( (c >= CHAR_ALOW) andalso (c <= CHAR_ZLOW) ) then
+			c = cubyte( c - ASCII_CASE_OFFSET )
 		end if
-
-		*d = c
-
-		s += 1
-		d += 1
+		(*dst)[i] = c
+		if( c = 0 ) then exit do
+		i += 1
 	loop
-
-	'' null-term
-	*d = 0
 
 end sub
 
@@ -235,23 +215,20 @@ sub hClearName _
 		byval src as zstring ptr _
 	) static
 
-	if( src = NULL ) then
-		exit sub
-	end if
+	if( src = NULL ) then exit sub
 
+	dim as integer i
+	i = 0
 	do
-		select case as const *src
+		select case as const (*src)[i]
 		case 0
 			exit do
-
 		case CHAR_AUPP to CHAR_ZUPP, CHAR_ALOW to CHAR_ZLOW, CHAR_0 to CHAR_9, CHAR_UNDER
-			exit select
-
+			'' Valid identifier characters keep their original spelling.
 		case else
-			*src = CHAR_ZLOW
+			(*src)[i] = CHAR_ZLOW
 		end select
-
-		src += 1
+		i += 1
 	loop
 
 end sub
@@ -271,7 +248,7 @@ private function hFindExtBegin( byref path as string ) as integer
 #endif
 		end select
 	next
-	function = len( path )
+	return len( path )
 end function
 
 function hStripExt( byref path as string ) as string
@@ -290,7 +267,7 @@ function hStripPath _
 	do
 		p(1) = instr( lp+1, *filename, RSLASH )
 		p(2) = instr( lp+1, *filename, "/" )
-		if p(1)=0 or (p(2)>0 and p(2)<p(1)) then
+		if p(1)=0 orelse (p(2)>0 andalso p(2)<p(1)) then
 			p_found = p(2)
 		else
 			p_found = p(1)
@@ -321,7 +298,7 @@ function hStripFilename _
 	do
 		p(1) = instr( lp+1, *filename, RSLASH )
 		p(2) = instr( lp+1, *filename, "/" )
-		if p(1)=0 or (p(2)>0 and p(2)<p(1)) then
+		if p(1)=0 orelse (p(2)>0 andalso p(2)<p(1)) then
 			p_found = p(2)
 		else
 			p_found = p(1)
@@ -346,41 +323,25 @@ function hGetFileExt _
 		byval fname as zstring ptr _
 	) as string static
 
-	dim as integer p, lp
-	dim as string res
-
-	lp = 0
-	do
-		p = instr( lp+1, *fname, "." )
-		if( p = 0 ) then
-			exit do
-		end if
-		lp = p
-	loop
-
-	if( lp = 0 ) then
-		function = ""
-	else
-		res = lcase( mid( *fname, lp+1 ) )
-		if instr( res, RSLASH ) > 0 or instr( res, "/" ) > 0 then
-			'' We had a folder with a "." inside ...
-			function = ""
-		elseif( len(res) > 0 ) then
-			'' . or .. dirs?
-			if( res[0] = asc( RSLASH ) or res[0] = asc( "/" ) ) then
-				function = ""
-			else
-				function = res
-			end if
-		end if
-	end if
+	'' A dot in a directory name does not introduce a file extension.
+	dim as integer dotpos
+	dotpos = instrrev( *fname, "." )
+	if( dotpos = 0 ) then return ""
+	if( instr( dotpos + 1, *fname, RSLASH ) > 0 ) then return ""
+	if( instr( dotpos + 1, *fname, "/" ) > 0 ) then return ""
+	return lcase( mid( *fname, dotpos + 1 ) )
 
 end function
 
 sub hReplaceSlash( byval s as zstring ptr, byval char as integer )
+	if( s = NULL ) then exit sub
+	if( (char < 0) orelse (char > cubyte( -1 )) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	for i as integer = 0 to len( *s ) - 1
 		if( (s[i] = CHAR_RSLASH) or (s[i] = CHAR_SLASH) ) then
-			s[i] = char
+			s[i] = cubyte( char )
 		end if
 	next
 end sub
@@ -463,30 +424,32 @@ function pathStripDiv( byref path as string ) as string
 #endif
 		end select
 	end if
-	function = path
+	return path
 end function
 
 function pathIsAbsolute( byval path as zstring ptr ) as integer
+	if( path = NULL ) then return FALSE
 #if defined( __FB_WIN32__ ) or defined( __FB_DOS__ )
 	if( (*path)[0] <> 0 ) then
 		select case( (*path)[1] )
 		case asc( ":" )
 			'' C:...
-			function = TRUE
+			return TRUE
 #ifdef __FB_WIN32__
 		case asc( "\" )
 			'' \\... UNC path
-			function = ((*path)[0] = asc( "\" ))
+			return ((*path)[0] = asc( "\" ))
 #endif
 		end select
 	end if
+	return FALSE
 #else
 	'' /...
-	function = ((*path)[0] = asc( "/" ))
+	return ((*path)[0] = asc( "/" ))
 #endif
 end function
 
-function hCheckFileFormat( byval f as integer ) as integer
+function hCheckFileFormat( byval f as long ) as integer
 	dim as ubyte BOM(0 to 3)
 	dim as FBFILE_FORMAT fmt
 	const FILE_START_POSITION = 1

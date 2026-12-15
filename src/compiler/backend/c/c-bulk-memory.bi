@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-bulk-memory.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Keep bulk byte operations within their containing record object.
 	Responsibilities: Validate constant spans and retain aggregate origins at
 	native byte-memory calls with the matching libc declarations.
@@ -11,9 +12,13 @@
 private function hCByteMemoryArgument(byval argument as FBSYMBOL ptr) as integer
 	if( argument = NULL orelse argument->class <> FB_SYMBCLASS_PARAM ) then return FALSE
 	var proc = symbGetParent(argument)
+	if( proc = NULL orelse symbIsProc(proc) = FALSE ) then return FALSE
 	if( symbGetProcMode(proc) <> FB_FUNCMODE_CDECL ) then return FALSE
 	if( symbGetIsParsed(proc) or symbGetIsFuncPtr(proc) ) then return FALSE
-	if( symbGetProcParams(proc) <> 3 ) then return FALSE
+	'' The C byte routines take a destination, a source or fill value,
+	'' and a size_t byte count, in that order.
+	const PARAM_COUNT = 3
+	if( symbGetProcParams(proc) <> PARAM_COUNT ) then return FALSE
 	var dtype = symbGetProcRealType(proc)
 	if( typeGetDtAndPtrOnly(dtype) <> typeAddrOf(FB_DATATYPE_VOID) ) then return FALSE
 	var identifier = symbGetMangledName(proc)
@@ -29,15 +34,15 @@ private function hCByteMemoryArgument(byval argument as FBSYMBOL ptr) as integer
 	end select
 	var param = symbGetProcHeadParam(proc)
 	dim as integer byte_argument
-	for i as integer = 0 to 2
+	for i as integer = 0 to PARAM_COUNT - 1
 		if( param = NULL orelse symbGetParamMode(param) <> FB_PARAMMODE_BYVAL ) then return FALSE
 		dtype = symbGetFullType(param)
-		if( i = 2 ) then
-			if( typeIsPtr(dtype) or typeGetClass(dtype) <> FB_DATACLASS_INTEGER ) then return FALSE
-			if( typeGetSize(dtype) <> env.pointersize or typeIsSigned(dtype) ) then return FALSE
-		elseif( i = 1 and fill ) then
-			if( typeIsPtr(dtype) or typeGetClass(dtype) <> FB_DATACLASS_INTEGER ) then return FALSE
-			if( typeGetSize(dtype) <> 4 or typeIsSigned(dtype) = FALSE ) then return FALSE
+		if( i = PARAM_COUNT - 1 ) then
+			if( typeIsPtr(dtype) orelse typeGetClass(dtype) <> FB_DATACLASS_INTEGER ) then return FALSE
+			if( typeGetSize(dtype) <> env.pointersize orelse typeIsSigned(dtype) ) then return FALSE
+		elseif( i = 1 andalso fill ) then
+			if( typeIsPtr(dtype) orelse typeGetClass(dtype) <> FB_DATACLASS_INTEGER ) then return FALSE
+			if( typeGetSize(dtype) <> sizeof(long) or typeIsSigned(dtype) = FALSE ) then return FALSE
 		else
 			if( typeGetDtAndPtrOnly(dtype) <> typeAddrOf(FB_DATATYPE_VOID) ) then return FALSE
 			if( param = argument ) then byte_argument = TRUE
@@ -49,14 +54,18 @@ end function
 
 private function hCBulkMemoryAddress(byval value as EXPRNODE ptr, byval bytes as longint, _
 	byval byte_argument as integer = FALSE, byval read_only as integer = FALSE) as EXPRNODE ptr
-	if( bytes <= 0 and byte_argument = FALSE ) then return value
+	if( value = NULL ) then return NULL
+	if( bytes <= 0 andalso byte_argument = FALSE ) then return value
 	var address = value
-	while( address->class = EXPRCLASS_CAST )
+	while( address <> NULL andalso address->class = EXPRCLASS_CAST )
+		if( address->l = NULL ) then return value
 		if( typeIsPtr(address->dtype) = FALSE orelse typeIsPtr(address->l->dtype) = FALSE ) then return value
 		address = address->l
 	wend
+	if( address = NULL ) then return value
 	if( address->class <> EXPRCLASS_UOP orelse address->op <> AST_OP_ADDROF ) then return value
 	var member = address->l
+	if( member = NULL ) then return value
 	if( member->class <> EXPRCLASS_MEMBER orelse member->r = NULL ) then return value
 	if( member->r->class <> EXPRCLASS_IMM ) then return value
 	var offset = member->r->val.i
@@ -66,6 +75,7 @@ private function hCBulkMemoryAddress(byval value as EXPRNODE ptr, byval bytes as
 	'' beyond that first scalar's C subobject bounds.
 	if( byte_argument = FALSE andalso bytes <= symbCalcLen(member->dtype, member->subtype) ) then return value
 	var origin = member->l
+	if( origin = NULL ) then return value
 	var dtype = origin->dtype
 	if( typeIsPtr(dtype) ) then
 		if( typeGetPtrCnt(dtype) <> 1 ) then return value

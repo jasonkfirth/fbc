@@ -247,6 +247,8 @@ end function
 '' DATA descriptor arrays must be emitted based on the order indicated by the
 '' FBSYMBOL.var_.data.prev linked list, not in the symtb order.
 sub irForEachDataStmt( byval callback as sub( byval as FBSYMBOL ptr ) )
+	assert( callback <> NULL )
+	if( callback = NULL ) then exit sub
 	var sym = astGetLastDataStmtSymbol( )
 	while( sym )
 		callback( sym )

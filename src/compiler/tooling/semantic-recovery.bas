@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - native expression recovery
 '' File: tooling/semantic-recovery.bas
+'' Module state counts recovery events across parser calls. Reset all
+'' categories together before the next source module.
 '' Purpose: Preserve the actual parser recovery steps behind typed expressions.
 '' Responsibilities: Copy native sites, roots, contexts and finite step counts.
 '' This file intentionally does NOT contain: replacement construction or final AST identity.
@@ -38,8 +40,8 @@ function fbSemanticModelRecoveryNode( byval node as ASTNODE ptr, _
 		return node
 	end if
 	if( lex.ctx->semantic_probe ) then return node
-	if( (recovery_step_count >= RECOVERY_STEP_LIMIT) or (native_line < 1) or _
-		(len(route) = 0) or (len(native_file) = 0) ) then
+	if( (recovery_step_count >= RECOVERY_STEP_LIMIT) orelse (native_line < 1) orelse _
+		(len(route) = 0) orelse (len(native_file) = 0) ) then
 		fbSemanticModelFailAt("invalid native expression recovery site")
 		return node
 	end if
@@ -49,7 +51,7 @@ function fbSemanticModelRecoveryNode( byval node as ASTNODE ptr, _
 		fbSemanticModelFailAt("unknown native expression recovery kind")
 		return node
 	end select
-	if( (kind = "unformattable-type") and (node = NULL) ) then
+	if( (kind = "unformattable-type") andalso (node = NULL) ) then
 		fbSemanticModelFailAt("unformattable recovery type has no root")
 		return node
 	end if
@@ -60,8 +62,8 @@ function fbSemanticModelRecoveryNode( byval node as ASTNODE ptr, _
 		root_class = node->class
 		'' Raw type bits have the same unsigned width on 32- and 64-bit hosts.
 		dtype = culng(node->dtype)
-		if( (root_class < 0) or (root_class >= AST_CLASSES) or _
-			((kind = "replacement-constant") and (root_class <> AST_NODECLASS_CONST)) ) then
+		if( (root_class < 0) orelse (root_class >= AST_CLASSES) orelse _
+			((kind = "replacement-constant") andalso (root_class <> AST_NODECLASS_CONST)) ) then
 			fbSemanticModelFailAt("invalid native recovery root class")
 			return node
 		end if
@@ -102,8 +104,8 @@ sub fbSemanticModelRecoverySkip( byval token as integer, byval eat as integer, _
 	byval errors_before as integer, byref first as LEX_LOCATION, byref stopping as LEX_LOCATION, _
 	byref reason as const string )
 	if( fbSemanticModelRecoveryEnabled( ) = FALSE ) then exit sub
-	if( (recovery_skip_count >= RECOVERY_STEP_LIMIT) or (skipped < 0) or (nesting < 0) or _
-		(errors_before < 0) or (errGetCount( ) < errors_before) ) then
+	if( (recovery_skip_count >= RECOVERY_STEP_LIMIT) orelse (skipped < 0) orelse (nesting < 0) orelse _
+		(errors_before < 0) orelse (errGetCount( ) < errors_before) ) then
 		fbSemanticModelFailAt("invalid native token skip observation")
 		exit sub
 	end if
@@ -135,8 +137,8 @@ end function
 function fbSemanticModelRecoveryType( byval dtype as integer, byref kind as const string, _
 	byref route as const string, byref native_file as const string, byval native_line as integer ) as integer
 	if( fbSemanticModelRecoveryEnabled( ) = FALSE ) then return dtype
-	if( (recovery_type_count >= RECOVERY_STEP_LIMIT) or (native_line < 1) or _
-		(len(route) = 0) or (len(native_file) = 0) ) then
+	if( (recovery_type_count >= RECOVERY_STEP_LIMIT) orelse (native_line < 1) orelse _
+		(len(route) = 0) orelse (len(native_file) = 0) ) then
 		fbSemanticModelFailAt("invalid native type recovery site")
 		return dtype
 	end if
@@ -167,8 +169,8 @@ end function
 private sub hRecoverySymbol( byval sym as FBSYMBOL ptr, byref spelling as const string, _
 	byref kind as const string, byref route as const string, byref native_file as const string, byval native_line as integer )
 	if( fbSemanticModelRecoveryEnabled( ) = FALSE ) then exit sub
-	if( (recovery_symbol_count >= RECOVERY_STEP_LIMIT) or (native_line < 1) or _
-		(len(route) = 0) or (len(native_file) = 0) ) then
+	if( (recovery_symbol_count >= RECOVERY_STEP_LIMIT) orelse (native_line < 1) orelse _
+		(len(route) = 0) orelse (len(native_file) = 0) ) then
 		fbSemanticModelFailAt("invalid native symbol recovery site")
 		exit sub
 	end if
@@ -182,8 +184,10 @@ private sub hRecoverySymbol( byval sym as FBSYMBOL ptr, byref spelling as const 
 		exit sub
 	end if
 	dim as integer raw_class
-	dim as longint dtype = FB_DATATYPE_INVALID, bytes, attrib, pattrib, stats
-	dim as string copied_name = spelling, owner_name
+	dim as longint dtype = FB_DATATYPE_INVALID
+	dim as longint bytes, attrib, pattrib, stats
+	dim as string copied_name = spelling
+	dim as string owner_name
 	if( sym <> NULL ) then
 		raw_class = sym->class
 		dtype = culng(sym->typ)

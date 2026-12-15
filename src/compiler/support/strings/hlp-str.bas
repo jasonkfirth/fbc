@@ -26,6 +26,8 @@
 #include once "core/fb.bi"
 #include once "core/fbint.bi"
 #include once "support/strings/dstr.bi"
+#include once "support/utf16.bi"
+#include once "crt/string.bi"
 
 #if sizeof(wstring) = 4
 	type WSTRING_CHAR as ulong
@@ -36,54 +38,51 @@
 #endif
 
 '':::::
-#macro ASSIGN_SETUP(dst, src, _type)
-	dim as integer dst_len, src_len
-
-	if( src = NULL ) then
-		src_len = 0
-	else
-		src_len = len( *src )
+'' src may refer to part of the buffer being replaced. Finish the
+'' conversion before releasing that buffer, including on a self-append.
+#macro hAssignText( dst, src, chartype )
+	if( dst = NULL ) then
+		exit sub
 	end if
 
-	if( src_len = 0 ) then
-		if( *dst <> NULL ) then
-			deallocate( *dst )
-			*dst = NULL
-			exit sub
-		end if
+	dim as integer chars = 0
+	if( src <> NULL ) then
+		chars = len( *src )
 	end if
-
-	if( *dst = NULL ) then
-		dst_len = 0
-	else
-		dst_len = len( **dst )
+	dim as chartype ptr replacement = NULL
+	if( chars > 0 ) then
+		replacement = xallocate( xcheckedMultiply( xcheckedAdd( chars, 1 ), sizeof( chartype ) ) )
+		*replacement = *src
 	end if
-
-	if( dst_len <> src_len ) then
-		*dst = xallocate( (src_len+1) * len( _type ) )
+	if( *dst <> NULL ) then
+		deallocate( *dst )
 	end if
+	*dst = replacement
 #endmacro
 
-'':::::
-#macro CONCATASSIGN_SETUP(dst, src, _type)
-	dim as integer dst_len, src_len
-
-	if( src = NULL ) then
+#macro hAppendText( dst, src, chartype )
+	if( (dst = NULL) orelse (src = NULL) ) then
+		exit sub
+	end if
+	var chars = len( *src )
+	if( chars = 0 ) then
 		exit sub
 	end if
 
-	src_len = len( *src )
-	if( src_len = 0 ) then
-		exit sub
+	dim as integer prefix = 0
+	if( *dst <> NULL ) then
+		prefix = len( **dst )
 	end if
-
-	if( *dst = NULL ) then
-		dst_len = 0
-		*dst = xallocate( (src_len+1) * len( _type ) )
-	else
-		dst_len = len( **dst )
-		*dst = xreallocate( *dst, (dst_len+src_len+1) * len( _type ) )
+	var total = xcheckedAdd( prefix, chars )
+	dim as chartype ptr replacement = xallocate( xcheckedMultiply( xcheckedAdd( total, 1 ), sizeof( chartype ) ) )
+	if( prefix > 0 ) then
+		memcpy( replacement, *dst, cuint( prefix ) * sizeof( chartype ) )
 	end if
+	*(replacement + prefix) = *src
+	if( *dst <> NULL ) then
+		deallocate( *dst )
+	end if
+	*dst = replacement
 #endmacro
 
 '':::::
@@ -93,11 +92,7 @@ sub ZstrAssign _
 		byval src as const zstring ptr _
 	)
 
-	ASSIGN_SETUP( dst, src, zstring )
-
-	if( *dst <> NULL ) then
-		**dst = *src
-	end if
+	hAssignText( dst, src, zstring )
 
 end sub
 
@@ -108,11 +103,7 @@ sub ZstrAssignW _
 		byval src as wstring ptr _
 	)
 
-	ASSIGN_SETUP( dst, src, zstring )
-
-	if( *dst <> NULL ) then
-		**dst = *src
-	end if
+	hAssignText( dst, src, zstring )
 
 end sub
 
@@ -123,11 +114,7 @@ sub ZstrConcatAssign _
 		byval src as zstring ptr _
 	)
 
-	CONCATASSIGN_SETUP( dst, src, zstring )
-
-	if( *dst <> NULL ) then
-		*(*dst + dst_len) = *src
-	end if
+	hAppendText( dst, src, zstring )
 
 end sub
 
@@ -138,11 +125,7 @@ sub ZstrConcatAssignW _
 		byval src as wstring ptr _
 	)
 
-	CONCATASSIGN_SETUP( dst, src, zstring )
-
-	if( *dst <> NULL ) then
-		*(*dst + dst_len) = *src
-	end if
+	hAppendText( dst, src, zstring )
 
 end sub
 
@@ -154,11 +137,7 @@ sub WstrAssign _
 		byval src as wstring ptr _
 	)
 
-	ASSIGN_SETUP( dst, src, wstring )
-
-	if( *dst <> NULL ) then
-		**dst = *src
-	end if
+	hAssignText( dst, src, wstring )
 
 end sub
 
@@ -169,11 +148,7 @@ sub WstrAssignA _
 		byval src as zstring ptr _
 	)
 
-	ASSIGN_SETUP( dst, src, wstring )
-
-	if( *dst <> NULL ) then
-		**dst = *src
-	end if
+	hAssignText( dst, src, wstring )
 
 end sub
 
@@ -184,11 +159,7 @@ sub WstrConcatAssign _
 		byval src as wstring ptr _
 	)
 
-	CONCATASSIGN_SETUP( dst, src, wstring )
-
-	if( *dst <> NULL ) then
-		*(*dst + dst_len) = *src
-	end if
+	hAppendText( dst, src, wstring )
 
 end sub
 
@@ -199,11 +170,7 @@ sub WstrConcatAssignW _
 		byval src as zstring ptr _
 	)
 
-	CONCATASSIGN_SETUP( dst, src, wstring )
-
-	if( *dst <> NULL ) then
-		*(*dst + dst_len) = *src
-	end if
+	hAppendText( dst, src, wstring )
 
 end sub
 
@@ -213,13 +180,17 @@ function ZstrDup _
 		byval s as const zstring ptr _
 	) as zstring ptr
 
-	dim as zstring ptr dst
-
-	dst = xallocate( len( *s ) + 1 )
-	*dst = *s
-
-	function = dst
-
+	dim as integer chars = 0
+	if( s <> NULL ) then
+		chars = len( *s )
+	end if
+	dim as zstring ptr dst = xallocate( xcheckedMultiply( xcheckedAdd( chars, 1 ), sizeof( zstring ) ) )
+	if( chars > 0 ) then
+		*dst = *s
+	else
+		(*dst)[0] = CHAR_NULL
+	end if
+	return dst
 end function
 
 '':::::
@@ -244,13 +215,17 @@ function WstrDup _
 		byval s as wstring ptr _
 	) as wstring ptr
 
-	dim as wstring ptr dst
-
-	dst = xallocate( len( *s ) * len( wstring ) + len( wstring ) )
-	*dst = *s
-
-	function = dst
-
+	dim as integer chars = 0
+	if( s <> NULL ) then
+		chars = len( *s )
+	end if
+	dim as wstring ptr dst = xallocate( xcheckedMultiply( xcheckedAdd( chars, 1 ), sizeof( wstring ) ) )
+	if( chars > 0 ) then
+		*dst = *s
+	else
+		(*dst)[0] = CHAR_NULL
+	end if
+	return dst
 end function
 
 '':::::
@@ -326,7 +301,7 @@ function hReplaceW _
 	source.len = inputlen
 	orgtext = source.data
 
-	if( (oldtext = NULL) or (newtext = NULL) ) then
+	if( (oldtext = NULL) orelse (newtext = NULL) ) then
 		DWstrAssign( text, orgtext )
 		function = text.data
 		exit function
@@ -369,7 +344,7 @@ function hReplaceW _
 
 	resultlen = cast( longint, inputlen ) + _
 	            replacements * (cast( longint, newlen ) - oldlen)
-	if( (resultlen < 0) or (resultlen > &h7FFFFFFF) ) then
+	if( (resultlen < 0) orelse (resultlen > &h7FFFFFFF) ) then
 		error( 4 )
 	end if
 
@@ -425,17 +400,33 @@ function hReplaceChar _
 		byval newchar as integer _
 	) as zstring ptr
 
+	if( orgtext = NULL ) then return NULL
 	for i as integer = 0 to len( *orgtext ) - 1
 		if( orgtext[i] = oldchar ) then
-			orgtext[i] = newchar
+			orgtext[i] = cubyte( newchar )
 		end if
 	next
 
-	function = orgtext
+	return orgtext
 
 end function
 
-'':::::
+'' Internal escapes store either a count followed by octal digits, or
+'' a u/U tag followed by four or eight hexadecimal digits.
+const BITS_PER_BYTE = 8
+const BYTE_MASK = &hFF
+const OCTAL_MASK = &o7
+const BINARY_RADIX = 2
+const OCTAL_RADIX = 8
+const DECIMAL_RADIX = 10
+const HEX_RADIX = 16
+const OCTAL_BYTE_DIGITS = 3
+const OCTAL_WCHAR_DIGITS = 11  '' up to 32 bits from compile-time WCHR()
+const OCTAL_DIGIT_BITS = 3
+const HEX_DIGIT_BITS = 4
+const UNICODE_SHORT_DIGITS = 4
+const UNICODE_LONG_DIGITS = 8
+
 private function hRemapChar _
 	( _
 		byval char as integer _
@@ -470,759 +461,344 @@ private function hRemapChar _
 end function
 
 '':::::
-private function hHexChar( byval value as integer ) as integer
+private function hHexChar( byval value as integer ) as ubyte
 	value and= &hF
-	value += CHAR_0
-	if( value > CHAR_9 ) then
-		value += CHAR_AUPP - CHAR_9 - 1
+	if( value < DECIMAL_RADIX ) then
+		return cubyte( CHAR_0 + value )
 	end if
-	function = value
+	return cubyte( CHAR_AUPP + value - DECIMAL_RADIX )
 end function
 
-'':::::
-''
-'' Read through a value copy so callers retain their own cursor type.
-'' A mutable T ** cursor cannot be passed safely as const T **.
-'' Each decoder advances its own cursor after consuming the requested digits.
-private function hUnicodeHexToCodePointW _
+private function hEscapeDigit( byval ch as integer ) as integer
+	select case ch
+	case CHAR_0 to CHAR_9
+		return ch - CHAR_0
+	case CHAR_ALOW to CHAR_FLOW
+		return ch - CHAR_ALOW + DECIMAL_RADIX
+	case CHAR_AUPP to CHAR_FUPP
+		return ch - CHAR_AUPP + DECIMAL_RADIX
+	end select
+	return -1
+end function
+
+'' The character width changes the pointer stride. Keep the narrow and
+'' wide scanners on the same escape format without casting their cursors.
+'' The caller has already written FB_INTSCAPECHAR and consumed the letter.
+#macro hReEscapeUnicode( marker, source, source_end, dest, decoded_length, warning_msg )
+	scope
+		const DIGITS_PER_BYTE = 2
+		dim as integer hex_digits, count, digit
+		dim as ulong codepoint
+
+		hex_digits = iif( marker = CHAR_ULOW, UNICODE_SHORT_DIGITS, UNICODE_LONG_DIGITS )
+		count = 0
+		codepoint = 0
+
+		'' Validate the entire escape before writing any of its digits.
+		'' A truncated \U may have less space than a complete \u escape.
+		while( (count < hex_digits) andalso (source + count < source_end) )
+			digit = hEscapeDigit( source[count] )
+			if( digit < 0 ) then exit while
+			codepoint = (codepoint shl HEX_DIGIT_BITS) or culng( digit )
+			count += 1
+		wend
+
+		if( count <> hex_digits ) then
+			warning_msg = FB_WARNINGMSG_INVALIDUNICODESEQUENCE
+			'' Discard the pending escape marker. The first non-digit is
+			'' still available to the outer scanner for error recovery.
+			dest -= 1
+		else
+			if( marker = CHAR_ULOW ) then
+				'' Preserve the spelling of a written four-digit escape.
+				*dest = CHAR_ULOW
+				dest += 1
+				for offset as integer = 0 to hex_digits - 1
+					dest[offset] = source[offset]
+				next
+			else
+				'' Use the short internal form for values in the BMP.
+				if( codepoint <= &hFFFFul ) then hex_digits = UNICODE_SHORT_DIGITS
+				*dest = iif( hex_digits = UNICODE_SHORT_DIGITS, CHAR_ULOW, CHAR_UUPP )
+				dest += 1
+				for offset as integer = hex_digits - 1 to 0 step -1
+					dest[offset] = hHexChar( codepoint and &hFul )
+					codepoint shr= HEX_DIGIT_BITS
+				next
+			end if
+			dest += hex_digits
+			decoded_length += hex_digits \ DIGITS_PER_BYTE
+		end if
+		source += count
+	end scope
+#endmacro
+
+'' Return the number of source units occupied by one internal character.
+'' A truncated escape returns zero with the available prefix in ch. The
+'' assembly and string builders stop at that point. hReadWstrChar retains
+'' its partial-value recovery and advances the caller to the end.
+private function hDecodeWstrChar _
 	( _
 		byval src as const wstring ptr, _
-		byval digits as integer _
-	) as uinteger static
+		byval src_end as const wstring ptr, _
+		byref ch as uinteger _
+	) as integer
 
-	dim as uinteger char, c
-	dim as integer i
-	const DECIMAL_DIGIT_MAX = 9
+	ch = 0
+	if( src = NULL ) then return 0
+	if( src >= src_end ) then return 0
+	ch = src[0]
+	if( ch <> FB_INTSCAPECHAR ) then return 1
+	if( src + 1 >= src_end ) then return 0
 
-	char = 0
+	ch = src[1]
+	dim as integer digits, shift_bits
+	select case ch
+	case 1 to OCTAL_WCHAR_DIGITS
+		digits = cint( ch )
+		shift_bits = OCTAL_DIGIT_BITS
+	case CHAR_ULOW
+		digits = UNICODE_SHORT_DIGITS
+		shift_bits = HEX_DIGIT_BITS
+	case CHAR_UUPP
+		digits = UNICODE_LONG_DIGITS
+		shift_bits = HEX_DIGIT_BITS
+	case else
+		ch = cuint( hRemapChar( cint( ch ) ) )
+		return 2
+	end select
 
-	for i = 1 to digits
-		c = *src - CHAR_0
-		src += 1
-
-		if( c > DECIMAL_DIGIT_MAX ) then
-			c -= (CHAR_AUPP - CHAR_9 - 1)
-		end if
-		if( c > 16 ) then
-			c -= (CHAR_ALOW - CHAR_AUPP)
-		end if
-
-		char = (char * 16) or c
+	ch = 0
+	const PREFIX_UNITS = 2  '' escape marker and count or tag
+	dim as integer available = src_end - src
+	for i as integer = PREFIX_UNITS to PREFIX_UNITS + digits - 1
+		if( i >= available ) then return 0
+		var digit = hEscapeDigit( (*src)[i] )
+		if( (digit < 0) orelse (digit >= (1 shl shift_bits)) ) then return 0
+		ch = (ch shl shift_bits) or cuint( digit )
 	next
-
-	function = char
-
+	return PREFIX_UNITS + digits
 end function
 
 '':::::
-private sub hUnicodeCodePointCharToHex _
-	( _
-		byref char as uinteger, _
-		byref dst as zstring ptr, _
-		byval wcharlen as integer _
-	)
+'' GAS expects octal bytes in memory order. Raw control bytes require
+'' three digits so a following digit cannot extend the escape. Each wide
+'' byte is followed by a backslash or the end of the string.
+private sub hWriteOctalByte( byref dst as zstring ptr, byval value as ubyte, byval pad as integer )
+	if( pad orelse (value >= OCTAL_RADIX * OCTAL_RADIX) ) then
+		*dst = cubyte( CHAR_0 + (value shr (2 * OCTAL_DIGIT_BITS)) )
+		dst += 1
+	end if
+	if( pad orelse (value >= OCTAL_RADIX) ) then
+		*dst = cubyte( CHAR_0 + ((value shr OCTAL_DIGIT_BITS) and OCTAL_MASK) )
+		dst += 1
+	end if
+	*dst = cubyte( CHAR_0 + (value and OCTAL_MASK) )
+	dst += 1
+end sub
 
-	dim as integer i = any
-	dim as uinteger c = any
-
-	for i = 1 to wcharlen
+private sub hWriteWcharOctal( byval char as uinteger, byref dst as zstring ptr, byval wcharlen as integer )
+	for i as integer = 0 to wcharlen - 1
+		var offset = i
+		if( fbIsHostBigEndian( ) ) then
+			offset = wcharlen - 1 - i
+		end if
 		*dst = CHAR_RSLASH
 		dst += 1
-
-		if( fbIsHostBigEndian( ) ) then
-			c = (char shr ((wcharlen - i) * 8)) and 255
-		else
-			c = (char shr ((i - 1) * 8)) and 255
-		end if
-
-		if( c < 8 ) then
-			dst[0] = CHAR_0 + c
-			dst += 1
-
-		elseif( c < 64 ) then
-			dst[0] = CHAR_0 + (c shr 3)
-			dst[1] = CHAR_0 + (c and 7)
-			dst += 2
-
-		else
-			dst[0] = CHAR_0 + (c shr 6)
-			dst[1] = CHAR_0 + ((c and &b00111000) shr 3)
-			dst[2] = CHAR_0 + (c and 7)
-			dst += 3
-		end if
+		hWriteOctalByte( dst, cubyte( char shr (offset * BITS_PER_BYTE) ), FALSE )
 	next
-
 end sub
 
 '':::::
-function hHasEscape _
-	( _
-		byval text as zstring ptr _
-	) as integer static
-
-	dim as uinteger char
-	dim as integer lgt
-
-	lgt = len( *text )
-	do while( lgt > 0 )
-		'' '\'?
-		if( *text = CHAR_RSLASH ) then
-			text += 1
-
-			char = *text
-			select case as const char
-			case asc( "r" ), _
-				asc( "l" ), _
-				asc( "n" ), _
-				asc( "t" ), _
-				asc( "b" ), _
-				asc( "a" ), _
-				asc( "f" ), _
-				asc( "v" ), _
-				CHAR_QUOTE, _
-				CHAR_0 to CHAR_9, _
-				CHAR_AMP, _
-				CHAR_ULOW, CHAR_UUPP, _
-				CHAR_RSLASH
-
-				return TRUE
-			end select
-		end if
-
-		text += 1
-		lgt -= 1
-	loop
-
-	function = FALSE
-
+private function hIsEscapeCode( byval ch as uinteger ) as integer
+	select case as const ch
+	case asc( "r" ), asc( "l" ), asc( "n" ), asc( "t" ), _
+	     asc( "b" ), asc( "a" ), asc( "f" ), asc( "v" ), _
+	     CHAR_QUOTE, CHAR_0 to CHAR_9, CHAR_AMP, _
+	     CHAR_ULOW, CHAR_UUPP, CHAR_RSLASH
+		return TRUE
+	end select
+	return FALSE
 end function
 
-'':::::
-function hHasEscapeW _
-	( _
-		byval text as wstring ptr _
-	) as integer static
-
-	dim as uinteger char
-	dim as integer lgt
-
-	lgt = len( *text )
-	do while( lgt > 0 )
-		'' '\'?
-		if( *text = CHAR_RSLASH ) then
-			text += 1
-
-			char = *text
-			select case as const char
-			case asc( "r" ), _
-				asc( "l" ), _
-				asc( "n" ), _
-				asc( "t" ), _
-				asc( "b" ), _
-				asc( "a" ), _
-				asc( "f" ), _
-				asc( "v" ), _
-				CHAR_QUOTE, _
-				CHAR_0 to CHAR_9, _
-				CHAR_AMP, _
-				CHAR_ULOW, CHAR_UUPP, _
-				CHAR_RSLASH
-
-				return TRUE
-			end select
+'' Look ahead only from a nonzero character. Skipping two units for an
+'' unrecognized pair used to carry the scan beyond the string terminator.
+function hHasEscape( byval text as zstring ptr ) as integer
+	if( text = NULL ) then return FALSE
+	dim as integer i = 0
+	while( (*text)[i] <> CHAR_NULL )
+		if( (*text)[i] = CHAR_RSLASH ) then
+			if( hIsEscapeCode( (*text)[i + 1] ) ) then return TRUE
 		end if
+		i += 1
+	wend
+	return FALSE
+end function
 
-		text += 1
-		lgt -= 1
-	loop
-
-	function = FALSE
-
+function hHasEscapeW( byval text as wstring ptr ) as integer
+	if( text = NULL ) then return FALSE
+	dim as integer i = 0
+	while( (*text)[i] <> CHAR_NULL )
+		if( (*text)[i] = CHAR_RSLASH ) then
+			if( hIsEscapeCode( (*text)[i + 1] ) ) then return TRUE
+		end if
+		i += 1
+	wend
+	return FALSE
 end function
 
 '':::::
 '' Re-escaping is a state machine; its branches are ordered by escape syntax.
 ''
+'' The source grammar limits numeric escapes to a byte or a 16-bit
+'' word, even where the compiler uses a 32-bit host WSTRING. Unicode
+'' escapes have their own length and validation rules.
+const DECIMAL_BYTE_DIGITS = 3
+const DECIMAL_WORD_DIGITS = 5
+const WORD_BITS = 16
+const WORD_MASK = &hFFFF
+const ESCAPE_EXPANSION = 2  '' \9 becomes marker, count and two octal digits
+
+#macro hReEscapeText( unit, bits, decimal_digits, max_value, iswide )
+	if( text = NULL ) then
+		return NULL
+	end if
+	dim as integer lgt = len( *text )
+	if( lgt = 0 ) then return text
+
+	#if iswide
+		DWstrAllocate( res, xcheckedMultiply( lgt, ESCAPE_EXPANSION ) )
+	#else
+		DZstrAllocate( res, xcheckedMultiply( lgt, ESCAPE_EXPANSION ) )
+	#endif
+	dim as const unit ptr src = cast( const unit ptr, text )
+	dim as const unit ptr src_end = src + lgt
+	dim as unit ptr dst = cast( unit ptr, res.data )
+	while( src < src_end )
+		dim as integer char = *src
+		src += 1
+		if( char = CHAR_RSLASH ) then
+			if( src >= src_end ) then exit while
+			*dst = FB_INTSCAPECHAR
+			dst += 1
+
+			char = *src
+			src += 1
+			dim as integer radix = 0, digits = 0, value = 0
+			select case char
+			case CHAR_0 to CHAR_9
+				radix = DECIMAL_RADIX
+				digits = decimal_digits - 1
+				value = char - CHAR_0
+			case CHAR_AMP, CHAR_XUPP, CHAR_XLOW
+				if( src >= src_end ) then exit while
+				if( char = CHAR_AMP ) then
+					char = *src
+					src += 1
+				else
+					'' \x and \X are aliases for \&H.
+					char = CHAR_HUPP
+				end if
+				select case char
+				case CHAR_HUPP, CHAR_HLOW
+					radix = HEX_RADIX
+					digits = bits \ HEX_DIGIT_BITS
+				case CHAR_OUPP, CHAR_OLOW
+					radix = OCTAL_RADIX
+					digits = (bits + OCTAL_DIGIT_BITS - 1) \ OCTAL_DIGIT_BITS
+				case CHAR_BUPP, CHAR_BLOW
+					radix = BINARY_RADIX
+					digits = bits
+				end select
+			#if not iswide
+			case CHAR_ALOW
+				'' GAS does not support \a.
+				radix = OCTAL_RADIX
+				value = CHAR_BELL
+			#endif
+			case CHAR_ULOW, CHAR_UUPP
+				#if not iswide
+					isunicode = TRUE
+				#endif
+				hReEscapeUnicode( char, src, src_end, dst, textlen, wrnmsg )
+				continue while
+			end select
+
+			if( radix <> 0 ) then
+				while( (digits > 0) andalso (src < src_end) )
+					var digit = hEscapeDigit( *src )
+					if( (digit < 0) orelse (digit >= radix) ) then exit while
+					value = value * radix + digit
+					src += 1
+					digits -= 1
+				wend
+				if( value > max_value ) then
+					errReportWarn( FB_WARNINGMSG_NUMBERTOOBIG )
+					value = max_value
+				end if
+
+				'' Prefix the octal digits with their exact count so
+				'' adjacent text starting with a digit stays separate.
+				digits = 1
+				var remaining = value
+				while( remaining > OCTAL_MASK )
+					remaining shr= OCTAL_DIGIT_BITS
+					digits += 1
+				wend
+				*dst = cast( unit, digits )
+				for i as integer = digits to 1 step -1
+					dst[i] = cast( unit, CHAR_0 + (value and OCTAL_MASK) )
+					value shr= OCTAL_DIGIT_BITS
+				next
+				dst += digits + 1
+				textlen += 1
+				continue while
+			end if
+		end if
+		*dst = cast( unit, char )
+		dst += 1
+		textlen += 1
+	wend
+	*dst = CHAR_NULL
+	return res.data
+#endmacro
+
 function hReEscape _
 	( _
 		byval text as zstring ptr, _
 		byref textlen as integer, _
 		byref isunicode as integer, _
-		byref wrnmsg as FB_WARNINGMSG = 0 _
-	) as zstring ptr static
+		byref wrnmsg as FB_WARNINGMSG _
+	) as zstring ptr
 
 	static as DZSTRING res
-	dim as integer char, lgt, i, value, isnumber
-	dim as zstring ptr src, dst, src_end
-
-	'' convert escape sequences to internal format
-
-	isunicode = FALSE
 	textlen = 0
-
-	lgt = len( *text )
-	if( lgt = 0 ) then
-		return text
-	end if
-
-	DZstrAllocate( res, lgt * 2 )
-
-	src = text
-	dst = res.data
-
-	src_end = src + lgt
-	do while( src < src_end )
-		char = *src
-		src += 1
-
-		'' '\'?
-		if( char = CHAR_RSLASH ) then
-
-			if( src >= src_end ) then exit do
-
-			'' change to internal
-			*dst = FB_INTSCAPECHAR
-			dst += 1
-
-			isnumber = FALSE
-
-			char = *src
-			src += 1
-
-			'' if it's a literal number, convert to octagonal
-			select case char
-			case CHAR_0 to CHAR_9
-				isnumber = TRUE
-
-				value = (char - CHAR_0)
-				'' max 3 digits
-				for i = 2 to 3
-					if( src >= src_end ) then exit for
-
-					char = *src
-					if( (char < CHAR_0) or (char > CHAR_9) ) then
-						exit for
-					end if
-					value = (value * 10) + (char - CHAR_0)
-					src += 1
-				next
-
-			case CHAR_AMP, CHAR_XUPP, CHAR_XLOW
-				if( src >= src_end ) then exit do
-
-				value = 0
-
-				if( char = CHAR_AMP ) then
-					char = *src
-					src += 1
-				else
-					'' make '\x', '\X' look like '\&H'
-					char = CHAR_HUPP
-				end if
-
-				select case as const char
-				'' hex?
-				case CHAR_HUPP, CHAR_HLOW
-					isnumber = TRUE
-
-					'' max 2 digits
-					for i = 1 to 2
-						if( src >= src_end ) then exit for
-
-						char = *src
-						select case char
-						case CHAR_ALOW to CHAR_FLOW, _
-							CHAR_AUPP to CHAR_FUPP, _
-							CHAR_0 to CHAR_9
-							char -= CHAR_0
-							if( char > 9 ) then
-								char -= (CHAR_AUPP - CHAR_9 - 1)
-							end if
-							if( char > 16 ) then
-								char -= (CHAR_ALOW - CHAR_AUPP)
-							end if
-
-							value = (value * 16) + char
-
-						case else
-							exit for
-						end select
-						src += 1
-					next
-
-				'' oct?
-				case CHAR_OUPP, CHAR_OLOW
-					isnumber = TRUE
-
-					'' max 3 digits
-					for i = 1 to 3
-						if( src >= src_end ) then exit for
-
-						char = *src
-						if( (char < CHAR_0) or (char > CHAR_7) ) then
-							exit for
-						end if
-						value = (value * 8) + (char - CHAR_0)
-						src += 1
-					next
-
-				'' bin?
-				case CHAR_BUPP, CHAR_BLOW
-					isnumber = TRUE
-
-					'' max 8 digits
-					for i = 1 to 8
-						if( src >= src_end ) then exit for
-
-						char = *src
-						if( (char < CHAR_0) or (char > CHAR_1) ) then
-							exit for
-						end if
-						value = (value * 2) + (char - CHAR_0)
-						src += 1
-					next
-
-				end select
-
-			case CHAR_ALOW
-				'' GAS does not support '\a'
-				isnumber = TRUE
-				value = CHAR_BELL
-
-			'' 16-bit unicode?
-			case CHAR_ULOW
-				isunicode = TRUE
-
-				'' 'u'
-				*dst = char
-				dst += 1
-
-				'' "\Unnnn" exactly 8 digits expected
-				for i = 1 to 4
-					if( src >= src_end ) then
-						wrnmsg = FB_WARNINGMSG_INVALIDUNICODESEQUENCE
-						exit for
-					end if
-
-					char = *src
-					select case char
-					case CHAR_0 to CHAR_9, _
-					     CHAR_ALOW to CHAR_FLOW, _
-					     CHAR_AUPP to CHAR_FUPP
-
-					case else
-						wrnmsg = FB_WARNINGMSG_INVALIDUNICODESEQUENCE
-						exit for
-
-					end select
-					*dst = *src
-					dst += 1
-					src += 1
-				next
-
-				textlen += 2
-
-				continue do
-
-			'' 32-bit unicode?
-			case CHAR_UUPP
-				isunicode = TRUE
-
-				'' "\Unnnnnnnn" exactly 8 digits expected
-				for i = 1 to 8
-					if( src >= src_end ) then
-						wrnmsg = FB_WARNINGMSG_INVALIDUNICODESEQUENCE
-						exit for
-					end if
-
-					char = *src
-					select case char
-					case CHAR_0 to CHAR_9
-						value = (value * 16) + (char - CHAR_0)
-					case CHAR_ALOW to CHAR_FLOW
-						value = (value * 16) + (char - CHAR_ALOW) + 10
-					case CHAR_AUPP to CHAR_FUPP
-						value = (value * 16) + (char - CHAR_AUPP) + 10
-					case else
-						wrnmsg = FB_WARNINGMSG_INVALIDUNICODESEQUENCE
-						exit for
-					end select
-					src += 1
-				next
-
-				if( value > &h0000FFFFul ) then
-
-					'' 'U'
-					*dst = CHAR_UUPP
-					dst += 1
-
-					'' nnnnnnnn
-					dst[0] = hHexChar( value shr 28 )
-					dst[1] = hHexChar( value shr 24 )
-					dst[2] = hHexChar( value shr 20 )
-					dst[3] = hHexChar( value shr 16 )
-					dst[4] = hHexChar( value shr 12 )
-					dst[5] = hHexChar( value shr 8 )
-					dst[6] = hHexChar( value shr 4 )
-					dst[7] = hHexChar( value )
-					dst += 8
-
-					textlen += 4
-
-				else
-
-					'' 'u'
-					*dst = CHAR_ULOW
-					dst += 1
-
-					'' nnnn
-					dst[0] = hHexChar( value shr 12 )
-					dst[1] = hHexChar( value shr 8 )
-					dst[2] = hHexChar( value shr 4 )
-					dst[3] = hHexChar( value )
-					dst += 4
-
-					textlen += 2
-
-				end if
-
-				continue do
-
-			end select
-
-			if( isnumber ) then
-				if( cuint( value ) > 255 ) then
-					errReportWarn( FB_WARNINGMSG_NUMBERTOOBIG )
-					value = 255
-				end if
-
-				'' save the oct len, or concatenation would fail
-				'' if other numeric characters follow
-				if( value < 8 ) then
-					lgt = 1
-				elseif( value < 64 ) then
-					lgt = 2
-				else
-					lgt = 3
-				end if
-
-				*dst = lgt
-				dst += 1
-
-				*dst = oct( value )
-				dst += lgt
-
-				textlen += 1
-
-				continue do
-			end if
-
-		end if
-
-		*dst = char
-		dst += 1
-		textlen += 1
-	loop
-
-	'' null-term
-	*dst = 0
-
-	function = res.data
-
+	isunicode = FALSE
+	hReEscapeText( ubyte, BITS_PER_BYTE, DECIMAL_BYTE_DIGITS, BYTE_MASK, FALSE )
 end function
 
-'':::::
-'' This is the wchar counterpart of hReEscape() and keeps the same state flow.
-''
 function hReEscapeW _
 	( _
 		byval text as wstring ptr, _
 		byref textlen as integer, _
-		byref wrnmsg as FB_WARNINGMSG = 0 _
-	) as wstring ptr static
+		byref wrnmsg as FB_WARNINGMSG _
+	) as wstring ptr
 
 	static as DWSTRING res
-	dim as integer char, lgt, i, isnumber
-	dim as uinteger value
-	dim as wstring ptr src, dst, src_end
-
-	'' convert escape sequences to internal format
-
 	textlen = 0
-
-	lgt = len( *text )
-	if( lgt = 0 ) then
-		return text
-	end if
-
-	DWstrAllocate( res, lgt * 2 )
-
-	src = text
-	dst = res.data
-
-	src_end = src + lgt
-	do while( src < src_end )
-		char = *src
-		src += 1
-
-		'' '\'?
-		if( char = CHAR_RSLASH ) then
-
-			if( src >= src_end ) then exit do
-
-			'' change to internal
-			*dst = FB_INTSCAPECHAR
-			dst += 1
-
-			isnumber = FALSE
-
-			char = *src
-			src += 1
-
-			'' if it's a literal number, convert to octagonal
-			select case char
-			case CHAR_0 to CHAR_9
-				isnumber = TRUE
-
-				value = (char - CHAR_0)
-				'' max 5 digits
-				for i = 2 to 5
-					if( src >= src_end ) then exit for
-
-					char = *src
-					if( (char < CHAR_0) or (char > CHAR_9) ) then
-						exit for
-					end if
-					value = (value * 10) + (char - CHAR_0)
-					src += 1
-				next
-
-			case CHAR_AMP, CHAR_XUPP, CHAR_XLOW
-				if( src >= src_end ) then exit do
-
-				value = 0
-
-				if( char = CHAR_AMP ) then
-					char = *src
-					src += 1
-				else
-					'' make '\x', '\X' look like '\&H'
-					char = CHAR_HUPP
-				end if
-
-				select case as const char
-				'' hex?
-				case CHAR_HUPP, CHAR_HLOW
-					isnumber = TRUE
-
-					'' max 4 digits
-					for i = 1 to 4
-						if( src >= src_end ) then exit for
-
-						char = *src
-						select case char
-						case CHAR_ALOW to CHAR_FLOW, _
-							CHAR_AUPP to CHAR_FUPP, _
-							CHAR_0 to CHAR_9
-							char -= CHAR_0
-							if( char > 9 ) then
-								char -= (CHAR_AUPP - CHAR_9 - 1)
-							end if
-							if( char > 16 ) then
-								char -= (CHAR_ALOW - CHAR_AUPP)
-							end if
-
-							value = (value * 16) + char
-
-						case else
-							exit for
-						end select
-						src += 1
-					next
-
-				'' oct?
-				case CHAR_OUPP, CHAR_OLOW
-					isnumber = TRUE
-
-					'' max 6 digits
-					for i = 1 to 6
-						if( src >= src_end ) then exit for
-
-						char = *src
-						if( (char < CHAR_0) or (char > CHAR_7) ) then
-							exit for
-						end if
-						value = (value * 8) + (char - CHAR_0)
-						src += 1
-					next
-
-				'' bin?
-				case CHAR_BUPP, CHAR_BLOW
-					isnumber = TRUE
-
-					'' max 16 digits
-					for i = 1 to 16
-						if( src >= src_end ) then exit for
-
-						char = *src
-						if( (char < CHAR_0) or (char > CHAR_1) ) then
-							exit for
-						end if
-						value = (value * 2) + (char - CHAR_0)
-						src += 1
-					next
-
-				end select
-
-			'' 16-bit unicode?
-			case CHAR_ULOW
-				'' 'u'
-				*dst = char
-				dst += 1
-
-				'' "\Unnnn" exactly 8 digits expected
-				for i = 1 to 4
-					if( src >= src_end ) then
-						wrnmsg = FB_WARNINGMSG_INVALIDUNICODESEQUENCE
-						exit for
-					end if
-
-					char = *src
-					select case char
-					case CHAR_0 to CHAR_9, _
-					     CHAR_ALOW to CHAR_FLOW, _
-					     CHAR_AUPP to CHAR_FUPP
-
-					case else
-						wrnmsg = FB_WARNINGMSG_INVALIDUNICODESEQUENCE
-						exit for
-
-					end select
-					*dst = *src
-					dst += 1
-					src += 1
-				next
-
-				textlen += 2
-
-				continue do
-
-			'' 32-bit unicode?
-			case CHAR_UUPP
-
-				'' "\Unnnnnnnn" exactly 8 digits expected
-				for i = 1 to 8
-					if( src >= src_end ) then
-						wrnmsg = FB_WARNINGMSG_INVALIDUNICODESEQUENCE
-						exit for
-					end if
-
-					char = *src
-					select case char
-					case CHAR_0 to CHAR_9
-						value = (value * 16) + (char - CHAR_0)
-					case CHAR_ALOW to CHAR_FLOW
-						value = (value * 16) + (char - CHAR_ALOW) + 10
-					case CHAR_AUPP to CHAR_FUPP
-						value = (value * 16) + (char - CHAR_AUPP) + 10
-					case else
-						wrnmsg = FB_WARNINGMSG_INVALIDUNICODESEQUENCE
-						exit for
-					end select
-					src += 1
-				next
-
-				if( value > &h0000FFFFul ) then
-
-					'' 'U'
-					*dst = CHAR_UUPP
-					dst += 1
-
-					'' nnnnnnnn
-					dst[0] = hHexChar( value shr 28 )
-					dst[1] = hHexChar( value shr 24 )
-					dst[2] = hHexChar( value shr 20 )
-					dst[3] = hHexChar( value shr 16 )
-					dst[4] = hHexChar( value shr 12 )
-					dst[5] = hHexChar( value shr 8 )
-					dst[6] = hHexChar( value shr 4 )
-					dst[7] = hHexChar( value )
-					dst += 8
-
-					textlen += 4
-
-				else
-
-					'' 'u'
-					*dst = CHAR_ULOW
-					dst += 1
-
-					'' nnnn
-					dst[0] = hHexChar( value shr 12 )
-					dst[1] = hHexChar( value shr 8 )
-					dst[2] = hHexChar( value shr 4 )
-					dst[3] = hHexChar( value )
-					dst += 4
-
-					textlen += 2
-
-				end if
-
-				continue do
-
-			end select
-
-			if( isnumber ) then
-				if( cuint( value ) > 65535 ) then
-					errReportWarn( FB_WARNINGMSG_NUMBERTOOBIG )
-					value = 65535
-				end if
-
-				'' save the oct len, or concatenation would fail
-				'' if other numeric characters follow
-				lgt = 1
-				dim as uinteger uivalue = any
-				uivalue = value
-				do while( uivalue > 7 )
-					uivalue shr= 3
-					lgt += 1
-				loop
-
-				*dst = lgt
-				dst += 1
-
-				*dst = woct( value )
-				dst += lgt
-
-				textlen += 1
-
-				continue do
-			end if
-
-		end if
-
-		*dst = char
-		dst += 1
-		textlen += 1
-	loop
-
-	'' null-term
-	*dst = 0
-
-	function = res.data
-
+	hReEscapeText( WSTRING_CHAR, WORD_BITS, DECIMAL_WORD_DIGITS, WORD_MASK, TRUE )
 end function
 
-'':::::
 function hEscape _
 	( _
 		byval text as const zstring ptr, _
-		byval maxlen as integer = 0 _
-	) as const zstring ptr static
+		byval maxlen as integer _
+	) as const zstring ptr
 
 	static as DZSTRING res
-	dim as integer c, octlen, lgt, n
-	dim as const zstring ptr src, /'dst,'/ src_end
+	dim as integer octlen, lgt, n
+	dim as ubyte c
+	dim as const zstring ptr src, src_end
 	dim as zstring ptr dst
 
 	'' convert the internal escape sequences to GAS format
@@ -1230,14 +806,15 @@ function hEscape _
 	octlen = 0
 	n = 0
 
+	if( text = NULL ) then return NULL
 	lgt = len( *text )
 	if( lgt = 0 ) then
-		return cast( zstring ptr, text )
+		return text
 	end if
 
-	DZstrAllocate( res, lgt * 4 )
+	DZstrAllocate( res, xcheckedMultiply( lgt, 1 + OCTAL_BYTE_DIGITS ) )
 
-	src = cast( zstring ptr, text )
+	src = text
 	dst = res.data
 
 	src_end = src + lgt
@@ -1245,6 +822,7 @@ function hEscape _
 		c = *src
 		src += 1
 
+		dim as integer rawbyte = FALSE
 		select case c
 		case CHAR_RSLASH, CHAR_QUOTE
 			*dst = CHAR_RSLASH
@@ -1258,46 +836,31 @@ function hEscape _
 			c = *src
 			src += 1
 
-			'' octagonal?
-			if( c >= 1 and c <= 3 ) then
+			'' Octal escape with a digit count
+			if( c >= 1 andalso c <= OCTAL_BYTE_DIGITS ) then
 				octlen = c
 				if( src >= src_end ) then exit do
 				c = *src
 				src += 1
 			end if
 
-		case 0 to 31, 128 to 255
+		case 0 to FB_INTSCAPECHAR - 1, FB_INTSCAPECHAR + 1 to 31, 128 to 255
 			*dst = CHAR_RSLASH
 			dst += 1
-
-			if( c < 8 ) then
-				dst[0] = CHAR_0
-				dst[1] = CHAR_0
-				dst += 2
-				c += CHAR_0
-
-			elseif( c < 64 ) then
-				dst[0] = CHAR_0
-				dst[1] = CHAR_0 + (c shr 3)
-				dst += 2
-				c = CHAR_0 + (c and 7)
-
-			else
-				dst[0] = CHAR_0 + (c shr 6)
-				dst[1] = CHAR_0 + ((c and &b00111000) shr 3)
-				dst += 2
-				c = CHAR_0 + (c and 7)
-			end if
-
+			rawbyte = TRUE
 		end select
 
-		*dst = c
-		dst += 1
+		if( rawbyte ) then
+			hWriteOctalByte( dst, c, TRUE )
+		else
+			*dst = c
+			dst += 1
+		end if
 
 		n += 1
 		if( (maxlen > 0) andalso (n >= maxlen) ) then exit do
 
-		'' add quote's when the octagonal escape ends
+		'' End the octal escape before a following digit.
 		if( octlen > 0 ) then
 			octlen -= 1
 			if( octlen = 0 ) then
@@ -1311,7 +874,7 @@ function hEscape _
 	'' null-term
 	*dst = 0
 
-	function = res.data
+	return res.data
 
 end function
 
@@ -1319,22 +882,27 @@ end function
 function hEscapeW _
 	( _
 		byval text as const wstring ptr, _
-		byval maxlen as integer = 0 _
+		byval maxlen as integer _
 	) as zstring ptr static
 
 	static as DZSTRING res
 	dim as uinteger char
-	dim as integer lgt, i, wcharlen, n
+	dim as integer lgt, wcharlen, n
 	dim as const wstring ptr src, src_end
 	dim as zstring ptr dst
 
 	'' convert the internal escape sequences to GAS format
 
+	if( text = NULL ) then return NULL
 	wcharlen = fbGetTargetWcharSize( )
+	select case wcharlen
+	case sizeof(ubyte), FB_UTF16_UNIT_BYTES, sizeof(ulong)
+	case else
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end select
 	n = 0
 
-	'' up to (4 * wcharlen) ascii chars can be used per unicode char
-	'' (up to one '\ooo' per byte of wchar)
 	lgt = len( *text )
 	if( lgt = 0 ) then
 		return NULL
@@ -1344,9 +912,11 @@ function hEscapeW _
 	'' needs at most a backslash and three octal digits. Keep space for both
 	'' units, the terminator and the dynamic buffer's allocation rounding.
 	dim as integer bytes_per_character
-	bytes_per_character = 4 * wcharlen
-	if( wcharlen = 2 ) then bytes_per_character *= 2
-	if( lgt > (&h7FFFFFFF - 32) \ bytes_per_character ) then
+	bytes_per_character = (1 + OCTAL_BYTE_DIGITS) * wcharlen
+	if( wcharlen = FB_UTF16_UNIT_BYTES ) then bytes_per_character *= FB_UTF16_PAIR_UNITS
+	const MAX_LITERAL_BYTES = &h7FFFFFFF  '' Keep the 32-bit string length limit on all hosts.
+	const ALLOCATION_MARGIN = 32  '' terminator plus dynamic string alignment
+	if( lgt > (MAX_LITERAL_BYTES - ALLOCATION_MARGIN) \ bytes_per_character ) then
 		errReportEx( FB_ERRMSG_INTERNAL, "wide assembly literal allocation exceeds the compiler limit" )
 		return NULL
 	end if
@@ -1361,66 +931,23 @@ function hEscapeW _
 
 	src_end = src + lgt
 	do while( src < src_end )
-		char = *src
-		src += 1
+		dim as integer consumed
+		consumed = hDecodeWstrChar( src, src_end, char )
+		if( consumed = 0 ) then exit do
+		src += consumed
 
-		'' internal espace char?
-		if( char = FB_INTSCAPECHAR ) then
-			if( src >= src_end ) then exit do
-			char = *src
-			src += 1
-
-			'' octal? convert to integer..
-			'' note: it can be up to 11 digits due wchr()
-			'' when evaluated at compile-time
-			if( (char >= 1) and (char <= 11) ) then
-				i = char
-				char = 0
-
-				if( src + i > src_end ) then exit do
-
-				do while( i > 0 )
-					char = (char * 8) + (*src - CHAR_0)
-					src += 1
-					i -= 1
-				loop
-
-			else
-				'' unicode 16-bit? or 32-bit?
-
-				'' CHAR_ULOW
-				if( char = asc( "u" ) ) then
-					if( src + 4 > src_end ) then exit do
-					char = hUnicodeHexToCodePointW( src, 4 )
-					src += 4
-
-				'' CHAR_UUPP
-				elseif( char = asc( "U" ) ) then
-					if( src + 8 > src_end ) then exit do
-					char = hUnicodeHexToCodePointW( src, 8 )
-					src += 8
-
-				'' remap char as they will become a octagonal seq
-				else
-					char = hRemapChar( char )
-				end if
-			end if
-
-		end if
-
-		'' convert every char to octagonal form as GAS can't
+		'' convert every char to octal form as GAS can't
 		'' handle unicode literal strings
-		if( (wcharlen = 2) and (char >= &h00010000ul) and (char <= &h0010FFFFul) ) then
-			'' create surrogate pair
-			char -= &h00010000ul
-			hUnicodeCodePointCharToHex( (char shr 10) + &h0000D800ul, dst, wcharlen )
+		dim as uinteger lead, trail
+		if( hSplitWstrSurrogates( char, wcharlen, lead, trail ) ) then
+			hWriteWcharOctal( lead, dst, wcharlen )
 			'' The output limit counts target code units, not input scalars.
 			'' A short fixed buffer may only have room for the first half.
 			n += 1
 			if( (maxlen > 0) andalso (n >= maxlen) ) then exit do
-			hUnicodeCodePointCharToHex( (char and &h000003FFul) + &h0000DC00ul, dst, wcharlen )
+			hWriteWcharOctal( trail, dst, wcharlen )
 		else
-			hUnicodeCodePointCharToHex( char, dst, wcharlen )
+			hWriteWcharOctal( char, dst, wcharlen )
 		end if
 
 		n += 1
@@ -1431,7 +958,7 @@ function hEscapeW _
 	'' null=term
 	*dst = 0
 
-	function = res.data
+	return res.data
 
 end function
 
@@ -1439,7 +966,7 @@ end function
 function hUnescape _
 	( _
 		byval text as zstring ptr, _
-		byref textlen as integer = 0 _
+		byref textlen as integer _
 	) as zstring ptr static
 
 	static as DZSTRING res
@@ -1469,12 +996,13 @@ function hUnescape _
 			char = *src
 			src += 1
 
-			'' octagonal? convert to integer..
-			if( (char >= 1) and (char <= 3) ) then
+			'' The count belongs to the marker, not to the source buffer.
+			if( (char >= 1) andalso (char <= OCTAL_BYTE_DIGITS) ) then
 				i = char
+				if( i > src_end - src ) then exit do
 				char = 0
 				do while( i > 0 )
-					char = (char * 8) + (*src - CHAR_0)
+					char = (char shl OCTAL_DIGIT_BITS) + (src[0] - CHAR_0)
 					src += 1
 					i -= 1
 				loop
@@ -1488,7 +1016,7 @@ function hUnescape _
 
 		end if
 
-		*dst = char
+		*dst = cubyte( char )
 		dst += 1
 
 	loop
@@ -1497,7 +1025,7 @@ function hUnescape _
 	*dst = 0
 
 	textlen = (cast(integer, dst) - cast(integer, res.data))
-	function = res.data
+	return res.data
 
 end function
 
@@ -1505,18 +1033,20 @@ end function
 function hUnescapeW _
 	( _
 		byval text as const wstring ptr, _
-		byref textlen as integer = 0 _
+		byref textlen as integer _
 	) as wstring ptr static
 
 	static as DWSTRING res
 	static as wstring * 1 empty_result
-	dim as integer char, lgt, i
+	dim as uinteger char
+	dim as integer lgt
 	dim as const wstring ptr src, src_end
 	dim as wstring ptr dst
 
 	textlen = 0
 
-	lgt = len( *text )
+	lgt = 0
+	if( text <> NULL ) then lgt = len( *text )
 	if( lgt = 0 ) then
 		'' Keep mutable scratch results separate from read-only input.
 		'' An empty decode must not reallocate a previous nonempty result.
@@ -1531,69 +1061,25 @@ function hUnescapeW _
 
 	src_end = src + lgt
 	do while( src < src_end )
-		char = *src
-		src += 1
+		dim as integer consumed
+		consumed = hDecodeWstrChar( src, src_end, char )
+		if( consumed = 0 ) then exit do
+		src += consumed
 
-		if( char = FB_INTSCAPECHAR ) then
-
-			if( src >= src_end ) then exit do
-			char = *src
-			src += 1
-
-			'' octagonal? convert to integer..
-			'' note: it can be up to 11 digits due wchr()
-			'' when evaluated at compile-time
-			if( (char >= 1) and (char <= 11) ) then
-				i = char
-				char = 0
-				do while( i > 0 )
-					char = (char * 8) + (*src - CHAR_0)
-					src += 1
-					i -= 1
-				loop
-
-			else
-				'' unicode 16-bit? or 32-bit?
-
-				'' CHAR_ULOW
-				if( char = asc( "u" ) ) then
-					if( src + 4 > src_end ) then exit do
-					char = hUnicodeHexToCodePointW( src, 4 )
-					src += 4
-
-				'' CHAR_UUPP
-				elseif( char = asc( "U" ) ) then
-					if( src + 8 > src_end ) then exit do
-					char = hUnicodeHexToCodePointW( src, 8 )
-					src += 8
-
-				'' remap char as they will become a octagonal seq
-				else
-					char = hRemapChar( char )
-				end if
+		#if sizeof( wstring ) = FB_UTF16_UNIT_BYTES
+			'' Raw WCHR escape values may exceed the Unicode range.
+			'' Preserve the host decoder's truncation for those values.
+			if( char >= FB_UTF16_FIRST_SUPPLEMENTARY ) then
+				dim as uinteger lead, trail
+				hMakeWstrPair( char, lead, trail )
+				dst[0] = cushort( lead )
+				dst[1] = cushort( trail )
+				dst += FB_UTF16_PAIR_UNITS
+				continue do
 			end if
-
-		end if
-
-		if( sizeof( wstring ) = 2 ) then
-
-			if( char > &h0000FFFFul ) then
-				char -= &h00010000ul
-				dst[0] = (char shr 10) + &h0000D800ul
-				dst[1] = (char and &h000003FFul) + &h0000DC00ul
-				dst += 2
-
-			else
-				*dst = char
-				dst += 1
-
-			end if
-
-		else
-			*dst = char
-			dst += 1
-
-		end if
+		#endif
+		*dst = cast( WSTRING_CHAR, char )
+		dst += 1
 
 	loop
 
@@ -1601,7 +1087,7 @@ function hUnescapeW _
 	*dst = 0
 
 	textlen = (cast(integer, dst) - cast(integer, res.data)) \ sizeof(wstring)
-	function = res.data
+	return res.data
 
 end function
 
@@ -1617,74 +1103,14 @@ function hReadWstrChar _
 		byval src_end as const wstring ptr _
 	) as uinteger
 
-	dim as uinteger ch = any
-	dim as integer digits = any
-
-	ch = *src
-	src += 1
-
-	if( ch <> FB_INTSCAPECHAR ) then
-		return ch
+	dim as uinteger ch
+	dim as integer consumed = hDecodeWstrChar( src, src_end, ch )
+	if( consumed > 0 ) then
+		src += consumed
+	elseif( (src <> NULL) andalso (src < src_end) ) then
+		src += src_end - src
 	end if
-
-	if( src >= src_end ) then
-		return FB_INTSCAPECHAR
-	end if
-
-	ch = *src
-	src += 1
-
-	if( (ch >= 1) and (ch <= 11) ) then
-		digits = ch
-		ch = 0
-		while( (digits > 0) and (src < src_end) )
-			ch = (ch * 8) + (*src - CHAR_0)
-			src += 1
-			digits -= 1
-		wend
-		return ch
-	end if
-
-	select case as const ch
-	case asc( "u" )
-		digits = 4
-	case asc( "U" )
-		digits = 8
-	case asc( "r" )
-		return CHAR_CR
-	case asc( "l" ), asc( "n" )
-		return CHAR_LF
-	case asc( "t" )
-		return CHAR_TAB
-	case asc( "b" )
-		return CHAR_BKSPC
-	case asc( "a" )
-		return CHAR_BELL
-	case asc( "f" )
-		return CHAR_FORMFEED
-	case asc( "v" )
-		return CHAR_VTAB
-	case else
-		return ch
-	end select
-
-	ch = 0
-	while( (digits > 0) and (src < src_end) )
-		dim as uinteger nibble = *src
-		src += 1
-
-		if( nibble > CHAR_9 ) then
-			nibble -= (CHAR_AUPP - CHAR_9 - 1)
-		end if
-		if( nibble > 16 ) then
-			nibble -= (CHAR_ALOW - CHAR_AUPP)
-		end if
-
-		ch = (ch shl 4) or (nibble and &hF)
-		digits -= 1
-	wend
-
-	function = ch
+	return ch
 end function
 
 '' Return the number of wchar code units needed by an internally escaped
@@ -1699,8 +1125,6 @@ function hGetTargetWstrLength _
 	const UTF16_HIGH_MAX = &hDBFFul
 	const UTF16_LOW_MIN = &hDC00ul
 	const UTF16_LOW_MAX = &hDFFFul
-	const UNICODE_SUPPLEMENTARY_MIN = &h10000ul
-	const UNICODE_MAX = &h10FFFFul
 	dim as integer source_chars
 	dim as wstring ptr source = hUnescapeW( text, source_chars )
 	dim as integer target_chars = 0
@@ -1710,18 +1134,18 @@ function hGetTargetWstrLength _
 	while( index < source_chars )
 		dim as ulong codepoint = culng( (*source)[index] )
 
-		if( target_wchar_size = 2 ) then
-			if( (codepoint >= UNICODE_SUPPLEMENTARY_MIN) and _
-			    (codepoint <= UNICODE_MAX) ) then
-				target_chars += 2
+		if( target_wchar_size = FB_UTF16_UNIT_BYTES ) then
+			if( (codepoint >= FB_UTF16_FIRST_SUPPLEMENTARY) andalso _
+			    (codepoint <= FB_UNICODE_MAX) ) then
+				target_chars += FB_UTF16_PAIR_UNITS
 			else
 				target_chars += 1
 			end if
-		elseif( (target_wchar_size = 4) and _
-		        (codepoint >= UTF16_HIGH_MIN) and _
-		        (codepoint <= UTF16_HIGH_MAX) and _
-		        (index + 1 < source_chars) and _
-		        (culng( (*source)[index + 1] ) >= UTF16_LOW_MIN) and _
+		elseif( (target_wchar_size = 4) andalso _
+		        (codepoint >= UTF16_HIGH_MIN) andalso _
+		        (codepoint <= UTF16_HIGH_MAX) andalso _
+		        (index + 1 < source_chars) andalso _
+		        (culng( (*source)[index + 1] ) >= UTF16_LOW_MIN) andalso _
 		        (culng( (*source)[index + 1] ) <= UTF16_LOW_MAX) ) then
 			target_chars += 1
 			index += 1
@@ -1744,53 +1168,47 @@ function hCharNeedsEscaping _
 	'' Any special char, backslashes and single/double quotes (depending on
 	'' context) must be escaped. Also any high (i.e. non-ASCII) codepage or
 	'' Unicode chars should be escaped, to be safe.
-	function = (ch < 32) or (ch >= 127) or _
-		(ch = asc( $"\" )) or (ch = quotechar)
+	function = (ch < 32) orelse (ch >= 127) orelse _
+		(ch = CHAR_RSLASH) orelse (ch = quotechar)
 end function
 
 function hIsValidHexDigit( byval ch as integer ) as integer
-	function = ((ch >= asc( "0" )) and (ch <= asc( "9" ))) or _
-		((ch >= asc( "a" )) and (ch <= asc( "f" ))) or _
-		((ch >= asc( "A" )) and (ch <= asc( "F" )))
+	return (hEscapeDigit( ch ) >= 0)
 end function
 
 function hStr2long( byref txt as string, byref value as long ) as integer
-	'' could we not use VALINT() or some variation from rtlib?
-
-	const CHAR_ZERO = asc("0")
-
-	dim nvalue as long = 0
-	dim nsign as long = 1
-
+	'' VALINT cannot distinguish an invalid macro index from a valid zero.
+	'' Accumulate the magnitude so LONG_MIN never has to be negated as LONG.
 	if( len( txt ) = 0 ) then
 		return FALSE
 	end if
 
-	dim s as ubyte ptr = strptr(txt)
-
-	if( s = NULL orelse *s = CHAR_NULL ) then
-		return FALSE
+	dim as integer first = 0
+	dim as longint limit = 2147483647
+	if( txt[0] = CHAR_MINUS ) then
+		first = 1
+		limit += 1
+		if( len( txt ) = first ) then
+			return FALSE
+		end if
 	end if
 
-	if( *s = CHAR_MINUS ) then
-		nsign = -1
-		s += 1
+	dim as longint magnitude = 0
+	for i as integer = first to len( txt ) - 1
+		if( hIsCharNumeric( txt[i] ) = FALSE ) then
+			return FALSE
+		end if
+		magnitude = magnitude * DECIMAL_RADIX + (clngint( txt[i] ) - CHAR_0)
+		if( magnitude > limit ) then
+			return FALSE
+		end if
+	next
+
+	if( first <> 0 ) then
+		magnitude = -magnitude
 	end if
-
-	if( *s = CHAR_NULL ) then
-		return FALSE
-	end if
-
-	while( hIsCharNumeric(*s) )
-		nvalue *= 10
-		nvalue += (*s - CHAR_ZERO)
-		s += 1
-	wend
-
-	value = nvalue * nsign
-
-	'' return TRUE if we read the entire string
-	return (*s = CHAR_NULL)
+	value = clng( magnitude )
+	return TRUE
 end function
 
 function hWStr2long( byref txt as wstring, byref value as long ) as integer
@@ -1839,401 +1257,157 @@ function hSplitStr(byref txt as string, byref del as string, res() as string) as
 end function
 
 '':::::
-function hStr2Tok(byval txt as const zstring ptr, res() as string) as integer
-
-	dim as integer t = 0
-	dim as uinteger lc = CHAR_SPACE
-	dim as const ubyte ptr s = cast(const ubyte ptr, txt)
-	do while( *s <> CHAR_NULL )
-		dim as uinteger c = cast(uinteger, *s)
-
-		if( c = CHAR_BELL ) then
-			c = CHAR_SPACE
-		end if
-
-		if( c = CHAR_SPACE ) then
-			if( lc <> CHAR_SPACE ) then
-				t += 1
-			end if
-		end if
-
-		lc = c
-		s += 1
-	loop
-
-	if( lc <> CHAR_SPACE ) then
-		t += 1
+private sub hCopyToken( byref dst as string, byval first as const ubyte ptr, byval count as integer )
+	if( count > 0 ) then
+		dst = space( count )
+		memcpy( strptr( dst ), first, cuint( count ) )
 	end if
+end sub
 
-	if( t = 0 ) then
+private sub hCopyWideToken( byref dst as DWSTRING, byval first as const WSTRING_CHAR ptr, byval count as integer )
+	if( count > 0 ) then
+		DWstrAllocate( dst, count )
+		memcpy( dst.data, first, cuint( count ) * sizeof( WSTRING_CHAR ) )
+		(*dst.data)[count] = CHAR_NULL
+	end if
+end sub
+
+function hStr2Tok( byval txt as const zstring ptr, res() as string ) as integer
+	if( txt = NULL ) then
 		return 0
 	end if
 
-	redim res(0 to t-1)
-
-	t = 0
-	lc = CHAR_SPACE
-	s = cast(const ubyte ptr, txt)
-	dim as integer token_start = 0, textpos = 0
-	do while( *s <> CHAR_NULL )
-		var c = cast(uinteger, *s)
-
-		if( c = CHAR_BELL ) then
-			c = CHAR_SPACE
+	'' The preprocessor also uses a bell to separate tokens. Keep both
+	'' separators out of the text returned to LEFTTOF and RIGHTTOF.
+	dim as const ubyte ptr s = cast( const ubyte ptr, txt )
+	dim as integer t = 0
+	do
+		while( (*s = CHAR_SPACE) orelse (*s = CHAR_BELL) )
+			s += 1
+		wend
+		if( *s = CHAR_NULL ) then
+			exit do
 		end if
 
-		if( c = CHAR_SPACE ) then
-			if( lc <> CHAR_SPACE ) then
-				res(t) = mid( *txt, token_start + 1, textpos - token_start )
-				t += 1
-			end if
-		else
-			if( lc = CHAR_SPACE ) then
-				token_start = textpos
-			end if
-		end if
+		var first = s
+		do
+			s += 1
+		loop until( (*s = CHAR_NULL) orelse (*s = CHAR_SPACE) orelse (*s = CHAR_BELL) )
 
-		lc = c
-		s += 1
-		textpos += 1
+		if( t = 0 ) then
+			redim res(0 to 0)
+		elseif( t > ubound( res ) ) then
+			redim preserve res(0 to xcheckedAdd( t, t ) - 1)
+		end if
+		hCopyToken( res(t), first, s - first )
+		t += 1
 	loop
 
-	if( lc <> CHAR_SPACE ) then
-		res(t) = mid( *txt, token_start + 1, textpos - token_start )
-		t += 1
-	end if
-
-	function = t
-
+	return t
 end function
 
-'':::::
+'' -------------------------------------------------------------------------
+'' Preprocessor argument lists
+'' -------------------------------------------------------------------------
+
+'' A comma only separates arguments outside parentheses, strings and
+'' comments. Keep the original spelling, including spaces after a comma.
+'' Both scanners copy spans once and grow by argument count. A long literal
+'' needs just one descriptor irrespective of the number of characters.
+#macro hSplitArgs( chartype, copyToken )
+	if( txt = NULL ) then
+		return 0
+	end if
+
+	dim as const chartype ptr s = cast( const chartype ptr, txt )
+	while( (*s = CHAR_TAB) orelse (*s = CHAR_SPACE) )
+		s += 1
+	wend
+
+	redim res(0 to 0)
+	if( *s = CHAR_NULL ) then
+		return 0
+	end if
+
+	dim as const chartype ptr first = s
+	dim as integer t = 0, depth = 0
+	do
+		dim as integer c = *s
+		select case c
+		case CHAR_NULL, CHAR_COMMA
+			if( (c = CHAR_NULL) orelse (depth = 0) ) then
+				if( t > ubound( res ) ) then
+					redim preserve res(0 to xcheckedAdd( t, t ) - 1)
+				end if
+				copyToken( res(t), first, s - first )
+				t += 1
+				if( c = CHAR_NULL ) then
+					exit do
+				end if
+				first = s + 1
+			end if
+		case CHAR_LPRNT
+			depth += 1
+		case CHAR_RPRNT
+			if( depth > 0 ) then
+				depth -= 1
+			end if
+		case CHAR_QUOTE, CHAR_EXCL, CHAR_DOLAR
+			dim as integer escaped = env.opt.escapestr
+			if( c <> CHAR_QUOTE ) then
+				escaped = (c = CHAR_EXCL)
+				s += 1
+				if( *s <> CHAR_QUOTE ) then
+					continue do
+				end if
+			end if
+			s += 1
+			while( *s <> CHAR_NULL )
+				c = *s
+				s += 1
+				if( c = CHAR_QUOTE ) then
+					if( *s <> CHAR_QUOTE ) then
+						exit while
+					end if
+					s += 1
+				elseif( (c = CHAR_RSLASH) andalso escaped ) then
+					if( (*s = CHAR_QUOTE) orelse (*s = CHAR_RSLASH) ) then
+						s += 1
+					end if
+				end if
+			wend
+			continue do
+		case CHAR_SLASH
+			s += 1
+			if( *s = CHAR_APOST ) then
+				s += 1
+				while( *s <> CHAR_NULL )
+					c = *s
+					s += 1
+					if( (c = CHAR_APOST) andalso (*s = CHAR_SLASH) ) then
+						s += 1
+						exit while
+					end if
+				wend
+			end if
+			continue do
+		case CHAR_APOST
+			while( *s <> CHAR_NULL )
+				s += 1
+			wend
+			continue do
+		end select
+		s += 1
+	loop
+	return t
+#endmacro
+
 function hStr2Args( byval txt as const zstring ptr, res() as string ) as integer
-
-	'' add the string version
-
-	dim as integer t = 0
-	dim as const ubyte ptr s = cast(const ubyte ptr, txt)
-	dim as integer prntcnt = 0
-	dim as uinteger c = CHAR_NULL
-	dim as integer max_t
-
-	if( txt = NULl ) then
-		return 0
-	end if
-
-	'' Each argument needs at least one source character, except for empty
-	'' arguments around a comma.  This is therefore a safe upper bound.
-	max_t = len( *txt ) + 1
-
-	#define PeekChar()   cast( uinteger, s[0] )
-	#define SkipChar()   s += 1
-	#define ReadChar(c)  res(t-1) += chr(c) : s += 1
-
-	redim res( 0 to max_t-1 ) as string
-
-	do
-		c = PeekChar()
-		if (c = CHAR_TAB) or (c = CHAR_SPACE) then
-			SkipChar()
-		else
-			exit do
-		end if
-	loop
-
-	'' no arguments?
-	if( c = CHAR_NULL ) then
-		return 0
-	end if
-
-	'' ok, there's at least one argument
-	t += 1
-
-	'' scan for arguments
-	do
-		c = PeekChar()
-		select case c
-		case CHAR_NULL
-			exit do
-
-		case CHAR_LPRNT
-			prntcnt += 1
-
-		case CHAR_RPRNT
-			if( prntcnt > 0 ) then
-				prntcnt -= 1
-			end if
-
-		case CHAR_COMMA
-			if( prntcnt = 0 ) then
-				t += 1
-				SkipChar()
-				continue do
-			end if
-
-		case CHAR_QUOTE, CHAR_EXCL, CHAR_DOLAR
-			dim as integer escaped = env.opt.escapestr
-			if( c <> CHAR_QUOTE ) then
-				escaped = ( c = CHAR_EXCL )
-
-				'' '!' | '$'
-				ReadChar(c)
-				c = PeekChar()
-				if( c <> CHAR_QUOTE ) then
-					continue do
-				end if
-
-			end if
-
-			'' '"'
-			ReadChar(c)
-
-			do
-				c = PeekChar()
-				if( c = CHAR_NULL ) then
-					exit do
-				end if
-
-				'' '"' | '\' | any other string char
-				ReadChar(c)
-				if( c = CHAR_QUOTE ) then
-
-					c = PeekChar()
-					if( c <> CHAR_QUOTE ) then
-						exit do
-					end if
-
-					'' '"'
-					ReadChar(c)
-
-				elseif( (c = CHAR_RSLASH) andalso escaped ) then
-
-					c = PeekChar()
-					select case c
-					case CHAR_QUOTE, CHAR_RSLASH
-						'' '"' | '\'
-						ReadChar(c)
-					end select
-
-				end if
-			loop
-			continue do
-
-		case CHAR_SLASH
-
-			'' '/'
-			ReadChar(c)
-
-			c = PeekChar()
-			if( c <> CHAR_APOST ) then
-				continue do
-			end if
-
-			'' '''
-			ReadChar(c)
-
-			do
-				c = PeekChar()
-				if( c = CHAR_NULL ) then
-					exit do
-				end if
-
-				'' ''' | any other comment char
-				ReadChar(c)
-
-				if( c = CHAR_APOST ) then
-					c = PeekChar()
-					if( c = CHAR_SLASH ) then
-						'' '/'
-						ReadChar(c)
-						exit do
-					end if
-				end if
-
-			loop
-			continue do
-
-		case CHAR_APOST
-			while( c <> CHAR_NULL )
-				'' ''' or any comment char to end of line
-				ReadChar(c)
-				c = PeekChar()
-			wend
-			exit do
-
-		end select
-
-		'' any other char not handled above
-		ReadChar(c)
-
-	loop
-
-	function = t
-
+	hSplitArgs( ubyte, hCopyToken )
 end function
 
-'':::::
 function hWStr2Args( byval txt as const wstring ptr, res() as DWSTRING ) as integer
-
-	dim as integer t = 0
-	dim as const WSTRING_CHAR ptr s = cast(const WSTRING_CHAR ptr, txt)
-
-	dim as integer prntcnt = 0
-	dim as uinteger c = CHAR_NULL
-	dim as integer max_t
-
-	if( txt = NULl ) then
-		return 0
-	end if
-
-	'' See hStr2Args(): empty arguments are the only case needing one
-	'' more result than source characters.
-	max_t = len( *txt ) + 1
-
-	#define PeekChar()   cast( uinteger, s[0] )
-	#define SkipChar()   s += 1
-	#define ReadChar(c)  DWstrConcatAssign( res(t-1), wchr(c) ) : s += 1
-
-	redim res( 0 to max_t-1 ) as DWSTRING
-
-	do
-		c = PeekChar()
-		if (c = CHAR_TAB) or (c = CHAR_SPACE) then
-			SkipChar()
-		else
-			exit do
-		end if
-	loop
-
-	'' no arguments?
-	if( c = CHAR_NULL ) then
-		return 0
-	end if
-
-	'' ok, there's at least one argument
-	t += 1
-
-	'' scan for arguments
-	do
-		c = PeekChar()
-		select case c
-		case CHAR_NULL
-			exit do
-
-		case CHAR_LPRNT
-			prntcnt += 1
-
-		case CHAR_RPRNT
-			if( prntcnt > 0 ) then
-				prntcnt -= 1
-			end if
-
-		case CHAR_COMMA
-			if( prntcnt = 0 ) then
-				t += 1
-				SkipChar()
-				continue do
-			end if
-
-		case CHAR_QUOTE, CHAR_EXCL, CHAR_DOLAR
-			dim as integer escaped = env.opt.escapestr
-			if( c <> CHAR_QUOTE ) then
-				escaped = ( c = CHAR_EXCL )
-
-				'' '!' | '$'
-				ReadChar(c)
-				c = PeekChar()
-				if( c <> CHAR_QUOTE ) then
-					continue do
-				end if
-
-			end if
-
-			'' '"'
-			ReadChar(c)
-
-			do
-				c = PeekChar()
-				if( c = CHAR_NULL ) then
-					exit do
-				end if
-
-				'' '"' | '\\' | any other string char
-				ReadChar(c)
-				if( c = CHAR_QUOTE ) then
-
-					c = PeekChar()
-					if( c <> CHAR_QUOTE ) then
-						exit do
-					end if
-
-					'' '"'
-					ReadChar(c)
-
-				elseif( (c = CHAR_RSLASH) andalso escaped ) then
-
-					c = PeekChar()
-					select case c
-					case CHAR_QUOTE, CHAR_RSLASH
-						'' '"' | '\\'
-						ReadChar(c)
-					end select
-
-				end if
-			loop
-			continue do
-
-		case CHAR_SLASH
-
-			'' '/'
-			ReadChar(c)
-
-			c = PeekChar()
-			if( c <> CHAR_APOST ) then
-				continue do
-			end if
-
-			'' '''
-			ReadChar(c)
-
-			do
-				c = PeekChar()
-				if( c = CHAR_NULL ) then
-					exit do
-				end if
-
-				'' ''' | any other comment char
-				ReadChar(c)
-
-				if( c = CHAR_APOST ) then
-					c = PeekChar()
-					if( c = CHAR_SLASH ) then
-						'' '/'
-						ReadChar(c)
-						exit do
-					end if
-				end if
-
-			loop
-			continue do
-
-		case CHAR_APOST
-			while( c <> CHAR_NULL )
-				'' ''' or any comment char to end of line
-				ReadChar(c)
-				c = PeekChar()
-			wend
-			exit do
-
-		end select
-
-		'' any other char not handled above
-		ReadChar(c)
-
-	loop
-
-	function = t
-
+	hSplitArgs( WSTRING_CHAR, hCopyWideToken )
 end function
 
 '' end of support/strings/hlp-str.bas

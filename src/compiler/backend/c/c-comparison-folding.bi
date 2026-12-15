@@ -1,6 +1,7 @@
 /'
  Project: FreeBASIC C backend
  File: backend/c/c-comparison-folding.bi
+ Private implementation include for ir-hlc.bas.
  Purpose: Apply proven comparison facts before local storage analysis.
  Responsibilities: Share expression, branch and label rewriting between integer
  range, object-address and repeatable-operand proofs, retaining BASIC booleans.
@@ -64,38 +65,41 @@ private sub hCComparisonPruneLabel(byval n as ASTNODE ptr, byval removed as THAS
 	hCComparisonPruneLabel(n->r, removed, live)
 end sub
 
-private function hCComparisonIifArms(byval n as ASTNODE ptr) as integer
-	if( hCRangeType(n->dtype) = FALSE ) then return FALSE
-	if( n->r = NULL orelse n->r->class <> AST_NODECLASS_LINK ) then return FALSE
-	var condition = n->r->l
-	var choices = n->r->r
-	if( condition = NULL or choices = NULL ) then return FALSE
-	if( choices->class <> AST_NODECLASS_LINK ) then return FALSE
+private function hCComparisonIifArms(byref n as ASTNODE) as ASTNODE ptr
+	if( (n.l = NULL) orelse (n.sym = NULL) ) then return NULL
+	if( hCRangeType(n.dtype) = FALSE ) then return NULL
+	if( n.r = NULL orelse n.r->class <> AST_NODECLASS_LINK ) then return NULL
+	var condition = n.r->l
+	var choices = n.r->r
+	if( condition = NULL orelse choices = NULL ) then return NULL
+	if( choices->class <> AST_NODECLASS_LINK ) then return NULL
 	'' These are the scalar assignments created by astNewIIF. Keep managed
 	'' result initialization and branch-local destructor wrappers unchanged.
 	for arm as integer = 0 to 1
 		var assignment = iif(arm = 0, choices->l, choices->r)
-		if( assignment = NULL orelse assignment->class <> AST_NODECLASS_ASSIGN ) then return FALSE
-		if( assignment->l = NULL orelse assignment->l->class <> AST_NODECLASS_VAR ) then return FALSE
-		if( assignment->l->sym <> n->sym ) then return FALSE
+		if( assignment = NULL orelse assignment->class <> AST_NODECLASS_ASSIGN ) then return NULL
+		if( assignment->r = NULL ) then return NULL
+		if( assignment->l = NULL orelse assignment->l->class <> AST_NODECLASS_VAR ) then return NULL
+		if( assignment->l->sym <> n.sym ) then return NULL
 	next
-	return TRUE
+	return choices
 end function
 
-private function hCComparisonFoldIif(byval n as ASTNODE ptr) as integer
-	if( hCComparisonIifArms(n) = FALSE ) then return FALSE
-	var condition = n->r->l
-	var choices = n->r->r
+private function hCComparisonFoldIif(byref n as ASTNODE) as integer
+	var choices = hCComparisonIifArms(n)
+	if( choices = NULL ) then return FALSE
+	var condition = n.r->l
 	var decision = condition
-	while( decision->class = AST_NODECLASS_LINK )
+	while( (decision <> NULL) andalso decision->class = AST_NODECLASS_LINK )
 		if( decision->link.ret <> AST_LINK_RETURN_NONE ) then return FALSE
 		if( decision->l = NULL orelse decision->l->class <> AST_NODECLASS_MACRO ) then return FALSE
-		if( decision->l->op.op <> AST_OP_C_EVAL or decision->r = NULL ) then return FALSE
+		if( decision->l->op.op <> AST_OP_C_EVAL ) then return FALSE
 		decision = decision->r
 	wend
+	if( decision = NULL ) then return FALSE
 	dim as integer take_false = FALSE
 	if( decision->class = AST_NODECLASS_BRANCH ) then
-		if( decision->op.op <> AST_OP_JMP or decision->op.ex <> n->iif.falselabel ) then return FALSE
+		if( decision->op.op <> AST_OP_JMP or decision->op.ex <> n.iif.falselabel ) then return FALSE
 		take_false = TRUE
 	elseif( decision->class <> AST_NODECLASS_NOP ) then
 		return FALSE
@@ -107,39 +111,40 @@ private function hCComparisonFoldIif(byval n as ASTNODE ptr) as integer
 	decision->op.ex = NULL
 	astDelTree(discarded)
 	astDelNode(choices)
-	astDelNode(n->r)
-	var value = n->l
-	n->class = AST_NODECLASS_LINK
-	n->sym = NULL
-	n->l = astNewLINK(condition, selected, AST_LINK_RETURN_NONE)
-	n->r = value
-	n->link.ret = AST_LINK_RETURN_RIGHT
+	astDelNode(n.r)
+	var value = n.l
+	n.class = AST_NODECLASS_LINK
+	n.sym = NULL
+	n.l = astNewLINK(condition, selected, AST_LINK_RETURN_NONE)
+	n.r = value
+	n.link.ret = AST_LINK_RETURN_RIGHT
 	return TRUE
 end function
 
-private function hCComparisonBitwiseValue(byval n as ASTNODE ptr, byref value as integer) as integer
-	if( n->op.op <> AST_OP_AND and n->op.op <> AST_OP_OR ) then return FALSE
-	if( hCRangeType(n->dtype) = FALSE or n->op.ex <> NULL ) then return FALSE
+private function hCComparisonBitwiseValue(byref n as ASTNODE, byref value as integer) as integer
+	if( (n.l = NULL) orelse (n.r = NULL) ) then return FALSE
+	if( n.op.op <> AST_OP_AND and n.op.op <> AST_OP_OR ) then return FALSE
+	if( hCRangeType(n.dtype) = FALSE or n.op.ex <> NULL ) then return FALSE
 	'' In-place operators still own a write. Only fold ordinary value results,
 	'' and retain both operands because BASIC AND/OR do not short-circuit.
-	if( (n->op.options and AST_OPOPT_ALLOCRES) = 0 ) then return FALSE
+	if( (n.op.options and AST_OPOPT_ALLOCRES) = 0 ) then return FALSE
 	for operand as integer = 0 to 1
 		dim as CINTEGERRANGE interval
-		var child = iif(operand = 0, n->l, n->r)
+		var child = iif(operand = 0, n.l, n.r)
 		if( hCRangeValue(child, interval, TRUE) = FALSE ) then continue for
-		if( hCRangeConvert(interval, n->dtype) = FALSE ) then continue for
+		if( hCRangeConvert(interval, n.dtype) = FALSE ) then continue for
 		if( hCRangeCompare(interval.lower, interval.upper) <> 0 ) then continue for
-		if( n->op.op = AST_OP_AND ) then
+		if( n.op.op = AST_OP_AND ) then
 			if( interval.lower.magnitude = 0 ) then
 				value = 0
 				return TRUE
 			end if
-		elseif( typeIsSigned(n->dtype) ) then
-			if( interval.lower.negative and interval.lower.magnitude = 1 ) then
+		elseif( typeIsSigned(n.dtype) ) then
+			if( interval.lower.negative andalso interval.lower.magnitude = 1 ) then
 				value = -1
 				return TRUE
 			end if
-		elseif( interval.lower.magnitude = hCRangeMask(typeGetBits(n->dtype)) ) then
+		elseif( interval.lower.magnitude = hCRangeMask(typeGetBits(n.dtype)) ) then
 			value = -1
 			return TRUE
 		end if
@@ -149,7 +154,7 @@ end function
 
 private function hCComparisonFold(byval n as ASTNODE ptr, byval removed as THASH ptr, byref removed_branches as integer) as integer
 	if( n = NULL ) then return FALSE
-	if( n->class = AST_NODECLASS_IIF andalso hCComparisonIifArms(n) = FALSE ) then
+	if( n->class = AST_NODECLASS_IIF andalso hCComparisonIifArms(*n) = NULL ) then
 		'' The IIF loader owns both arms and its private false label. Leave
 		'' its condition intact unless the entire scalar selection can fold.
 		var changed = hCComparisonFold(n->l, removed, removed_branches)
@@ -158,14 +163,14 @@ private function hCComparisonFold(byval n as ASTNODE ptr, byval removed as THASH
 	end if
 	var changed = hCComparisonFold(n->l, removed, removed_branches)
 	changed or= hCComparisonFold(n->r, removed, removed_branches)
-	if( n->class = AST_NODECLASS_IIF ) then return hCComparisonFoldIif(n) or changed
+	if( n->class = AST_NODECLASS_IIF ) then return hCComparisonFoldIif(*n) or changed
 	if( n->class <> AST_NODECLASS_BOP orelse n->vector <> 0 ) then return changed
 	dim as integer truth, retain_operands = FALSE
 	if( astOpIsRelational(n->op.op) = FALSE ) then
 		'' Propagate facts exposed by this pass. Existing constant bitwise
 		'' expressions retain the ordinary optimizer's branch/label handling.
 		if( changed = FALSE ) then return changed
-		if( hCComparisonBitwiseValue(n, truth) = FALSE ) then return changed
+		if( hCComparisonBitwiseValue(*n, truth) = FALSE ) then return changed
 		retain_operands = TRUE
 	elseif( env.clopt.debuginfo ) then
 		'' Debug storage keeps its original reads even for plain variables.
@@ -238,7 +243,7 @@ private function hCComparisonsBegin(byval first as ASTNODE ptr) as integer
 	if( c_local_refs_complete = FALSE ) then
 		'' Debug range folding retains every operand. Opaque assembly still
 		'' prevents branch/label rewriting because it can name hidden targets.
-		if( env.clopt.debuginfo = FALSE or ctx.computedgotoopaque ) then return FALSE
+		if( env.clopt.debuginfo = FALSE orelse ctx.computedgotoopaque ) then return FALSE
 	end if
 	dim as integer changed = FALSE
 	dim as integer removed_branches = 0

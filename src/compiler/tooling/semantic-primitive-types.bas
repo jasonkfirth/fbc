@@ -47,7 +47,7 @@ sub fbSemanticModelPrimitiveType _
 	case else
 		exit sub
 	end select
-	if( (dtype = FB_DATATYPE_INVALID) or (accepted_primitive_type_count >= SEMANTIC_PRIMITIVE_TYPE_LIMIT) ) then
+	if( (dtype = FB_DATATYPE_INVALID) orelse (accepted_primitive_type_count >= SEMANTIC_PRIMITIVE_TYPE_LIMIT) ) then
 		fbSemanticModelFailAt("primitive type selection is invalid or exceeds its bound")
 		exit sub
 	end if
@@ -57,7 +57,7 @@ sub fbSemanticModelPrimitiveType _
 	if( statement = 0 ) then exit sub
 	dim as longint owner = fbSemanticModelSymbolId(@symbGetGlobalNamespc( ))
 	dim as longint sourceid = fbSemanticModelCurrentSource( )
-	if( (owner < 1) or (sourceid < 1) ) then
+	if( (owner < 1) orelse (sourceid < 1) ) then
 		fbSemanticModelFailAt("primitive type selection ownership is unavailable")
 		exit sub
 	end if

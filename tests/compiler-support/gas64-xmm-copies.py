@@ -25,6 +25,9 @@ def check(args, working):
     root = Path(__file__).resolve().parents[2]
     production = args.source or root / "src/compiler/backend/gas64/ir-gas64.bas"
     text = production.read_text(encoding="utf-8")
+    rewind = re.search(r"(?ms)^private sub hOptimRewind\b.*?^end sub\b", text)
+    if rewind is None:
+        raise RuntimeError("production buffer rewind helper was not found")
     helper = re.search(r"(?ms)^private sub hOptimRewriteFromXmm\b.*?^end sub\s*", text)
     if helper is None:
         raise RuntimeError("production XMM rewrite helper was not found")
@@ -34,7 +37,7 @@ def check(args, working):
         "'' Purpose: Compile the current production rewrite in isolation.\n"
         "'' Responsibilities: Preserve the production helper verbatim.\n"
         "'' This file intentionally does NOT contain test-specific rewrite rules.\n" +
-        helper.group() + "\n'' end of gas64-xmm-rewrite.bi\n", encoding="utf-8")
+        rewind.group() + "\n\n" + helper.group() + "\n'' end of gas64-xmm-rewrite.bi\n", encoding="utf-8")
     harness = working / "rewrite.exe"
     run([args.fbc.resolve(), "-prefix", args.prefix.resolve(), "-gen", "gcc",
          "-i", working, Path(__file__).with_suffix(".bas"), "-x", harness], working)

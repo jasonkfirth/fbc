@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - native index observations
 '' File: tooling/semantic-index-conversion-impl.bi
+'' Private implementation include for semantic-expressions.bas.
 '' Purpose: Export immutable typed pairs before native index offset lowering.
 '' Responsibilities: Group identities, dimension edges and complete counts.
 '' This file intentionally does NOT infer indices from lowered byte offsets.
@@ -32,8 +33,8 @@ sub fbSemanticModelIndexConversion(byval result as ASTNODE ptr, byref kind as co
 	if( (fbSemanticModelFullEnabled( ) = FALSE) or lex.ctx->semantic_probe ) then exit sub
 	if( result = NULL ) then fbSemanticModelFailAt("native index lacks its result"): exit sub
 	dim as longint identity = result->semantic_expression
-	if( (original_id <= 0) or (selected_id < original_id) or (selected_id >= identity) or _
-		(rank < 1) or (rank > FB_MAXARRAYDIMS) or (ordinal < 0) or (ordinal >= rank) ) then
+	if( (original_id <= 0) orelse (selected_id < original_id) orelse (selected_id >= identity) orelse _
+		(rank < 1) orelse (rank > FB_MAXARRAYDIMS) orelse (ordinal < 0) orelse (ordinal >= rank) ) then
 		fbSemanticModelFailAt("native index typed pair is incomplete"): exit sub
 	end if
 	dim as integer count_slot
@@ -43,7 +44,7 @@ sub fbSemanticModelIndexConversion(byval result as ASTNODE ptr, byref kind as co
 	case "pointer": count_slot = 3
 	case else: fbSemanticModelFailAt("native index kind is invalid"): exit sub
 	end select
-	if( (kind <> "array") and ((rank <> 1) or (ordinal <> 0)) ) then
+	if( (kind <> "array") andalso ((rank <> 1) orelse (ordinal <> 0)) ) then
 		fbSemanticModelFailAt("scalar index rank is invalid"): exit sub
 	end if
 	if( ordinal = 0 ) then native_index_counts(count_slot) += 1

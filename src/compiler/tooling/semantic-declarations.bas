@@ -31,7 +31,7 @@ sub fbSemanticModelAcceptedDeclaration( byval sym as FBSYMBOL ptr, _
 	'' Compact exports retain an internal macro map without publishing MI/MO.
 	'' Its native identities cannot become dangling public expansion links.
 	if( (kind = "macro-point") and (fbSemanticModelMacroProvenanceEnabled( ) = FALSE) ) then exit sub
-	if( (sym = NULL) or (receipt <= 0) or (declaration_count >= DECLARATION_LIMIT) ) then
+	if( (sym = NULL) orelse (receipt <= 0) orelse (declaration_count >= DECLARATION_LIMIT) ) then
 		fbSemanticModelFailAt("invalid accepted declaration receipt")
 		exit sub
 	end if

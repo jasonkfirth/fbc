@@ -15,6 +15,12 @@
 #include once "tooling/semantic-index-conversion.bi"
 
 
+const FB_SEM_GROUP_EQ = 1
+const FB_SEM_GROUP_GT = 2
+const FB_SEM_GROUP_INDEX = 4
+const FB_SEM_GROUP_OPTIONAL = 8
+const FB_SEM_GROUP_MASK = FB_SEM_GROUP_EQ or FB_SEM_GROUP_GT or FB_SEM_GROUP_INDEX or FB_SEM_GROUP_OPTIONAL
+
 declare sub fbSemanticModelExportSubscriptReplacementCount( )
 declare sub fbSemanticModelRetainCallReceiverType(byval reference as longint, byval dtype as integer)
 declare sub fbSemanticModelRetainCallReceiver _
@@ -49,9 +55,17 @@ declare sub fbSemanticModelExportSizeQuerySources(byval node as ASTNODE ptr, byv
 declare function fbSemanticModelExpressionCheckpoint( ) as longint
 ' These checkpoints enclose one parsed initializer before AST lowering changes its roots.
 declare function fbSemanticModelInitializerDetailCheckpoint( ) as longint
-declare sub fbSemanticModelDeclarationInitializer(byval subject as FBSYMBOL ptr, byref kind as const string, _
-	byval first_checkpoint as longint, byval last_checkpoint as longint, byval root_expression as longint, _
-	byval first_binding as longint, byval last_binding as longint, byval first_detail as longint, byval last_detail as longint)
+'' Keep all three counters from the same parser position together.
+type FB_INITIALIZER_CHECKPOINT
+	expressions as longint
+	bindings as longint
+	details as longint
+end type
+declare function fbSemanticModelInitializerCheckpoint( ) as FB_INITIALIZER_CHECKPOINT
+declare sub fbSemanticModelDeclarationInitializer _
+	( byval subject as FBSYMBOL ptr, byref kind as const string, _
+	  byref before_init as const FB_INITIALIZER_CHECKPOINT, byval root_expression as longint, _
+	  byref after_init as const FB_INITIALIZER_CHECKPOINT )
 declare sub fbSemanticModelUnevaluatedQuery(byval checkpoint as longint, byref query_kind as const string)
 declare function fbSemanticModelCaptureOperands _
 	( byval left_expr as ASTNODE ptr, byval right_expr as ASTNODE ptr, byref kind as const string, _
@@ -59,9 +73,6 @@ declare function fbSemanticModelCaptureOperands _
 
 declare function fbSemanticModelCaptureLogicalStorage _
 	( byval left_expr as ASTNODE ptr, byval right_expr as ASTNODE ptr ) as integer
-declare sub fbSemanticModelExportLogicalStorage _
-	( byval expression as longint, byval snapshot as integer, byval comparison as integer = FALSE, _
-	  byval string_inputs as integer = FALSE )
 declare sub fbSemanticModelAttachOperands(byval node as ASTNODE ptr, byval identity as longint)
 declare sub fbSemanticModelExportOperands(byval node as ASTNODE ptr, byval identity as longint)
 declare function fbSemanticModelCaptureCompoundOperands _

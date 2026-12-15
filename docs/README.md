@@ -341,7 +341,11 @@ language reference.
   platform drivers, source selection, ABI contracts, ownership and regression workflows.
 - [Runtime restructuring verification](rtlib-restructure-verification.md)
   records the refactor inputs and native qualification scope.
-- [Current changelog](../changelog.txt) records the 1.20.6 changes.
+- [Current changelog](https://deb.fbxl.net/docs/1.20.6/changelog.txt) records the 1.20.6 changes.
+- [1.20.6 release notes](https://deb.fbxl.net/docs/1.20.6/CompilerRelease1206.html)
+  group the current compiler, runtime, graphics, target, package, and qualification work.
+- [1.20.5 release notes](https://deb.fbxl.net/docs/1.20.6/CompilerRelease1205.html)
+  summarize the preceding language and runtime additions.
 - [1.20.4 release notes](release-1.20.4.md) summarize the user-visible work
   completed since the 1.20.2 development baseline.
 - [1.10 to 1.20 development history](release-history-1.10-to-1.20.md) records

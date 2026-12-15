@@ -2,6 +2,9 @@
 '' -----------------------------------------
 ''
 '' File: driver/fbc-tools.bas
+'' The module owns the path cached for each tool. Later commands reuse the
+'' result of the first successful search.
+'' Ownership: Each probe closes its own pipe after reading the tool output.
 ''
 '' Purpose:
 ''
@@ -140,7 +143,7 @@ function fbcUseLldLinker( ) as integer
 		return TRUE
 	end if
 
-	function = FALSE
+	return FALSE
 end function
 
 '' Pass some arguments to gcc/clang and read the results. Returns an empty string on
@@ -154,7 +157,7 @@ function fbcQueryCC( byref options as string ) as string
 
 	path += options
 
-	dim as integer ff = freefile( )
+	var ff = freefile( )
 	if( open pipe( path, for input, as ff ) <> 0 ) then
 		exit function
 	end if
@@ -222,7 +225,7 @@ end function
 ''
 private function fbcFindFreeBsdSystemLib( byval file as const zstring ptr ) as string
 	if( fbGetOption( FB_COMPOPT_TARGET ) <> FB_COMPTARGET_FREEBSD ) then
-		exit function
+		return ""
 	end if
 
 	''
@@ -233,7 +236,7 @@ private function fbcFindFreeBsdSystemLib( byval file as const zstring ptr ) as s
 	''
 	#ifndef __FB_FREEBSD__
 		if( len( fbc.sysroot ) = 0 ) then
-			exit function
+			return ""
 		end if
 	#endif
 
@@ -242,8 +245,9 @@ private function fbcFindFreeBsdSystemLib( byval file as const zstring ptr ) as s
 		"lib" + FB_HOST_PATHDIV + *file
 
 	if( hFileExists( found ) ) then
-		function = found
+		return found
 	end if
+	return ""
 end function
 
 function fbcBuildPathToLibFile( byval file as const zstring ptr ) as string
@@ -305,7 +309,7 @@ function fbcBuildPathToLibFile( byval file as const zstring ptr ) as string
 		return fbcFindFreeBsdSystemLib( file )
 	end if
 
-	function = found
+	return found
 end function
 
 '' gcc may have a default sysroot which we need to pass on to ld. Or it may not know the sysroot.
@@ -535,7 +539,7 @@ function fbcRunBin _
 
 	if( *action = "linking" ) then fbSemanticLinkCompleted(result)
 	if( result = 0 ) then
-		function = TRUE
+		return TRUE
 	elseif( result < 0 ) then
 		errReportEx( FB_ERRMSG_EXEMISSING, path, -1, FB_ERRMSGOPT_ADDCOLON or FB_ERRMSGOPT_ADDQUOTES )
 	else
@@ -546,6 +550,7 @@ function fbcRunBin _
 			print *action + " failed: '" + path + "' terminated with exit code " + str( result )
 		end if
 	end if
+	return FALSE
 end function
 
 '' end of driver/fbc-tools.bas

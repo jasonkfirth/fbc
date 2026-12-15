@@ -27,6 +27,7 @@ User-visible compiler, runtime, graphics, target and documentation changes in th
 	- Updated the manual examples and external-library pages with current declarations, ABI widths, ownership, bounds and cleanup guidance.
 
 {{fbdoc item="see"}}
+	- ##[[CompilerRelease1206|What's new in FreeBASIC 1.20.6]]##
 	- ##[[CompilerRelease1204|What's new in FreeBASIC 1.20.4]]##
 	- ##[[CompilerRelease120History|FreeBASIC 1.10 to 1.20 development history]]##
 	- ##[[CompilerInstalling|Installing FreeBASIC]]##

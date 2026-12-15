@@ -28,7 +28,7 @@
 #include once "ast/ast.bi"
 #include once "runtime/rtl.bi"
 
-	dim shared as FB_RTL_PROCDEF funcdata( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata( 0 to ... ) = _
 	{ _
 		/' function fb_ProfileBeginProc ( byval procname as const zstring ptr ) as any ptr '/ _
 		( _
@@ -106,7 +106,7 @@
 	}
 
 	'' On win32, dos, linux-x86 and linux-x86_64, it's called "mcount"
-	dim shared as FB_RTL_PROCDEF dataMcountNormal(0 to 1) = _
+	dim shared as const FB_RTL_PROCDEF dataMcountNormal(0 to 1) = _
 	{ _
 		/' sub mcount cdecl( ) '/ _
 		( _
@@ -119,7 +119,7 @@
 	}
 
 	'' but on win64, it's called "_mcount"
-	dim shared as FB_RTL_PROCDEF dataMcountWin64(0 to 1) = _
+	dim shared as const FB_RTL_PROCDEF dataMcountWin64(0 to 1) = _
 	{ _
 		/' sub _mcount cdecl( ) '/ _
 		( _
@@ -131,7 +131,7 @@
 		( NULL ) _
 	}
 
-	dim shared as FB_RTL_PROCDEF dataMonstartup(0 to 1) = _
+	dim shared as const FB_RTL_PROCDEF dataMonstartup(0 to 1) = _
 	{ _
 		/' sub _monstartup cdecl( ) '/ _
 		( _
@@ -281,10 +281,10 @@ function rtlProfileEndCall( ) as ASTNODE ptr
 	expr = astNewCONSTi( 0, typeAddrOf( FB_DATATYPE_VOID ) )
 
 	if( astNewARG( proc, expr ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
-	function = proc
+	return proc
 
 end function
 

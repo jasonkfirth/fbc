@@ -75,7 +75,7 @@ private function hSfxCall1 _
 		return NULL
 	end if
 
-	function = call_
+	return call_
 end function
 
 private function hSfxCall2 _
@@ -95,7 +95,7 @@ private function hSfxCall2 _
 		return NULL
 	end if
 
-	function = call_
+	return call_
 end function
 
 private function hSfxCall3 _
@@ -120,7 +120,7 @@ private function hSfxCall3 _
 		return NULL
 	end if
 
-	function = call_
+	return call_
 end function
 
 private sub hSfxOptBeginArgs _
@@ -174,7 +174,7 @@ private function hSfxNoArgs _
 	end if
 
 	errReport( FB_ERRMSG_SYNTAXERROR )
-	function = FALSE
+	return FALSE
 end function
 
 private function hSfxOptionalFileCall _
@@ -200,7 +200,7 @@ private function hSfxOptionalFileCall _
 	hMatchExpressionEx( expr1, FB_DATATYPE_STRING )
 	hSfxOptEndArgs( had_parens )
 
-	function = hSfxCall1( proc_file, expr1 )
+	return hSfxCall1( proc_file, expr1 )
 end function
 
 '' ----------------------------------------------------------------------------
@@ -292,7 +292,7 @@ private function hParseMusic _
 	end if
 
 	errReport( FB_ERRMSG_EXPECTEDIDENTIFIER )
-	function = NULL
+	return NULL
 end function
 
 
@@ -458,7 +458,7 @@ private function hParseSfx _
 	end if
 
 	errReport( FB_ERRMSG_EXPECTEDIDENTIFIER )
-	function = NULL
+	return NULL
 end function
 
 
@@ -524,7 +524,7 @@ private function hParseMidi _
 	end if
 
 	errReport( FB_ERRMSG_EXPECTEDIDENTIFIER )
-	function = NULL
+	return NULL
 end function
 
 
@@ -575,7 +575,7 @@ private function hParseDevice _
 	end if
 
 	errReport( FB_ERRMSG_EXPECTEDIDENTIFIER )
-	function = NULL
+	return NULL
 end function
 
 
@@ -649,7 +649,7 @@ private function hParseCapture _
 	end if
 
 	errReport( FB_ERRMSG_EXPECTEDIDENTIFIER )
-	function = NULL
+	return NULL
 end function
 '' ----------------------------------------------------------------------------
 '' Public parser entry points
@@ -697,7 +697,7 @@ function cSfxStmt _
 		astAdd( expr )
 	end if
 
-	function = TRUE
+	return TRUE
 end function
 
 function cSfxFunct _

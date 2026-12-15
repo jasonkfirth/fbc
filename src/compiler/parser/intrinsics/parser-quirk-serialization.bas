@@ -15,7 +15,7 @@
 const SERIAL_MAX_DEPTH = 32
 const SERIAL_MAX_NODES = 4096
 const SERIAL_MAX_SCHEMA = 65536
-const SERIAL_MAX_STORAGE = 64ll * 1024 * 1024
+const SERIAL_MAX_STORAGE = 64LL * 1024 * 1024
 
 '' -------------------------------------------------------------------------
 '' Compiler-owned traversal program and portable schema
@@ -51,11 +51,11 @@ private function hSerialArray( byval sym as FBSYMBOL ptr, byval offset as longin
 	if( (dims = -1) andalso descriptor ) then
 		rank = 0
 		dims = FB_MAXARRAYDIMS
-	elseif( (dims < 1) or (dims > FB_MAXARRAYDIMS) ) then
+	elseif( (dims < 1) orelse (dims > FB_MAXARRAYDIMS) ) then
 		return hUnsupported( "invalid array dimension count" )
 	end if
 	nodes += 1
-	if( (nodes > SERIAL_MAX_NODES) or (depth >= SERIAL_MAX_DEPTH) ) then
+	if( (nodes > SERIAL_MAX_NODES) orelse (depth >= SERIAL_MAX_DEPTH) ) then
 		return hUnsupported( "type exceeds traversal limits" )
 	end if
 	var bytes = symbGetSizeOf( sym )
@@ -91,7 +91,7 @@ private function hSerialType( byval dtype as integer, byval subtype as FBSYMBOL 
 	end if
 	if( typeIsPtr(dtype) ) then return hUnsupported( "raw pointers require an explicit application codec" )
 	if( writing and typeIsConst(dtype) ) then return hUnsupported( "destination contains a CONST field" )
-	if( (bytes < 0) or (bytes > SERIAL_MAX_STORAGE) ) then return hUnsupported( "type exceeds storage limits" )
+	if( (bytes < 0) orelse (bytes > SERIAL_MAX_STORAGE) ) then return hUnsupported( "type exceeds storage limits" )
 
 	dim as string kind
 	select case typeGetDtOnly(dtype)

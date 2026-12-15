@@ -318,7 +318,7 @@ function cNegNotExpression _
 		return negexpr
 	end select
 
-	function = cHighestPrecExpr( NULL, NULL )
+	return cHighestPrecExpr( NULL, NULL )
 
 end function
 
@@ -399,7 +399,7 @@ function cStrIdxOrMemberDeref _
 		end if
 	end if
 
-	function = expr
+	return expr
 
 end function
 
@@ -559,7 +559,7 @@ function cHighestPrecExpr _
 
 	expr = cStrIdxOrMemberDeref( expr )
 	if( semantic_builtin_expected and (expr <> NULL) ) then fbSemanticModelBuiltinFunctionUse(semantic_builtin, source_start)
-	function = hSemanticModelFinishHighestPrecExpr(expr, export_semantics, _
+	return hSemanticModelFinishHighestPrecExpr(expr, export_semantics, _
 		source_start, nonphysical_tokens_at_start, previous_source_start, _
 		previous_nonphysical_tokens)
 end function
@@ -700,7 +700,7 @@ private function hCast( byval options as AST_CONVOPT, byref source as LEX_LOCATI
 		fbSemanticModelExportExpression(expr, source, semantic_end, semantic_nonphysical, lexGetNonphysicalTokenCount( ))
 		fbSemanticModelTypeAliasExpression(expr, semantic_type_alias)
 	end if
-	function = expr
+	return expr
 end function
 
 '':::::
@@ -754,7 +754,7 @@ function cDerefExpression( ) as ASTNODE ptr
 	if( semantic_pointer ) then
 		fbSemanticModelPointerDereference(expr, semantic_operand, derefcnt)
 	end if
-	function = expr
+	return expr
 end function
 
 private function hProcPtrResolveOverload _
@@ -921,8 +921,8 @@ function cProcPtrBody _
 
 	'' ','?
 	if( hMatch( CHAR_COMMA ) ) then
-		dim as integer dtype = FB_DATATYPE_VOID
-		dim as FBSYMBOL ptr subtype = NULL
+		dim as integer requested_dtype = FB_DATATYPE_VOID
+		dim as FBSYMBOL ptr requested_subtype = NULL
 		dim as integer is_exact = FALSE
 
 		'' VIRTUAL?
@@ -933,7 +933,7 @@ function cProcPtrBody _
 
 		'' only if anything but ')' follows...
 		if( lexGetToken( ) <> CHAR_RPRNT ) then
-			if( cSymbolType( dtype, subtype ) = FALSE ) then
+			if( cSymbolType( requested_dtype, requested_subtype ) = FALSE ) then
 				errReport( FB_ERRMSG_INVALIDDATATYPES, TRUE )
 				'' error recovery: skip until ')' and fake a node
 				hSkipUntil( CHAR_RPRNT, TRUE )
@@ -942,7 +942,7 @@ function cProcPtrBody _
 					"parser/expressions/parser-expr-unary.bas", __LINE__)
 			end if
 
-			select case typeGetDtAndPtrOnly( dtype )
+			select case typeGetDtAndPtrOnly( requested_dtype )
 			case FB_DATATYPE_VOID
 				'' 'ANY' matches first declaration
 				exit select
@@ -960,8 +960,8 @@ function cProcPtrBody _
 
 		dim as FBSYMBOL ptr oldsym = parser.ctxsym
 		dim as integer old_dtype = parser.ctx_dtype
-		parser.ctxsym = subtype
-		parser.ctx_dtype = dtype
+		parser.ctxsym = requested_subtype
+		parser.ctx_dtype = requested_dtype
 
 		expr = hProcPtrBody( sym, is_exact, is_vtable_index, semantic_site )
 
@@ -1053,7 +1053,7 @@ private function hVarPtrBody _
 	dim as integer semantic_temporary = fbSemanticModelAddressIsTemporary(expr)
 	expr = astNewADDROF( expr )
 	fbSemanticModelPointerAddress(expr, semantic_operand, semantic_dtype, semantic_subtype, semantic_temporary, address_kind)
-	function = expr
+	return expr
 end function
 
 '':::::
@@ -1243,7 +1243,7 @@ function cAddrOfExpression( ) as ASTNODE ptr
 	''    @expr[i]  should be  @(expr[i]), not (@expr)[i]
 	'' but for
 	''    varptr(expr)[i], that problem doesn't exist.
-	function = cStrIdxOrMemberDeref( expr )
+	return cStrIdxOrMemberDeref( expr )
 end function
 
 '' end of parser/expressions/parser-expr-unary.bas

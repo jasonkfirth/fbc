@@ -41,7 +41,9 @@
 '' Module state: AST lifecycle routines initialize and reset this context.
 dim shared as ASTCTX ast
 
-type AST_LOADCALLBACK as function( byval n as ASTNODE ptr ) as IRVREG ptr
+'' astLoad() accepts missing children and checks the dispatch slot.
+'' A loader always receives a live node and owns the children it consumes.
+type AST_LOADCALLBACK as function( byref n as ASTNODE ) as IRVREG ptr
 
 '' same order as AST_NODECLASS
 dim shared as AST_LOADCALLBACK ast_loadcallbacks( 0 to AST_CLASSES-1 ) => _
@@ -90,8 +92,8 @@ dim shared as AST_LOADCALLBACK ast_loadcallbacks( 0 to AST_CLASSES-1 ) => _
 	NULL                  , _    '' AST_NODECLASS_TYPEINI_SCOPEINI
 	NULL                  , _    '' AST_NODECLASS_TYPEINI_SCOPEEND
 	NULL                  , _    '' AST_NODECLASS_PROC
-	@astLoadMACRO         , _
-	@astLoadUstrIndex       _    '' AST_NODECLASS_MACRO
+	@astLoadMACRO         , _    '' AST_NODECLASS_MACRO
+	@astLoadUstrIndex       _    '' AST_NODECLASS_USTRINDEX
 }
 
 '' same order as AST_OP
@@ -255,11 +257,12 @@ function astCloneTree( byval n as ASTNODE ptr ) as ASTNODE ptr
 
 	''
 	if( n = NULL ) then
-		return NULL
+		function = NULL
+		exit function
 	end if
 
 	''
-	c = astNewNode( INVALID, FB_DATATYPE_INVALID )
+	c = astNewNode( AST_NODECLASS_NOP, FB_DATATYPE_INVALID )
 	astCopy( c, n )
 
 	'' walk
@@ -315,6 +318,10 @@ function astCloneTree( byval n as ASTNODE ptr ) as ASTNODE ptr
 		assert( FALSE )
 #endif
 
+	case else
+		'' Keep the generic copy; add a case above if a node needs fixups.
+		exit select
+
 	end select
 
 	function = c
@@ -324,7 +331,10 @@ end function
 '' just the toplevel node, except if there are LINKs involved which return
 '' either their lhs or rhs.
 function astGetEffectiveNode( byval n as ASTNODE ptr ) as ASTNODE ptr
-	if( n = NULL ) then return NULL
+	if( n = NULL ) then
+		function = NULL
+		exit function
+	end if
 	if( n->class = AST_NODECLASS_LINK ) then
 		select case n->link.ret
 		case AST_LINK_RETURN_LEFT
@@ -384,6 +394,11 @@ end function
 ''        *VAR*        =>      <NULL>
 ''
 function astRebuildWithoutEffectivePart( byval n as ASTNODE ptr ) as ASTNODE ptr
+	if( n = NULL ) then
+		function = NULL
+		exit function
+	end if
+
 	if( n->class = AST_NODECLASS_LINK ) then
 		var l = n->l
 		var r = n->r
@@ -408,6 +423,11 @@ end function
 '' ultimately be done on the iif's/typeini's temp var), but not of
 '' CALLs/bitfields/etc.
 function astCanTakeAddrOf( byval n as ASTNODE ptr ) as integer
+	if( n = NULL ) then
+		function = FALSE
+		exit function
+	end if
+
 	select case as const( n->class )
 	case AST_NODECLASS_VAR, AST_NODECLASS_IDX, AST_NODECLASS_DEREF, _
 	     AST_NODECLASS_IIF, AST_NODECLASS_TYPEINI, AST_NODECLASS_CALLCTOR
@@ -457,7 +477,8 @@ function astMakeRef( byref expr as ASTNODE ptr ) as ASTNODE ptr
 		if( astHasSideFx( expr->r ) ) then
 			before = astNewLINK( before, astRemSideFx( expr->r ), AST_LINK_RETURN_NONE )
 		end if
-		return before
+		function = before
+		exit function
 	end if
 
 	if( astIsBITFIELD( expr ) ) then
@@ -572,7 +593,7 @@ end sub
 '':::::
 function astNewNode _
 	( _
-		byval class_ as integer, _
+		byval class_ as AST_NODECLASS, _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr _
 	) as ASTNODE ptr
@@ -651,7 +672,7 @@ function astLoad( byval n as ASTNODE ptr ) as IRVREG ptr
 	end if
 	dim as longint semantic_load = fbSemanticModelLoadBegin(n)
 	dim as integer semantic_emitted = ast.doemit
-	dim as IRVREG ptr semantic_result = ast_loadcallbacks(n->class)( n )
+	dim as IRVREG ptr semantic_result = ast_loadcallbacks(n->class)( *n )
 	'' Some loaders leave their unused return value unspecified when the
 	'' procedure is not emitted. Do not inspect that carrier as an IR value.
 	dim as integer semantic_has_result = FALSE

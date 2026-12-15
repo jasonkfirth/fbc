@@ -43,8 +43,6 @@ function symbAddLabel _
 	dim as FBHASHTB ptr hashtb = any
 	dim as integer isglobal = any
 
-	function = NULL
-
 	if( symbol <> NULL ) then
 		'' check if label already exists
 		l = symbLookupByNameAndClass( symbGetCurrentNamespc( ), _
@@ -55,7 +53,7 @@ function symbAddLabel _
 			if( (options and FB_SYMBOPT_DECLARING) <> 0 ) then
 				'' dup definition?
 				if( l->lbl.declared ) then
-					exit function
+					return NULL
 				end if
 
 				'' set the right values
@@ -63,11 +61,8 @@ function symbAddLabel _
 				l->lbl.parent = parser.currblock
 				l->lbl.stmtnum = parser.stmt.cnt
 				l->scope = parser.scope
-				return l
-
-			else
-				return l
 			end if
+			return l
 		end if
 
 		'' add the new label
@@ -122,7 +117,7 @@ function symbAddLabel _
 		FB_DATATYPE_INVALID, NULL, _
 		iif( isglobal, FB_SYMBATTRIB_NONE, FB_SYMBATTRIB_LOCAL ), FB_PROCATTRIB_NONE )
 	if( l = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	if( (options and FB_SYMBOPT_DECLARING) <> 0 ) then
@@ -138,7 +133,7 @@ function symbAddLabel _
 	''for gas64
 	l->lbl.gosub = false
 
-	function = l
+	return l
 
 end function
 

@@ -557,7 +557,7 @@ declare function astIsConstant( byval expr as ASTNODE ptr ) as integer
 
 declare sub astWarnDeclareVariable(byval sym as FBSYMBOL ptr)
 
-declare sub astProcBegin( byval proc as FBSYMBOL ptr, byval ismain as integer )
+declare sub astProcBegin( byval sym as FBSYMBOL ptr, byval ismain as integer )
 declare function astProcEnd( byval callrtexit as integer ) as integer
 '' Shared C statement termination rule for reachability and storage liveness.
 declare function astCStatementEndsFlow( byval n as ASTNODE ptr ) as integer
@@ -582,8 +582,8 @@ declare sub astProcAddGlobalInstance _
 	)
 
 declare function astScopeBegin( ) as ASTNODE ptr
-declare sub astScopeBreak( byval tolabel as FBSYMBOL ptr )
-declare sub astScopeEnd( byval s as ASTNODE ptr )
+declare sub astScopeBreak( byval target as FBSYMBOL ptr )
+declare sub astScopeEnd( byval n as ASTNODE ptr )
 declare function astScopeUpdBreakList( byval proc as ASTNODE ptr ) as integer
 declare sub astScopeDestroyVars( byval symtbtail as FBSYMBOL ptr, byval owner as FBSYMBOL ptr )
 declare sub astScopeAllocLocals( byval symtbhead as FBSYMBOL ptr )
@@ -845,8 +845,8 @@ declare sub astDelCALL _
 
 declare function astNewARG _
 	( _
-		byval f as ASTNODE ptr, _
-		byval p as ASTNODE ptr, _
+		byval parent as ASTNODE ptr, _
+		byval arg as ASTNODE ptr, _
 		byval dtype as integer = FB_DATATYPE_INVALID, _
 		byval mode as integer = INVALID, _
 		byval semantic_source_range as AST_SEMANTIC_SOURCE_RANGE ptr = NULL _
@@ -1028,7 +1028,7 @@ declare function astNewNIDXARRAY _
 
 declare function astNewNode _
 	( _
-		byval class_ as integer, _
+		byval class_ as AST_NODECLASS, _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr = NULL _
 	) as ASTNODE ptr
@@ -1408,7 +1408,7 @@ declare function astBuildProcAddrof( byval proc as FBSYMBOL ptr ) as ASTNODE ptr
 declare function astBuildProcResultVar _
 	( _
 		byval proc as FBSYMBOL ptr, _
-		byval sym as FBSYMBOL ptr _
+		byval res as FBSYMBOL ptr _
 	) as ASTNODE ptr
 
 declare function astPatchCtorCall _
@@ -1529,7 +1529,7 @@ declare sub astGosubAddJmp _
 declare sub astGosubAddJumpPtr _
 	( _
 		byval proc as FBSYMBOL ptr, _
-		byval expr as ASTNODE ptr, _
+		byval jumptb as ASTNODE ptr, _
 		byval exitlabel as FBSYMBOL ptr _
 	)
 
@@ -1541,42 +1541,42 @@ declare function astGosubAddReturn _
 
 declare sub astGosubAddExit(byval proc as FBSYMBOL ptr)
 
-declare function astLoadUstrIndex( byval n as ASTNODE ptr ) as IRVREG ptr
+declare function astLoadUstrIndex( byref n as ASTNODE ) as IRVREG ptr
 declare function astBuildUstrIndexAssign( byval n as ASTNODE ptr, byval value as ASTNODE ptr ) as ASTNODE ptr
 
-declare function astLoadNOP( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadASSIGN( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadCONV( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadBOP( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadUOP( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadCONST( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadVAR( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadIDX( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadDEREF( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadCALL( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadCALLCTOR( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadADDROF( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadLOAD( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadBRANCH( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadIIF( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadOFFSET( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadLINK( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadFIELD( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadSTACK( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadLABEL( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadLIT( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadASM( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadJMPTB( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadLOOP( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadDBG( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadMEM( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadBOUNDCHK( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadPTRCHK( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadSCOPEBEGIN( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadSCOPEEND( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadDECL( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadNIDXARRAY( byval n as ASTNODE ptr ) as IRVREG ptr
-declare function astLoadMACRO( byval n as ASTNODE ptr ) as IRVREG ptr
+declare function astLoadNOP( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadASSIGN( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadCONV( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadBOP( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadUOP( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadCONST( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadVAR( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadIDX( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadDEREF( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadCALL( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadCALLCTOR( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadADDROF( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadLOAD( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadBRANCH( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadIIF( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadOFFSET( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadLINK( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadFIELD( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadSTACK( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadLABEL( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadLIT( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadASM( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadJMPTB( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadLOOP( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadDBG( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadMEM( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadBOUNDCHK( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadPTRCHK( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadSCOPEBEGIN( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadSCOPEEND( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadDECL( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadNIDXARRAY( byref n as ASTNODE ) as IRVREG ptr
+declare function astLoadMACRO( byref n as ASTNODE ) as IRVREG ptr
 
 ''
 '' macros

@@ -92,6 +92,7 @@ private function hAstTypeIniIsUpcast _
 		byval value as ASTNODE ptr _
 	) as integer
 
+	if( (target = NULL) orelse (value = NULL) ) then return FALSE
 	if( typeGet( astGetDataType( target ) ) <> FB_DATATYPE_STRUCT ) then
 		return FALSE
 	end if
@@ -114,42 +115,29 @@ private sub hAstTypeIniMaybeConvertUpcast _
 		byval l as ASTNODE ptr _
 	)
 
-	dim as FBSYMBOL ptr sym = any
-	dim as longint maxsize = any
+	if( (n = NULL) orelse (l = NULL) ) then exit sub
+	if( hAstTypeIniIsUpcast( n, l ) = FALSE ) then exit sub
 
-	sym = n->sym
-
-	'' TYPEINI byte counts describe the declared element or UDT payload.
-	'' symbGetRealSize() would instead use pointer size for BYREF symbols
-	'' and multiply arrays by their element count.
-	maxsize = symbGetSizeOf( sym )
-
-	'' This should only be true if astTypeIniAddAssign()
-	'' determined that the initree was constant
-
-	if( hAstTypeIniIsUpcast( n, l ) ) then
-		'' patch the subtype (up-cast)
+	'' Only these continuations carry the same offset and size fields as
+	'' the parent initializer. Check the shape before changing either node.
+	var continuation = l->l
+	if( (n->sym = NULL) orelse (continuation = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	select case astGetClass( continuation )
+	case AST_NODECLASS_TYPEINI, AST_NODECLASS_TYPEINI_ASSIGN, AST_NODECLASS_TYPEINI_SCOPEINI
+		'' Use the declared element size. The storage size would multiply
+		'' arrays by their length and treat BYREF symbols as pointers.
+		var maxsize = symbGetSizeOf( n->sym )
 		l->subtype = n->subtype
 		l->typeini.bytes = maxsize
-
-		'' patch the next node too
-		l->l->typeini.ofs = n->typeini.ofs
-		l->l->typeini.bytes = maxsize
-		l->l->subtype = n->subtype
-
-		'' The following node carries the same TYPEINI offset, byte-count,
-		'' and subtype state. Debug builds verify that it is a TYPEINI
-		'' continuation node before those fields are patched.
-		#ifdef __FB_DEBUG__
-		select case astGetClass( l->l )
-		case AST_NODECLASS_TYPEINI
-		case AST_NODECLASS_TYPEINI_ASSIGN
-		case AST_NODECLASS_TYPEINI_SCOPEINI
-		case else
-			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-		end select
-		#endif
-	end if
+		continuation->typeini.ofs = n->typeini.ofs
+		continuation->typeini.bytes = maxsize
+		continuation->subtype = n->subtype
+	case else
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+	end select
 end sub
 
 '':::::
@@ -162,7 +150,10 @@ sub astTypeIniEnd _
 	dim as ASTNODE ptr n = any, p = any, l = any, r = any
 	dim as longint ofs = any, bytes = any
 
-	assert( astIsTYPEINI( tree ) )
+	if( (tree = NULL) orelse (astIsTYPEINI( tree ) = FALSE) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	'' can't leave r pointing to the any node as the
 	'' tail node is linked already
@@ -190,7 +181,7 @@ sub astTypeIniEnd _
 
 			l = n->l
 			'' is it an ini tree too?
-			if( astIsTYPEINI( l ) ) then
+			if( (l <> NULL) andalso astIsTYPEINI( l ) ) then
 				ast.typeinicount -= 1
 
 				'' current offset and size from the tree we are updating
@@ -213,22 +204,26 @@ sub astTypeIniEnd _
 				n = l->l
 				astDelNode( l )
 
-				'' relink
+				'' Splice the child list in place of the assignment. An empty
+				'' initializer contributes no nodes and has no tail to adjust.
+				var first = n
+				if( first = NULL ) then first = r
 				if( p <> NULL ) then
-					p->r = n
+					p->r = first
 				else
-					tree->l = n
+					tree->l = first
 				end if
 
-				'' update the offset, using the parent's
-				do while( n->r <> NULL )
+				if( n = NULL ) then
+					n = r
+					continue do
+				end if
+				do
 					n->typeini.ofs += ofs
 					n->typeini.bytes += bytes
+					if( n->r = NULL ) then exit do
 					n = n->r
 				loop
-				n->typeini.ofs += ofs
-				n->typeini.bytes += bytes
-
 				n->r = r
 			end if
 		end if
@@ -247,8 +242,8 @@ end sub
 
 private function hAddNode _
 	( _
-		byval tree as ASTNODE ptr, _
-		byval class_ as integer, _
+		byref tree as ASTNODE, _
+		byval class_ as AST_NODECLASS, _
 		byval sym as FBSYMBOL ptr = NULL, _
 		byval dtype as integer = FB_DATATYPE_INVALID, _
 		byval subtype as FBSYMBOL ptr = NULL _
@@ -256,9 +251,9 @@ private function hAddNode _
 
 	dim as ASTNODE ptr n = any
 
-	assert( astIsTYPEINI( tree ) )
+	assert( astIsTYPEINI( @tree ) )
 
-	if( (dtype = FB_DATATYPE_INVALID) and (sym <> NULL) ) then
+	if( (dtype = FB_DATATYPE_INVALID) andalso (sym <> NULL) ) then
 		dtype = symbGetFullType( sym )
 		subtype = symbGetSubtype( sym )
 	end if
@@ -279,12 +274,12 @@ private function hAddNode _
 
 	n = astNewNode( class_, dtype, subtype )
 
-	if( tree->r <> NULL ) then
-		tree->r->r = n
+	if( tree.r <> NULL ) then
+		tree.r->r = n
 	else
-		tree->l = n
+		tree.l = n
 	end if
-	tree->r = n
+	tree.r = n
 
 	function = n
 end function
@@ -292,7 +287,10 @@ end function
 sub astTypeIniRemoveLastNode( byval tree as ASTNODE ptr )
 	dim as ASTNODE ptr prev = any, n = any
 
-	assert( astIsTYPEINI( tree ) )
+	if( (tree = NULL) orelse (astIsTYPEINI( tree ) = FALSE) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	'' Find the last node, and the previous one
 	prev = NULL
@@ -330,16 +328,19 @@ function astTypeIniAddPad _
 
 	dim as ASTNODE ptr n = any
 
-	assert( astIsTYPEINI( tree ) )
+	if( (tree = NULL) orelse (astIsTYPEINI( tree ) = FALSE) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
-	n = hAddNode( tree, AST_NODECLASS_TYPEINI_PAD )
+	n = hAddNode( *tree, AST_NODECLASS_TYPEINI_PAD )
 	n->typeini.bytes = bytes
 	n->typeini.ofs = tree->typeini.ofs
 
 	'' accumulate total bytes in this tree
 	tree->typeini.bytes += n->typeini.bytes
 
-	function = n
+	return n
 end function
 
 private function hAstIniTreeIsConstant _
@@ -356,63 +357,34 @@ private function hAstIniTreeIsConstant _
 	'' variable when upcasting.
 
 	select case astGetClass( tree )
-	case AST_NODECLASS_TYPEINI
-		exit select
-	case AST_NODECLASS_TYPEINI_PAD
-		exit select
-	case AST_NODECLASS_TYPEINI_ASSIGN
-		exit select
-	case AST_NODECLASS_TYPEINI_CTORCALL
-		return FALSE
-	case AST_NODECLASS_TYPEINI_CTORLIST
-		return FALSE
-	case AST_NODECLASS_TYPEINI_SCOPEINI
-		exit select
-	case AST_NODECLASS_TYPEINI_SCOPEEND
-		exit select
-	case AST_NODECLASS_CALL
-		return FALSE
-	case AST_NODECLASS_CALLCTOR
-		return FALSE
-	case AST_NODECLASS_VAR
+	case AST_NODECLASS_TYPEINI, AST_NODECLASS_TYPEINI_PAD, AST_NODECLASS_TYPEINI_ASSIGN, _
+	     AST_NODECLASS_TYPEINI_SCOPEINI, AST_NODECLASS_TYPEINI_SCOPEEND
+		return hAstIniTreeIsConstant( tree->l ) andalso hAstIniTreeIsConstant( tree->r )
+	case AST_NODECLASS_VAR, AST_NODECLASS_CONST
 		return TRUE
-	case AST_NODECLASS_CONST
-		return TRUE
-
-	'' assume anything else is not constant
 	case else
+		'' Constructors and other calls require a temporary.
 		return FALSE
-
 	end select
-
-	if( tree->l ) then
-		if( hAstIniTreeIsConstant( tree->l ) = FALSE ) then
-			return FALSE
-		end if
-	end if
-
-	if( tree->r ) then
-		if( hAstIniTreeIsConstant( tree->r ) = FALSE ) then
-			return FALSE
-		end if
-	end if
-
-	return TRUE
 end function
 
 
 private sub hAstTypeIniTreeMergeUpcast _
 	( _
-		byval tree as ASTNODE ptr, _
-		byval n as ASTNODE ptr, _
-		byref expr as ASTNODE ptr, _
+		byref tree as ASTNODE, _
+		byref n as ASTNODE, _
+		byval expr as ASTNODE ptr, _
 		byval sym as FBSYMBOL ptr _
 	)
 
-	assert( astGetClass( n ) = AST_NODECLASS_TYPEINI_ASSIGN )
+	if( (sym = NULL) orelse (expr = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	assert( astGetClass( @n ) = AST_NODECLASS_TYPEINI_ASSIGN )
 	assert( astGetClass( expr ) = AST_NODECLASS_TYPEINI )
-	assert( n->l = expr )
-	assert( typeGet( astGetDataType( n ) ) = FB_DATATYPE_STRUCT )
+	assert( n.l = expr )
+	assert( typeGet( astGetDataType( @n ) ) = FB_DATATYPE_STRUCT )
 
 	''
 	''              n (TYPEINI_ASSIGN)  base
@@ -430,13 +402,10 @@ private sub hAstTypeIniTreeMergeUpcast _
 	'' about the size of the original, lose any intitialers
 	'' that are calls, or lose the size of the target.
 
-	dim as integer maxsize = any
-
-	'' maxsize = symbGetRealSize( sym )
-	maxsize = symbGetSizeOf( sym )
+	dim as longint maxsize = symbGetSizeOf( sym )
 
 	'' too big for target?
-	if( tree->typeini.ofs + expr->typeini.bytes > maxsize ) then
+	if( (expr->typeini.bytes > maxsize) orelse (tree.typeini.ofs > maxsize - expr->typeini.bytes) ) then
 
 		'' If the struct we are initializing has no ctor/dtor and,
 		'' if expr is all constant with no function calls, then we
@@ -447,9 +416,9 @@ private sub hAstTypeIniTreeMergeUpcast _
 		'' conversion to force the use of a temprary variable
 
 		var isconst = (hAstIniTreeIsConstant( expr ) = TRUE )
-		var hasdtor = (symbGetCompDtor1( astGetSubtype( tree ) ) <> NULL)
+		var hasdtor = (symbGetCompDtor1( astGetSubtype( @tree ) ) <> NULL)
 
-		if( (isconst = FALSE) or (hasdtor = TRUE) ) then
+		if( (isconst = FALSE) orelse (hasdtor = TRUE) ) then
 
 			dim as ASTNODE ptr l = any
 
@@ -459,20 +428,20 @@ private sub hAstTypeIniTreeMergeUpcast _
 			assert( l <> NULL )
 
 			if( l <> NULL ) then
-				n->l = l
+				n.l = l
 			end if
 
 		end if
 
 		'' either way, don't exceed the maximum size
-		tree->typeini.ofs += maxsize
-		tree->typeini.bytes += maxsize
+		tree.typeini.ofs += maxsize
+		tree.typeini.bytes += maxsize
 
 	'' otherwise, we are still writing within the
 	'' limits of the target
 	else
-		tree->typeini.ofs += expr->typeini.bytes
-		tree->typeini.bytes += expr->typeini.bytes
+		tree.typeini.ofs += expr->typeini.bytes
+		tree.typeini.bytes += expr->typeini.bytes
 	end if
 
 end sub
@@ -484,14 +453,17 @@ function astTypeIniAddAssign _
 		byval sym as FBSYMBOL ptr, _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr, _
-		byval check_upcast as integer = FALSE _
+		byval check_upcast as integer _
 	) as ASTNODE ptr
 
 	dim as ASTNODE ptr n = any
 
-	assert( astIsTYPEINI( tree ) )
+	if( (tree = NULL) orelse (expr = NULL) orelse (astIsTYPEINI( tree ) = FALSE) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
-	n = hAddNode( tree, AST_NODECLASS_TYPEINI_ASSIGN, sym, dtype, subtype )
+	n = hAddNode( *tree, AST_NODECLASS_TYPEINI_ASSIGN, sym, dtype, subtype )
 
 	n->l = expr
 	n->sym = sym
@@ -527,7 +499,7 @@ function astTypeIniAddAssign _
 		end if
 
 		if( upcast ) then
-			hAstTypeIniTreeMergeUpcast( tree, n, expr, sym )
+			hAstTypeIniTreeMergeUpcast( *tree, *n, expr, sym )
 		else
 			tree->typeini.ofs += expr->typeini.bytes
 			tree->typeini.bytes += expr->typeini.bytes
@@ -546,7 +518,7 @@ function astTypeIniAddAssign _
 		tree->typeini.ofs += n->typeini.bytes
 		tree->typeini.bytes += n->typeini.bytes
 	end if
-	function = n
+	return n
 end function
 
 function astTypeIniAddCtorCall _
@@ -560,9 +532,12 @@ function astTypeIniAddCtorCall _
 
 	dim as ASTNODE ptr n = any
 
-	assert( astIsTYPEINI( tree ) )
+	if( (tree = NULL) orelse (sym = NULL) orelse (procexpr = NULL) orelse (astIsTYPEINI( tree ) = FALSE) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
-	n = hAddNode( tree, AST_NODECLASS_TYPEINI_CTORCALL, sym, dtype, subtype )
+	n = hAddNode( *tree, AST_NODECLASS_TYPEINI_CTORCALL, sym, dtype, subtype )
 
 	n->sym = sym
 	n->typeini.ofs = tree->typeini.ofs
@@ -573,7 +548,7 @@ function astTypeIniAddCtorCall _
 	tree->typeini.ofs += n->typeini.bytes
 	tree->typeini.bytes += n->typeini.bytes
 
-	function = n
+	return n
 end function
 
 function astTypeIniAddCtorList _
@@ -587,9 +562,12 @@ function astTypeIniAddCtorList _
 
 	dim as ASTNODE ptr n = any
 
-	assert( astIsTYPEINI( tree ) )
+	if( (tree = NULL) orelse (sym = NULL) orelse (astIsTYPEINI( tree ) = FALSE) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
-	n = hAddNode( tree, AST_NODECLASS_TYPEINI_CTORLIST, sym, dtype, subtype )
+	n = hAddNode( *tree, AST_NODECLASS_TYPEINI_CTORLIST, sym, dtype, subtype )
 
 	n->sym = sym
 	n->typeini.ofs = tree->typeini.ofs
@@ -602,7 +580,7 @@ function astTypeIniAddCtorList _
 	tree->typeini.ofs += symbGetSizeOf( sym ) * elements
 	tree->typeini.bytes += symbGetSizeOf( sym ) * elements
 
-	function = n
+	return n
 end function
 
 '' is_array tells the LLVM backend whether the initializer is for an array or a struct.
@@ -615,9 +593,12 @@ function astTypeIniScopeBegin _
 
 	dim as ASTNODE ptr n = any
 
-	assert( astIsTYPEINI( tree ) )
+	if( (tree = NULL) orelse (astIsTYPEINI( tree ) = FALSE) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
-	n = hAddNode( tree, AST_NODECLASS_TYPEINI_SCOPEINI )
+	n = hAddNode( *tree, AST_NODECLASS_TYPEINI_SCOPEINI )
 	n->sym = sym
 	n->typeiniscope.is_array = is_array
 
@@ -626,7 +607,7 @@ function astTypeIniScopeBegin _
 	n->typeini.ofs = 0
 	n->typeini.bytes = 0
 
-	function = n
+	return n
 end function
 
 function astTypeIniScopeEnd _
@@ -637,9 +618,12 @@ function astTypeIniScopeEnd _
 
 	dim as ASTNODE ptr n = any
 
-	assert( astIsTYPEINI( tree ) )
+	if( (tree = NULL) orelse (astIsTYPEINI( tree ) = FALSE) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
-	n = hAddNode( tree, AST_NODECLASS_TYPEINI_SCOPEEND )
+	n = hAddNode( *tree, AST_NODECLASS_TYPEINI_SCOPEEND )
 	n->sym = sym
 
 	'' ofs and bytes (elements) should never be used for typeini scopes
@@ -647,7 +631,7 @@ function astTypeIniScopeEnd _
 	n->typeini.ofs = 0
 	n->typeini.bytes = 0
 
-	function = n
+	return n
 end function
 
 '' Takes an array elements initializer and adds the same TYPEINI_ASSIGN's to
@@ -665,24 +649,40 @@ sub astTypeIniCopyElements _
 
 	dim as integer i = any
 
-	assert( astIsTYPEINI( tree ) )
+	'' A vtable initializer is one scope with an assignment per slot.
+	'' Validate its shape before copying so a truncated list cannot leave
+	'' the derived table with only some of its inherited slots.
+	if( (tree = NULL) orelse (source = NULL) orelse (beginindex < 0) orelse _
+	    (astIsTYPEINI( tree ) = FALSE) orelse (astIsTYPEINI( source ) = FALSE) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
-	assert( astIsTYPEINI( source ) )
 	source = source->l
+	if( (source = NULL) orelse (source->class <> AST_NODECLASS_TYPEINI_SCOPEINI) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
-	assert( source->class = AST_NODECLASS_TYPEINI_SCOPEINI )
 	source = source->r
+	var last = source
+	while( (last <> NULL) andalso (last->class = AST_NODECLASS_TYPEINI_ASSIGN) )
+		if( last->l = NULL ) then exit while
+		last = last->r
+	wend
+	if( (last = NULL) orelse (last->class <> AST_NODECLASS_TYPEINI_SCOPEEND) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	i = 0
-	while( source->class = AST_NODECLASS_TYPEINI_ASSIGN )
+	while( source <> last )
 		if( i >= beginindex ) then
 			astTypeIniAddAssign( tree, astCloneTree( source->l ), source->sym )
 		end if
 		source = source->r
 		i += 1
 	wend
-
-	assert( source->class = AST_NODECLASS_TYPEINI_SCOPEEND )
 end sub
 
 sub astTypeIniReplaceElement _
@@ -698,16 +698,21 @@ sub astTypeIniReplaceElement _
 	''    - tree is an array initializer,
 	''    - there are only TYPEINI_ASSIGN's, no ctorcalls/padding
 
-	dim as integer i = any
-
-	assert( astIsTYPEINI( tree ) )
+	if( (tree = NULL) orelse (astIsTYPEINI( tree ) = FALSE) orelse (element < 0) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		astDelTree( expr )
+		exit sub
+	end if
 	tree = tree->l
-
-	assert( tree->class = AST_NODECLASS_TYPEINI_SCOPEINI )
+	if( (tree = NULL) orelse (tree->class <> AST_NODECLASS_TYPEINI_SCOPEINI) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		astDelTree( expr )
+		exit sub
+	end if
 	tree = tree->r
 
-	i = 0
-	while( tree->class = AST_NODECLASS_TYPEINI_ASSIGN )
+	dim as integer i = 0
+	while( (tree <> NULL) andalso (tree->class = AST_NODECLASS_TYPEINI_ASSIGN) )
 		if( i = element ) then
 			astDelTree( tree->l )
 			tree->l = expr
@@ -719,26 +724,28 @@ sub astTypeIniReplaceElement _
 
 	'' should always be found
 	errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+	'' The replacement is owned by this routine until attached above.
+	astDelTree( expr )
 end sub
 
 private function hCallCtorList _
 	( _
 		byval t as ASTNODE ptr, _
-		byval n as ASTNODE ptr, _
+		byref n as const ASTNODE, _
 		byval target as ASTNODE ptr _
 	) as ASTNODE ptr
 
 	dim as ASTNODE ptr fldexpr = any
 
 	'' iter = *cast( subtype ptr, cast( byte ptr, @array(0) ) + ofs) )
-	fldexpr = astBuildDerefAddrOf( astCloneTree( target ), n->typeini.ofs, n->dtype, n->subtype, n->sym )
+	fldexpr = astBuildDerefAddrOf( astCloneTree( target ), n.typeini.ofs, n.dtype, n.subtype, n.sym )
 
-	if( n->typeini.elements > 1 ) then
+	if( n.typeini.elements > 1 ) then
 		dim as FBSYMBOL ptr cnt, label, iter
 
 		cnt = symbAddTempVar( FB_DATATYPE_INTEGER )
 		label = symbAddLabel( NULL )
-		iter = symbAddTempVar( typeAddrOf( n->dtype ), n->subtype )
+		iter = symbAddTempVar( typeAddrOf( n.dtype ), n.subtype )
 
 		t = astNewLINK( t, astBuildVarAssign( iter, astNewADDROF( fldexpr ), AST_OPOPT_ISINI ), AST_LINK_RETURN_NONE )
 
@@ -746,16 +753,16 @@ private function hCallCtorList _
 		t = astBuildForBegin( t, cnt, label, 0 )
 
 		'' ctor( *iter )
-		t = astNewLINK( t, astBuildCtorCall( n->subtype, astBuildVarDeref( iter ) ), AST_LINK_RETURN_NONE )
+		t = astNewLINK( t, astBuildCtorCall( n.subtype, astBuildVarDeref( iter ) ), AST_LINK_RETURN_NONE )
 
 		'' iter += 1
 		t = astNewLINK( t, astBuildVarInc( iter, 1 ), AST_LINK_RETURN_NONE )
 
 		'' next
-		t = astBuildForEnd( t, cnt, label, astNewCONSTi( n->typeini.elements ) )
+		t = astBuildForEnd( t, cnt, label, astNewCONSTi( n.typeini.elements ) )
 	else
 		'' ctor( this )
-		t = astNewLINK( t, astBuildCtorCall( n->subtype, fldexpr ), AST_LINK_RETURN_NONE )
+		t = astNewLINK( t, astBuildCtorCall( n.subtype, fldexpr ), AST_LINK_RETURN_NONE )
 	end if
 
 	function = t
@@ -763,28 +770,22 @@ end function
 
 private function hAstCheckTypeIniAssignment _
 	( _
-		byval n as ASTNODE ptr, _
+		byref n as ASTNODE, _
 		byval maxsize as longint _
 	) as integer
 
-	if( (maxsize > 0) ) then
-		select case n->class
-		case AST_NODECLASS_TYPEINI_PAD
-			if( n->typeini.ofs + n->typeini.bytes > maxsize ) then
-				return FALSE
-			end if
+	if( maxsize <= 0 ) then return TRUE
 
-		case else
-			if( n->typeini.ofs + n->typeini.bytes > maxsize ) then
-				if( fbPdCheckIsSet( FB_PDCHECK_UPCAST ) ) then
-					errReportWarn( FB_WARNINGMSG_UPCASTDISCARDSINITIALIZER )
-				end if
-				return FALSE
-			end if
-		end select
+	'' Subtract only after checking the offset. Adding byte counts can
+	'' overflow before the bound is tested on a large aggregate.
+	if( (n.typeini.ofs >= 0) andalso (n.typeini.ofs <= maxsize) andalso _
+	    (n.typeini.bytes >= 0) andalso (n.typeini.bytes <= maxsize - n.typeini.ofs) ) then
+		return TRUE
 	end if
-
-	return TRUE
+	if( (n.class <> AST_NODECLASS_TYPEINI_PAD) andalso fbPdCheckIsSet( FB_PDCHECK_UPCAST ) ) then
+		errReportWarn( FB_WARNINGMSG_UPCASTDISCARDSINITIALIZER )
+	end if
+	return FALSE
 end function
 
 
@@ -837,7 +838,7 @@ function astTypeIniFlush overload _
 		select case( n->class )
 		'' Write the given initializer expression to the given offset in the target
 		case AST_NODECLASS_TYPEINI_ASSIGN
-			if( hAstCheckTypeIniAssignment( n, maxsize) ) then
+			if( hAstCheckTypeIniAssignment( *n, maxsize ) ) then
 				if( n->sym ) then
 					'' Field?
 					if( symbIsField( n->sym ) ) then
@@ -865,7 +866,7 @@ function astTypeIniFlush overload _
 
 		'' Clear the given amount of bytes at the given offset in the target
 		case AST_NODECLASS_TYPEINI_PAD
-			if( hAstCheckTypeIniAssignment( n, maxsize) ) then
+			if( hAstCheckTypeIniAssignment( *n, maxsize ) ) then
 				l = astBuildDerefAddrOf( astCloneTree( target ), n->typeini.ofs, n->dtype, n->subtype )
 				l = astNewMEM( AST_OP_MEMFILL, l, astNewCONSTi( n->typeini.bytes ) )
 				t = astNewLINK( t, l, AST_LINK_RETURN_NONE )
@@ -874,7 +875,7 @@ function astTypeIniFlush overload _
 		'' Use the given CALL (and its ARGs) as-is, but insert the byref instance argument,
 		'' pointing to the given offset in the target
 		case AST_NODECLASS_TYPEINI_CTORCALL
-			if( hAstCheckTypeIniAssignment( n, maxsize) ) then
+			if( hAstCheckTypeIniAssignment( *n, maxsize ) ) then
 				l = astBuildDerefAddrOf( astCloneTree( target ), n->typeini.ofs, n->dtype, n->subtype, n->sym )
 
 				l = astPatchCtorCall( n->l, l )
@@ -883,7 +884,7 @@ function astTypeIniFlush overload _
 
 		'' Build constructor calls for an array of elements
 		case AST_NODECLASS_TYPEINI_CTORLIST
-			t = hCallCtorList( t, n, target )
+			t = hCallCtorList( t, *n, target )
 
 		case AST_NODECLASS_TYPEINI_SCOPEINI
 			scoped += 1
@@ -918,11 +919,11 @@ function astTypeIniFlush overload _
 	function = astTypeIniFlush( astNewVAR( target ), initree, update_typeinicount, assignoptions )
 end function
 
-private sub hFlushExprStatic( byval n as ASTNODE ptr, byval basesym as FBSYMBOL ptr )
-	fbSemanticModelStringInitializerCopy(n, TRUE)
+private sub hFlushExprStatic( byref n as ASTNODE, byval basesym as FBSYMBOL ptr )
+	fbSemanticModelStringInitializerCopy(@n, TRUE)
 	'' Get lhs symbol: maybe a field (in case of TYPEINI_ASSIGN in a struct),
 	'' or the basesym (in case of TYPEINI_ASSIGN to global var).
-	var sym = n->sym
+	var sym = n.sym
 	if( sym = NULL ) then
 		sym = basesym
 	end if
@@ -937,7 +938,7 @@ private sub hFlushExprStatic( byval n as ASTNODE ptr, byval basesym as FBSYMBOL 
 	end if
 
 	'' Get rhs expression
-	var expr = n->l
+	var expr = n.l
 	var edtype = astGetDataType( expr )
 
 	dim as FBSYMBOL ptr litsym = NULL
@@ -958,8 +959,8 @@ private sub hFlushExprStatic( byval n as ASTNODE ptr, byval basesym as FBSYMBOL 
 				dim as longint high_word = iif( _
 					typeIsSigned( astGetFullType( source_expr ) ) andalso (value < 0), -1, 0 )
 				irEmitVARINI128( sym, value, high_word )
-				astDelTree( n->l )
-				n->l = NULL
+				astDelTree( n.l )
+				n.l = NULL
 				exit sub
 			end if
 		end if
@@ -1038,8 +1039,8 @@ private sub hFlushExprStatic( byval n as ASTNODE ptr, byval basesym as FBSYMBOL 
 		end if
 	end if
 
-	astDelTree( n->l )
-	n->l = NULL
+	astDelTree( n.l )
+	n.l = NULL
 end sub
 
 sub astLoadStaticInitializer _
@@ -1050,7 +1051,10 @@ sub astLoadStaticInitializer _
 
 	dim as ASTNODE ptr n = any, nxt = any
 
-	assert( astIsTYPEINI( tree ) )
+	if( (tree = NULL) orelse (basesym = NULL) orelse (astIsTYPEINI( tree ) = FALSE) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	irEmitVARINIBEGIN( basesym )
 
@@ -1069,7 +1073,7 @@ sub astLoadStaticInitializer _
 			irEmitVARINISCOPEEND( )
 
 		case else
-			hFlushExprStatic( n, basesym )
+			hFlushExprStatic( *n, basesym )
 		end select
 
 		astDelNode( n )
@@ -1094,32 +1098,26 @@ private function hExprIsConst( byval n as ASTNODE ptr ) as integer
 	end if
 
 	var expr = n->l
+	if( expr = NULL ) then return FALSE
 
 	'' Expression must be:
 	'' - constant, or
 	'' - address-of global, or
 	'' - conversion of address of global
 	'' to be usable in global initializer.
-	'' we should not need to worry about conversions / castings of contants
+	'' we should not need to worry about conversions / castings of constants
 	'' because they should have been constant folded by now.
 
 	select case( expr->class )
 	case AST_NODECLASS_OFFSET, AST_NODECLASS_CONST
 		return TRUE
 	case AST_NODECLASS_CONV
-		'' allow conversion of OFFSET's
-		while( expr )
-			select case( expr->class )
-			case AST_NODECLASS_CONV
-				exit select
-			case AST_NODECLASS_OFFSET
-				return TRUE
-			case else
-				exit while
-			end select
+		'' A chain of casts is constant only when it ends in an address.
+		do
 			expr = expr->l
-		wend
-		return FALSE
+			if( expr = NULL ) then return FALSE
+		loop while( expr->class = AST_NODECLASS_CONV )
+		return (expr->class = AST_NODECLASS_OFFSET)
 	end select
 
 	'' Or a string literal, for a global string.
@@ -1156,9 +1154,11 @@ function astTypeIniUsesLocals _
 		byval n as ASTNODE ptr, _
 		byval ignoreattrib as integer _
 	) as integer
+	dim as ASTNODE ptr current
 
 	if( n = NULL ) then
-		return FALSE
+		function = FALSE
+		exit function
 	end if
 
 	#if __FB_DEBUG__
@@ -1185,28 +1185,43 @@ function astTypeIniUsesLocals _
 	'' this function because they stay in the scope where they are found
 	'' and thus can use as many locals as they want.
 
-	if( astIsVAR( n ) ) then
-		'' ignoreattrib = the "good" attributes that should be allowed,
-		'' i.e. don't count as "locals" to this function. If we find
-		'' a LOCAL here, we only report it back to the caller if it
-		'' has none of these attributes.
-		if( symbIsLocal( n->sym ) and _
-			((symbGetAttrib( n->sym ) and ignoreattrib) = 0) ) then
-			return TRUE
+	'' TYPEINI elements are linked through r as a sibling list. Walk that
+	'' list iteratively so large global initializers don't recurse per element.
+	current = n
+	do while( current <> NULL )
+		if( astIsVAR( current ) ) then
+			'' ignoreattrib = the "good" attributes that should be allowed,
+			'' i.e. don't count as "locals" to this function. If we find
+			'' a LOCAL here, we only report it back to the caller if it
+			'' has none of these attributes.
+			if( symbIsLocal( current->sym ) and _
+				((symbGetAttrib( current->sym ) and ignoreattrib) = 0) ) then
+				function = TRUE
+				exit function
+			end if
 		end if
-	end if
 
-	#if __FB_DEBUG__
-		reclevel += 1
-	#endif
+		#if __FB_DEBUG__
+			reclevel += 1
+		#endif
 
-	'' walk
-	function = astTypeIniUsesLocals( n->l, ignoreattrib ) or _
-			astTypeIniUsesLocals( n->r, ignoreattrib )
+		if( (current->l <> NULL) and _
+			astTypeIniUsesLocals( current->l, ignoreattrib ) ) then
+			#if __FB_DEBUG__
+				reclevel -= 1
+			#endif
+			function = TRUE
+			exit function
+		end if
 
-	#if __FB_DEBUG__
-		reclevel -= 1
-	#endif
+		#if __FB_DEBUG__
+			reclevel -= 1
+		#endif
+
+		current = current->r
+	loop
+
+	function = FALSE
 end function
 
 private function hWalk _
@@ -1321,7 +1336,7 @@ function astTypeIniUpdate( byval tree as ASTNODE ptr ) as ASTNODE ptr
 	'' be executed before the tree which accesses that temp var. The LINK
 	'' as a whole should still return the result of the tree though, so that
 	'' astTypeIniUpdate() can be used in the middle of an expression.
-	function = astNewLINK( tempvarinitcode, treeparent.l, AST_LINK_RETURN_RIGHT )
+	return astNewLINK( tempvarinitcode, treeparent.l, AST_LINK_RETURN_RIGHT )
 end function
 
 '' Duplicates a TYPEINI initializer into the current context. The cloned TYPEINI
@@ -1344,31 +1359,22 @@ end function
 '' If it's only a TYPEINI_ASSIGN, and not for an UDT with a single field,
 '' then just remove the TYPEINI( TYPEINI_ASSIGN( foo ) ) and return only foo.
 function astTypeIniTryRemove( byval tree as ASTNODE ptr ) as ASTNODE ptr
+	if( tree = NULL ) then return NULL
 	assert( astIsTYPEINI( tree ) )
 
-	function = tree
+	'' Only a single assignment of exactly the aggregate type can replace
+	'' the tree. An empty initializer or a field assignment must keep it.
+	var item = tree->l
+	if( (item = NULL) orelse (item->r <> NULL) ) then return tree
+	if( (item->class <> AST_NODECLASS_TYPEINI_ASSIGN) orelse (item->l = NULL) ) then return tree
+	if( (astGetDataType( tree ) <> astGetDataType( item )) orelse _
+	    (tree->subtype <> item->subtype) ) then return tree
 
-	'' More than one node?
-	if( tree->l->r ) then
-		exit function
-	end if
-
-	'' First node is not a TYPEINI_ASSIGN?
-	if( tree->l->class <> AST_NODECLASS_TYPEINI_ASSIGN ) then
-		exit function
-	end if
-
-	'' Not the same type (detects the case when the TYPEINI is for an UDT,
-	'' and the first TYPEINI_ASSIGN is for the first field)
-	if( (astGetDataType( tree ) <> astGetDataType( tree->l )) or _
-		(tree->subtype <> tree->l->subtype) ) then
-		exit function
-	end if
-
-	function = tree->l->l
-	astDelNode( tree->l )
+	var expr = item->l
+	astDelNode( item )
 	astDelNode( tree )
 	ast.typeinicount -= 1
+	return expr
 end function
 
 '' For deleting param/var/field initializer TYPEINIs and their temp scope

@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - C wide-string calls
 '' File: backend/c/c-wide-libc.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Preserve BASIC pointer alignment when calling native wide-string APIs.
 '' Responsibilities: Validate libc signatures and emit checked native/byte-copy paths.
 '' This file intentionally does NOT contain: Procedure-address changes or locale conversion.

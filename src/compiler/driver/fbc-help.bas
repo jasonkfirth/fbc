@@ -191,9 +191,9 @@ end sub
 sub fbcDriverPrintVersion( byval verbose as integer )
 	dim as string config
 	dim as string version = FB_VERSION
-	if( FB_REV > 0 ) then
+	#if FB_REV > 0
 		version += "-" + str(FB_REV)
-	end if
+	#endif
 
 	print "FreeBASIC Compiler - Version " + version + _
 		" (" + FB_BUILD_DATE_ISO + "), built for " + fbGetHostId( ) + " (" & fbGetHostBits( ) & "bit)"
@@ -213,12 +213,12 @@ sub fbcDriverPrintVersion( byval verbose as integer )
 
 	if( verbose ) then
 		fbcPrintTargetInfo( )
-		if( FB_BUILD_SHA1 > "" ) then
+		#if FB_BUILD_SHA1 > ""
 			print "source sha-1: " & FB_BUILD_SHA1
-		end if
-		if( FB_BUILD_FORK_ID > "" ) then
+		#endif
+		#if FB_BUILD_FORK_ID > ""
 			print "fbc fork id:  " & FB_BUILD_FORK_ID
-		end if
+		#endif
 	end if
 end sub
 

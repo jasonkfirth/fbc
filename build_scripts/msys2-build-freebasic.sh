@@ -9,6 +9,14 @@ trap 'echo "ERROR: failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 # Build a self-contained Windows FreeBASIC distribution from MSYS2.
 # Produces a desktop win32/win64 package tree and a separate Windows ARM64
 # package tree, each with its own .zip archive and NSIS installer.
+#
+# Responsibilities:
+#   Build each requested target, stage its runtime libraries, and create the
+#   corresponding standalone distribution, ZIP archive, and NSIS installer.
+#   Verify that each package contains both required sfxlib archives.
+#
+# This script does not contain:
+#   FreeBASIC compiler or runtime implementation code.
 ##############################################################################
 
 SELF_DIR="$(CDPATH='' cd -- "$(dirname "$0")" && pwd)"
@@ -69,7 +77,9 @@ Options:
 Environment:
   BUILDROOT           Temporary build root (default: <repo>/.build-msys2)
   OUT                 Output directory (default: <repo>/out/mingw32)
+  WIN64_TOOLCHAIN_ROOT Optional MSYS2 toolchain root for Win64 (default: /mingw64)
   HOST_FBC_ROOT       Optional existing FreeBASIC install used as host compiler fallback
+  RSYNC               Optional path to a working rsync executable
   NSIS_EXE            Explicit makensis path (default: /mingw64/bin/makensis.exe)
   SOURCE_SYNC_EXTRA_EXCLUDES
                        Optional space-separated rsync exclude patterns for local scratch trees
@@ -192,8 +202,8 @@ copy_tree() {
 	local src="$1"
 	local dst="$2"
 	mkdir -p "$dst"
-	if have rsync; then
-		run rsync -a "$src/" "$dst/"
+	if have "$RSYNC"; then
+		run "$RSYNC" -a "$src/" "$dst/"
 	else
 		run cp -a "$src"/. "$dst/"
 	fi
@@ -202,8 +212,8 @@ copy_tree() {
 copy_examples_tree() {
 	local dst="$1"
 	mkdir -p "$dst"
-	if have rsync; then
-		run rsync -a --delete --delete-excluded --prune-empty-dirs \
+	if have "$RSYNC"; then
+		run "$RSYNC" -a --delete --delete-excluded --prune-empty-dirs \
 			--exclude-from "$ROOT/mk/example-copy-excludes.rsync" \
 			"$ROOT/examples/" "$dst/"
 	else
@@ -327,6 +337,17 @@ copy_distribution_common_content() {
 	write_platform_package_notes "$package_root"
 }
 
+assert_sfxlib_archives() {
+	local package_root="$1"
+	local arch="$2"
+	local archive
+
+	for archive in libsfx.a libsfxmt.a; do
+		[ -s "$package_root/lib/$arch/$archive" ] ||
+			fail "missing required $arch sfxlib archive: $package_root/lib/$arch/$archive"
+	done
+}
+
 sync_source_tree() {
 	local dst="$1"
 	local extra_exclude
@@ -338,14 +359,14 @@ sync_source_tree() {
 	done
 
 	mkdir -p "$dst"
-	if have rsync; then
-		run rsync -a --delete --delete-excluded --prune-empty-dirs \
+	if have "$RSYNC"; then
+		run "$RSYNC" -a --delete --delete-excluded --prune-empty-dirs \
 			--exclude-from "$ROOT/mk/source-copy-excludes.rsync" \
 			"${rsync_excludes[@]}" \
 			"$@" \
 			"$ROOT/" "$dst/"
 	else
-		fail "rsync is required to create isolated worktrees"
+		fail "working rsync executable not found: $RSYNC"
 	fi
 }
 
@@ -480,12 +501,13 @@ if [ -n "$HOST_FBC_ROOT" ]; then
 fi
 
 MINGW32_ROOT="/mingw32"
-MINGW64_ROOT="/mingw64"
+MINGW64_ROOT="${WIN64_TOOLCHAIN_ROOT:-/mingw64}"
 CLANGARM64_ROOT="/clangarm64"
 TRIPLET32="i686-w64-mingw32"
 TRIPLET64="x86_64-w64-mingw32"
 TRIPLETARM64="aarch64-w64-mingw32"
-NSIS_EXE="${NSIS_EXE:-$MINGW64_ROOT/bin/makensis.exe}"
+NSIS_EXE="${NSIS_EXE:-/mingw64/bin/makensis.exe}"
+RSYNC="${RSYNC:-rsync}"
 
 mkdir -p "$WORKROOT" "$STAGEROOT" "$DISTROOT_BASE" "$TMPROOT" "$OUT"
 TMPDIR="$TMPROOT"
@@ -510,7 +532,9 @@ trap cleanup EXIT
 install_dependencies() {
 	local msys_packages=(
 		base-devel
+		bzip2
 		coreutils
+		curl
 		make
 		tar
 		xz
@@ -518,6 +542,7 @@ install_dependencies() {
 		zip
 		rsync
 		dos2unix
+		zstd
 		mingw-w64-x86_64-nsis
 	)
 	local mingw_suffixes=(
@@ -998,6 +1023,91 @@ copy_arch_toolchain() {
 	assert_no_stale_crt_import_libs "$package_root/lib/$arch"
 }
 
+fetch_regex_archive() {
+	local url="$1" archive="$2" digest="$3"
+	if [ ! -f "$archive" ]; then
+		run curl --ca-native --fail --location --silent --show-error --retry 3 \
+			"$url" -o "$archive.part"
+		printf '%s  %s\n' "$digest" "$archive.part" | sha256sum --check --status ||
+			fail "checksum mismatch for $archive"
+		mv -f "$archive.part" "$archive"
+	fi
+	printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --status ||
+		fail "checksum mismatch for $archive"
+}
+
+build_desktop_pcre() {
+	local arch="$1" mingw_root="$2" triplet="$3"
+	local archive="$TMPROOT/pcre-8.45.tar.bz2"
+	local source="$WORKROOT/pcre-8.45"
+	local build="$WORKROOT/pcre-$arch"
+
+	# MSYS2's PCRE binaries omit the JIT entry points from pcre.h.
+	# Build all three widths so every public function can link.
+	msg "Building $arch PCRE 8.45 with JIT"
+	fetch_regex_archive "https://ftp.exim.org/pub/pcre/pcre-8.45.tar.bz2" "$archive" \
+		4dae6fdcd2bb0bb6c37b5f97c33c2be954da743985369cddac3546e3218bffb8
+	mkdir -p "$source" "$build"
+	run tar -xjf "$archive" -C "$source" --strip-components=1
+	(
+		cd "$build"
+		export PATH="$mingw_root/bin:$PATH"
+		export CC=gcc
+		run "$source/configure" --build="$TRIPLET64" --host="$triplet" \
+			--enable-shared --enable-static --enable-pcre16 --enable-pcre32 \
+			--enable-jit --enable-utf --enable-unicode-properties --disable-cpp
+		run make -j"$JOBS" libpcre.la libpcre16.la libpcre32.la libpcreposix.la
+	)
+	stage_desktop_pcre "$arch" "$triplet" "$source" "$build"
+}
+
+stage_desktop_pcre() {
+	local arch="$1" triplet="$2" source="$3" build="$4"
+	local lib
+	for lib in pcre pcre16 pcre32 pcreposix; do
+		cp -a "$build/.libs/lib$lib.a" "$build/.libs/lib$lib.dll.a" "$DISTROOT/lib/$arch/"
+	done
+	cp -a "$build/.libs/libpcre-1.dll" "$build/.libs/libpcre16-0.dll" \
+		"$build/.libs/libpcre32-0.dll" "$build/.libs/libpcreposix-0.dll" "$DISTROOT/bin/$arch/"
+	cp -a "$build/pcre.h" "$source/pcreposix.h" "$DISTROOT/bin/$triplet/include/"
+	mkdir -p "$DISTROOT/doc/licenses/pcre"
+	cp -a "$source/LICENCE" "$DISTROOT/doc/licenses/pcre/"
+}
+
+bundle_desktop_tre() {
+	local arch="$1" triplet="$2"
+	local sdk="$TMPROOT/tre-$arch"
+	local repo cpu archive digest
+
+	case "$arch" in
+		win32)
+			repo=mingw32
+			cpu=i686
+			digest=f1b8e34f218d466345fb385dff772ad2cfc13164a8ba99f2b51536f3da84b17a
+			;;
+		win64)
+			repo=mingw64
+			cpu=x86_64
+			digest=c4051508d063258e1e02dd29615edb7d73c5c5f582ae42795fdd92e7ddce506b
+			;;
+		*) fail "unsupported desktop regex SDK target: $arch" ;;
+	esac
+
+	msg "Bundling $arch TRE 0.9.0"
+	archive="$TMPROOT/mingw-w64-$cpu-libtre-0.9.0-2-any.pkg.tar.zst"
+	fetch_regex_archive "https://repo.msys2.org/mingw/$repo/${archive##*/}" "$archive" "$digest"
+	mkdir -p "$sdk"
+	run tar --zstd -xf "$archive" -C "$sdk" --strip-components=1 \
+		"$repo/lib/libtre.a" "$repo/lib/libtre.dll.a" "$repo/bin/libtre-5.dll" \
+		"$repo/include/tre/tre.h" "$repo/include/tre/regex.h" "$repo/include/tre/tre-config.h" \
+		"$repo/share/licenses/libtre/LICENSE"
+	cp -a "$sdk/lib/." "$DISTROOT/lib/$arch/"
+	cp -a "$sdk/bin/." "$DISTROOT/bin/$arch/"
+	cp -a "$sdk/include/." "$DISTROOT/bin/$triplet/include/"
+	mkdir -p "$DISTROOT/doc/licenses"
+	cp -a "$sdk/share/licenses/." "$DISTROOT/doc/licenses/"
+}
+
 write_platform_package_notes() {
 	local package_root="${1:-$DISTROOT}"
 
@@ -1075,6 +1185,13 @@ assemble_distribution() {
 	msg "Merging staged FreeBASIC runtime libraries"
 	copy_dir_files "$win32_stage/lib/win32" "$DISTROOT/lib/win32"
 	copy_dir_files "$win64_stage/lib/win64" "$DISTROOT/lib/win64"
+	assert_sfxlib_archives "$DISTROOT" win32
+	assert_sfxlib_archives "$DISTROOT" win64
+	# The matching DLLs, archives and headers supersede the legacy overlay.
+	build_desktop_pcre win32 "$MINGW32_ROOT" "$TRIPLET32"
+	build_desktop_pcre win64 "$MINGW64_ROOT" "$TRIPLET64"
+	bundle_desktop_tre win32 "$TRIPLET32"
+	bundle_desktop_tre win64 "$TRIPLET64"
 	remove_stale_crt_import_libs "$DISTROOT/lib/win32"
 	remove_stale_crt_import_libs "$DISTROOT/lib/win64"
 	assert_no_stale_crt_import_libs "$DISTROOT/lib/win32"
@@ -1095,6 +1212,7 @@ assemble_distribution() {
 
 		msg "Merging staged FreeBASIC ARM64 runtime libraries"
 		copy_dir_files "$winarm64_stage/lib/win32-aarch64" "$ARM64_DISTROOT/lib/win32-aarch64"
+		assert_sfxlib_archives "$ARM64_DISTROOT" win32-aarch64
 		remove_stale_crt_import_libs "$ARM64_DISTROOT/lib/win32-aarch64"
 		assert_no_stale_crt_import_libs "$ARM64_DISTROOT/lib/win32-aarch64"
 
@@ -1125,6 +1243,7 @@ assemble_arm64_distribution() {
 
 	msg "Merging staged FreeBASIC ARM64 runtime libraries"
 	copy_dir_files "$winarm64_stage/lib/win32-aarch64" "$ARM64_DISTROOT/lib/win32-aarch64"
+	assert_sfxlib_archives "$ARM64_DISTROOT" win32-aarch64
 	remove_stale_crt_import_libs "$ARM64_DISTROOT/lib/win32-aarch64"
 	assert_no_stale_crt_import_libs "$ARM64_DISTROOT/lib/win32-aarch64"
 
@@ -1457,6 +1576,15 @@ EOF
 
 		run "$DISTROOT/fbc32.exe" "$validate_dir/hello.bas" -x "$validate_dir/hello32.exe"
 		[ "$("$validate_dir/hello32.exe")" = "FreeBASIC package test OK" ] || fail "packaged fbc32.exe produced bad output"
+
+		local bits regex_exe
+		cp "$ROOT/tests/bindings/windows-regex-package.bas" "$validate_dir/"
+		for bits in 32 64; do
+			regex_exe="$validate_dir/regex$bits.exe"
+			run "$DISTROOT/fbc$bits.exe" "$validate_dir/windows-regex-package.bas" -w all -x "$regex_exe"
+			[ "$(PATH="$DISTROOT/bin/win$bits:$PATH" "$regex_exe")" = "REGEX_PACKAGE=PASS" ] ||
+				fail "packaged Win$bits PCRE/TRE smoke test failed"
+		done
 	fi
 
 	if [ -f "$ARM64_DISTROOT/fbcarm64.exe" ]; then

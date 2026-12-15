@@ -2,6 +2,7 @@
 '' -----------------------------------------
 ''
 '' File: backend/llvm/ir-llvm-abi.bi
+'' Private implementation include for ir-llvm.bas.
 ''
 '' Purpose:
 ''
@@ -32,6 +33,15 @@ const LLVM_SYSV_EIGHTBYTE_BYTES = 8
 const LLVM_SYSV_RESULT_PARTS = 2
 const LLVM_SYSV_SMALL_RESULT_BYTES = LLVM_SYSV_EIGHTBYTE_BYTES * LLVM_SYSV_RESULT_PARTS
 const LLVM_BITS_PER_BYTE = 8
+
+'' The System V x86-64 register save area starts with the integer
+'' arguments. The vector slots immediately follow that first block.
+const LLVM_SYSV_GP_COUNT = 6
+const LLVM_SYSV_FP_COUNT = 8
+const LLVM_SYSV_FP_SLOT_BYTES = 16
+const LLVM_SYSV_GP_END = LLVM_SYSV_GP_COUNT * LLVM_SYSV_EIGHTBYTE_BYTES
+const LLVM_SYSV_FP_END = LLVM_SYSV_GP_END + LLVM_SYSV_FP_COUNT * LLVM_SYSV_FP_SLOT_BYTES
+const LLVM_SYSV_MAX_STACK_ALIGNMENT = 16
 
 enum LLVMSYSVRESULTCLASS
 	LLVM_SYSV_NO_CLASS
@@ -131,7 +141,7 @@ private function hIsMemoryByval _
 	'' a stack copy at the C boundary. A bare LLVM struct value has a different
 	'' register allocation contract, even when BASIC-only calls appear to work.
 	'' Non-trivial BASIC values already have pointer real types and are excluded.
-	return (subtype->lgt > 16)
+	return (subtype->lgt > LLVM_SYSV_SMALL_RESULT_BYTES)
 end function
 
 private function hIsCLongDoubleType _
@@ -328,7 +338,7 @@ private function hGetSystemVStructRegisterCounts _
 	integer_count = 0
 	floating_count = 0
 	if( subtype = NULL ) then return FALSE
-	if( (subtype->lgt <= 0) or (subtype->lgt > 16) ) then return FALSE
+	if( (subtype->lgt <= 0) or (subtype->lgt > LLVM_SYSV_SMALL_RESULT_BYTES) ) then return FALSE
 
 	select case as const hGetMagicStructNumber( subtype )
 	case KSTRUCT_R
@@ -337,10 +347,7 @@ private function hGetSystemVStructRegisterCounts _
 		floating_count = 1
 	case KSTRUCT_RR
 		integer_count = 2
-	case KSTRUCT_RX
-		integer_count = 1
-		floating_count = 1
-	case KSTRUCT_XR
+	case KSTRUCT_RX, KSTRUCT_XR
 		integer_count = 1
 		floating_count = 1
 	case KSTRUCT_XX
@@ -360,12 +367,12 @@ private sub hGetSystemVArgumentRegisterCounts _
 	integer_count = 0
 	floating_count = 0
 	if( typeGetDtAndPtrOnly( dtype ) = FB_DATATYPE_STRUCT ) then
-		if( (mode = FB_PARAMMODE_BYVAL) or (mode = FB_PARAMMODE_VARARG) ) then
+		if( (mode = FB_PARAMMODE_BYVAL) orelse (mode = FB_PARAMMODE_VARARG) ) then
 			if( symbIsBuiltinVaListType( dtype, subtype ) ) then
 				integer_count = 1
-			elseif( hGetSystemVStructRegisterCounts( _
-			        subtype, integer_count, floating_count ) = FALSE ) then
-				'' Memory-class aggregates do not consume argument registers.
+			else
+				'' The query initializes both counts to zero for memory arguments.
+				hGetSystemVStructRegisterCounts( subtype, integer_count, floating_count )
 			end if
 		else
 			'' BYREF and BYDESC parameters cross the call boundary as pointers.
@@ -381,7 +388,7 @@ end sub
 private function hMemoryByvalAlignment( byval subtype as FBSYMBOL ptr ) as integer
 	'' System V rounds stack aggregate alignment up to eight bytes.
 	var align = subtype->udt.natalign
-	if( align < 8 ) then align = 8
+	if( align < LLVM_SYSV_EIGHTBYTE_BYTES ) then align = LLVM_SYSV_EIGHTBYTE_BYTES
 	return align
 end function
 

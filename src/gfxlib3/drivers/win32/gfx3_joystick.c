@@ -159,6 +159,20 @@ static int joystick_get_capabilities(UINT_PTR native_id,
 	return query_result == JOYERR_NOERROR;
 }
 
+static void joystick_mark_unavailable(UINT_PTR native_id)
+{
+	FB_GFX3_WIN32_JOYSTICK_CAPS_CACHE *cache;
+
+	if (native_id >= 16u)
+		return;
+	cache = &joystick_caps_cache[native_id];
+	AcquireSRWLockExclusive(&joystick_caps_lock);
+	cache->checked_milliseconds = GetTickCount64();
+	cache->known = TRUE;
+	cache->available = FALSE;
+	ReleaseSRWLockExclusive(&joystick_caps_lock);
+}
+
 /* ------------------------------------------------------------------------- */
 /* gfxlib2-compatible WinMM query                                           */
 /* ------------------------------------------------------------------------- */
@@ -190,8 +204,11 @@ int fb_gfx3_platform_joystick_get(int id, ssize_t *buttons, float *axis1,
 	memset(&information, 0, sizeof(information));
 	information.dwSize = sizeof(information);
 	information.dwFlags = JOY_RETURNALL;
-	if (joystick_api.get_position(native_id, &information) != JOYERR_NOERROR)
+	if (joystick_api.get_position(native_id, &information) != JOYERR_NOERROR) {
+		/* Avoid querying a removed device every frame; probe again within a second. */
+		joystick_mark_unavailable(native_id);
 		return FB_GFX3_UNSUPPORTED;
+	}
 	if (buttons != NULL)
 		*buttons = (ssize_t)information.dwButtons;
 	if (axis1 != NULL)

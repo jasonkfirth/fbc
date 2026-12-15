@@ -130,6 +130,233 @@ def check_i386_clongdouble_abi(root: Path, fbc: Path, working: Path,
     return 0
 
 
+def check_x86_vectorize(root: Path, compiler_args: list[str], working: Path) -> int:
+    """A skipped assignment or a different opcode cannot be a second lane."""
+    source = root / "tests/compiler-support/x86-vectorize.bas"
+    for level in (1, 2):
+        assembly = working / "vectorize.asm"
+        result = subprocess.run(
+            [*compiler_args, "-target", "win32", "-gen", "gas", "-fpu", "sse",
+             "-vec", str(level), "-r", str(source), "-o", str(assembly)],
+            cwd=working, text=True, capture_output=True, timeout=60)
+        if result.returncode:
+            print(result.stdout + result.stderr)
+            return 1
+        text = assembly.read_text(encoding="utf-8").lower()
+        for name, expected in (("mixed", ["addss", "subss"]),
+                               ("crossing", ["addss", "addss"]),
+                               ("pair", ["addps"]), ("four", ["addps"]),
+                               ("doubles", ["addpd"])):
+            procedure = re.search(rf"^_{name}@\d+:\s*(.*?)^ret\b", text, re.M | re.S)
+            if not procedure:
+                print(f"Missing Win32 procedure {name}")
+                return 1
+            body = procedure.group(1)
+            actual = re.findall(r"^\s*((?:add|sub)[ps][sd])\b", body, re.M)
+            if actual != expected or (name == "four" and "movups" not in body):
+                print(f"Unexpected -vec {level} output for {name}\n{body}")
+                return 1
+    print("X86_VECTORIZE_PASS levels=2 cases=10")
+    return 0
+
+
+def check_gas64_registers(root: Path, compiler_args: list[str], working: Path) -> int:
+    """Run the emitted-text decoder with the real register table bounds."""
+    source = (root / "src/compiler/backend/gas64/ir-gas64.bas").read_text(encoding="utf-8")
+    sections = [
+        r"^#define KREGFREE\b.*?^#define KNOTFOUND[^\n]*",
+        r"^enum KREG\b.*?^end enum",
+        r"^dim shared as integer +reghandle\([^\n]*",
+        r"^dim shared as const zstring ptr regstrq\([^\n]*",
+        r"^#define KMOV\b.*?^private sub reg_freeable\b.*?^end sub",
+    ]
+    with (working / "gas64-decoder.bi").open("w", encoding="utf-8") as header:
+        print("'' Project: FreeBASIC GAS64 optimizer regression\n"
+              "'' File: gas64-decoder.bi\n"
+              "'' Purpose: Test the current decoder and its register bounds.\n"
+              "'' Responsibilities: Use the implementation from ir-gas64.bas.\n"
+              "'' This file intentionally does NOT include the emitter.", file=header)
+        for pattern in sections:
+            match = re.search(pattern, source, re.MULTILINE | re.DOTALL)
+            if not match:
+                raise RuntimeError(f"Missing GAS64 decoder section {pattern}")
+            print(match.group(), file=header)
+        print("'' end of gas64-decoder.bi", file=header)
+
+    executable = working / "registers.exe"
+    for command in ([*compiler_args, "-gen", "gcc", "-exx", "-eassert", "-i", str(working),
+                     "-i", str(root / "inc"),
+                     str(root / "tests/compiler-support/gas64-registers.bas"), "-x", str(executable)],
+                    [str(executable)]):
+        result = subprocess.run(command, cwd=working, text=True, capture_output=True, timeout=60)
+        if result.returncode:
+            print(result.stdout + result.stderr)
+            return 1
+    print(result.stdout.strip())
+    return 0
+
+
+def check_gas64_absolute_store(root: Path, compiler_args: list[str], working: Path) -> int:
+    """Only generate assembly. The destinations are intentionally unmapped."""
+    source = root / "tests/compiler-support/gas64-absolute-store.bas"
+    for target in ("win64", "linux-x86_64"):
+        assembly = working / ("absolute-store-" + target + ".asm")
+        result = subprocess.run(
+            [*compiler_args, "-target", target, "-gen", "gas64", "-r",
+             str(source), "-o", str(assembly)], cwd=working, text=True,
+            capture_output=True, timeout=60)
+        if result.returncode or "warning 57" not in result.stdout + result.stderr:
+            print(f"GAS64/{target} failed to emit the null store with its warning")
+            print(result.stdout + result.stderr)
+            return 1
+        # RAX transports both memory values and large immediates. A folded
+        # destination must survive those loads in a separate register.
+        code = assembly.read_text(encoding="utf-8").lower()
+        stores = re.findall(r"^mov qword ptr \[(\w+)\], rax$", code, re.M)
+        wide = str(0x1234567812345678)
+        addresses = re.findall(rf"^mov (\w+), {wide}$", code, re.M)
+        if (len(addresses) != 2 or "rax" in addresses or
+                stores != ["0", str(0x12345678), *addresses] or
+                f"mov rax, {0x4545454545454545}" not in code):
+            print(f"GAS64/{target} lost an absolute address or its value\n{code}")
+            return 1
+        # The addresses themselves must enter the copy registers. Loading
+        # [address] here would dereference one of the operands twice.
+        for src, dst, size in ((8, 1, 4), (0x1234432112344321, 0x1111222233334444, 16)):
+            pair = re.search(rf"^mov (r\w+), {src}\nmov (r\w+), {dst}$", code, re.M)
+            if not pair or pair[1] == pair[2] or "rax" in pair.groups():
+                print(f"GAS64/{target} lost a {size}-byte copy address\n{code}")
+                return 1
+            source_reg, dest_reg = pair.groups()
+            if size == 4:
+                moves = [f"mov eax, dword ptr [{source_reg}]", f"mov dword ptr [{dest_reg}], eax"]
+            else:
+                moves = []
+                for offset in (0, 8):
+                    moves.extend((f"mov rax, {offset}[{source_reg}]", f"mov {offset}[{dest_reg}], rax"))
+            if not code[pair.end():].startswith("\n" + "\n".join(moves) + "\n"):
+                print(f"GAS64/{target} changed a {size}-byte absolute copy\n{code}")
+                return 1
+    print("GAS64 folded absolute stores and copies passed")
+    return 0
+
+
+def check_gas64_stack_copy(root: Path, compiler_args: list[str], working: Path) -> int:
+    """Check the Win64 call boundary and the private copy in the callee."""
+    source = root / "tests/compiler-support/gas64-stack-copy.bas"
+    assembly = working / "stack-copy.asm"
+    result = subprocess.run(
+        [*compiler_args, "-target", "win64", "-gen", "gas64", "-r",
+         str(source), "-o", str(assembly)], cwd=working, text=True,
+        capture_output=True, timeout=60)
+    if result.returncode:
+        print(result.stdout + result.stderr)
+        return 1
+    # Each argument register can first hold the source address. The final
+    # LEA before the call must point at the copy, including the two spills.
+    caller, separator, _ = assembly.read_text(encoding="utf-8").lower().partition("call probe")
+    if not separator:
+        print("Missing Win64 call to PROBE")
+        return 1
+    offsets = []
+    for register in ("rcx", "rdx", "r8", "r9", "rax"):
+        addresses = re.findall(rf"^lea {register}, -(\d+)\[rbp\]", caller, re.M)
+        offsets.extend(int(x) for x in addresses[-(2 if register == "rax" else 1):])
+    if len(set(offsets)) != 6 or any(offset % 16 for offset in offsets):
+        print(f"Win64 indirect argument offsets {offsets}")
+        return 1
+
+    target = subprocess.check_output([*compiler_args, "-print", "target"],
+                                     text=True, cwd=working, timeout=30).strip()
+    if target == "win64":
+        executable = working / "stack-copy.exe"
+        for command in ([*compiler_args, "-gen", "gas64", str(source), "-x", str(executable)],
+                        [str(executable)]):
+            result = subprocess.run(command, cwd=working, text=True, capture_output=True, timeout=60)
+            if result.returncode:
+                print(f"Win64 by-value copy failed ({result.returncode})\n{result.stdout}{result.stderr}")
+                return 1
+        print(result.stdout.strip())
+    print(f"Win64 indirect argument offsets passed {offsets}")
+    return 0
+
+
+def check_gas64_varargs(root: Path, compiler_args: list[str], working: Path) -> int:
+    """Check Win64 register arguments with the existing C and BASIC callers."""
+    target = subprocess.check_output([*compiler_args, "-print", "target"],
+                                     cwd=working, text=True, timeout=30).strip()
+    if target != "win64":
+        return 0
+    source = working / "va_cva_aggregate.bas"
+    shutil.copyfile(root / "tests/functions" / source.name, source)
+    driver = root / "tests/bindings/va_cva_aggregate.c"
+    obj = working / "cva-driver.o"
+    executable = working / "cva-aggregate.exe"
+    # The ordinary bmk run uses the default backend. Force GAS64 here so
+    # a caller leaving the home area empty exercises the callee prologue.
+    for command in ([os.environ.get("CC") or "gcc", "-c", str(driver), "-o", str(obj)],
+                    [*compiler_args, "-i", str(root / "inc"), "-gen", "gas64",
+                     str(source), str(obj), "-x", str(executable)],
+                    [str(executable)]):
+        result = subprocess.run(command, cwd=working, text=True, capture_output=True, timeout=60)
+        if result.returncode:
+            print(f"Win64 GAS64 varargs failed ({result.returncode})\n{result.stdout}{result.stderr}")
+            return 1
+    print(result.stdout.strip())
+    return 0 if "CVA_AGGREGATE=PASS" in result.stdout else 1
+
+
+def check_x86_stack_notes(root: Path, compiler_args: list[str], working: Path) -> int:
+    """Check both assemblers independently of the host linker's defaults."""
+    source = root / "tests/compiler-support/gas64-frac-integer.bas"
+    for backend, targets in (
+        ("gas", ("linux-x86", "freebsd-x86", "win32", "darwin-x86", "dos")),
+        ("gas64", ("linux-x86_64", "freebsd-x86_64", "win64", "darwin-x86_64")),
+    ):
+        for target in targets:
+            output = working / (backend + "-stack-" + target + ".asm")
+            emitted = subprocess.run(
+                [*compiler_args, "-r", "-gen", backend, "-target", target,
+                 str(source), "-o", str(output)],
+                cwd=working, text=True, capture_output=True, timeout=60, check=False)
+            if emitted.returncode:
+                print(f"{backend}/{target}: emission failed\n{emitted.stdout}{emitted.stderr}")
+                return 1
+
+            # An empty flag string declares that the object needs no executable stack.
+            notes = [line.strip() for line in output.read_text().splitlines()
+                     if ".note.GNU-stack" in line]
+            expected = []
+            if target.startswith(("linux-", "freebsd-")):
+                expected = ['.section .note.GNU-stack,"",@progbits']
+            if notes != expected:
+                print(f"{backend}/{target}: expected stack directives {expected}, got {notes}")
+                return 1
+    print("GAS and GAS64 stack directives passed")
+    return 0
+
+
+def check_gas64_module_sections(compiler_args: list[str], working: Path) -> int:
+    """A second module needs its own .text even if the first finished in .text."""
+    sources = [working / f"module{n}.bas" for n in (1, 2)]
+    for source in sources:
+        source.write_text(f"sub {source.stem}()\nend sub\n")
+    result = subprocess.run(
+        [*compiler_args, "-r", "-gen", "gas64", "-target", "win64",
+         *(str(source) for source in sources)],
+        cwd=working, text=True, capture_output=True, timeout=60, check=False)
+    if result.returncode:
+        print(f"GAS64 multi-module emission failed\n{result.stdout}{result.stderr}")
+        return 1
+    for source in sources:
+        lines = source.with_suffix(".asm").read_text().splitlines()
+        if not any(line.strip() == ".section .text" for line in lines):
+            print(f"{source.name} has no initial .text section")
+            return 1
+    print("GAS64 module sections passed")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
@@ -241,6 +468,26 @@ def main() -> int:
     ]
     with tempfile.TemporaryDirectory(prefix="fbc-backends-") as temporary:
         working = Path(temporary)
+        stack = subprocess.run(
+            [sys.executable, "-B", str(root / "tests/compiler-support/x86-stack.py"),
+             "--fbc", str(options.fbc.resolve()), "--prefix", str(toolchain_prefix)],
+            cwd=working, timeout=180, check=False)
+        if stack.returncode:
+            return 1
+        if check_x86_vectorize(root, compiler_args, working):
+            return 1
+        if check_gas64_registers(root, compiler_args, working):
+            return 1
+        if check_gas64_absolute_store(root, compiler_args, working):
+            return 1
+        if check_gas64_stack_copy(root, compiler_args, working):
+            return 1
+        if check_gas64_varargs(root, compiler_args, working):
+            return 1
+        if check_x86_stack_notes(root, compiler_args, working):
+            return 1
+        if check_gas64_module_sections(compiler_args, working):
+            return 1
         # GAS64's subsequent copy rewrites must retain the scalar width even
         # when this compiler was built through a different native backend.
         xmm_copies = subprocess.run(

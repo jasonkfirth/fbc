@@ -2,6 +2,7 @@
 '' -----------------------------------------
 ''
 '' File: driver/fbc-files.bas
+'' Ownership: The driver closes each generated source or response file before use.
 ''
 '' Purpose:
 ''
@@ -11,7 +12,7 @@
 ''
 ''     - choose compiler, include, library, and output paths
 ''     - keep temporary files unique and record their cleanup
-''     - write host-compatible linker response files
+''     - write generated source files and linker response files
 ''
 '' This file intentionally does NOT contain:
 ''
@@ -105,7 +106,12 @@ end function
 '' Invocation-private temporary paths
 '' -------------------------------------------------------------------------
 
+'' Keep each component within a DOS 8.3 filename stem. The same
+'' width gives stable object tags on 32-bit and 64-bit hosts.
+const TEMP_TAG_DIGITS = 8
+
 function fbcDriverGetTempFileTag( ) as string
+	const MILLISECONDS_PER_SECOND = 1000.0
 	static as string tag
 
 	if( len( tag ) = 0 ) then
@@ -125,8 +131,8 @@ function fbcDriverGetTempFileTag( ) as string
 		'' the same names.  The timer prevents a later process which reuses an id
 		'' from selecting a stale file left by an interrupted compilation.
 		''
-		tag = ".fbc-" + hex( processid, 8 ) + "-" + _
-			hex( cuint( timer( ) * 1000.0 ), 8 )
+		tag = ".fbc-" + hex( processid, TEMP_TAG_DIGITS ) + "-" + _
+			hex( cuint( timer( ) * MILLISECONDS_PER_SECOND ), TEMP_TAG_DIGITS )
 	end if
 
 	function = tag
@@ -152,7 +158,7 @@ function fbcDriverGetShortTempFileStem _
 		if( volume_separator > 0 ) then directory = left( reference, volume_separator )
 	end if
 	function = directory + _
-		hex( hashHash( strptr( hashinput ) ), 8 )
+		hex( hashHash( strptr( hashinput ) ), TEMP_TAG_DIGITS )
 end function
 
 function fbcDriverCreateFbctinfDirectory( ) as integer
@@ -168,7 +174,8 @@ function fbcDriverCreateFbctinfDirectory( ) as integer
 		dim as string candidatebase = fbcDriverGetTempFileTag( ) + "-ct"
 	#endif
 	dim as string candidate
-	for attempt as integer = 0 to 255
+	const MAX_DIRECTORY_ATTEMPTS = 256
+	for attempt as integer = 0 to MAX_DIRECTORY_ATTEMPTS - 1
 		#ifdef __FB_DOS__
 			dim as string key = "fbctinf" + ltrim( str( attempt ) )
 			candidate = hStripPath( _
@@ -195,31 +202,36 @@ function fbcDriverCreateFbctinfDirectory( ) as integer
 	next
 
 	errReportEx( FB_ERRMSG_FILEACCESSERROR, candidate, -1 )
-	function = FALSE
+	return FALSE
 end function
 
 #ifdef __FB_DOS__
-private sub hUseTemporaryObjfile( byval module as FBCIOFILE ptr, byval sequence as integer )
+private sub hUseTemporaryObjfile( byref module as FBCIOFILE, byval sequence as integer )
 #else
-private sub hUseTemporaryObjfile( byval module as FBCIOFILE ptr )
+private sub hUseTemporaryObjfile( byref module as FBCIOFILE )
 #endif
 
-	if( module->is_custom_objfile ) then
+	if( module.is_custom_objfile ) then
 		exit sub
 	end if
 
-	dim as string extension = hGetFileExt( *module->objfile )
+	if( module.objfile = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+
+	dim as string extension = hGetFileExt( *module.objfile )
 	#ifdef __FB_DOS__
-		*module->objfile = fbcDriverGetShortTempFileStem( _
-			*module->objfile, "object" + ltrim( str( sequence ) ) _
+		*module.objfile = fbcDriverGetShortTempFileStem( _
+			*module.objfile, "object" + ltrim( str( sequence ) ) _
 		) + "." + extension
 	#else
 		if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_AMIGA ) then
-			*module->objfile = fbcDriverGetShortTempFileStem( _
-				*module->objfile, "object" _
+			*module.objfile = fbcDriverGetShortTempFileStem( _
+				*module.objfile, "object" _
 			) + "." + extension
 		else
-			*module->objfile = hStripExt( *module->objfile ) + _
+			*module.objfile = hStripExt( *module.objfile ) + _
 				fbcDriverGetTempFileTag( ) + "." + extension
 		end if
 	#endif
@@ -241,10 +253,10 @@ sub fbcDriverUseTemporaryObjfiles( )
 	dim as FBCIOFILE ptr module = listGetHead( @fbc.modules )
 	while( module )
 		#ifdef __FB_DOS__
-			hUseTemporaryObjfile( module, sequence )
+			hUseTemporaryObjfile( *module, sequence )
 			sequence += 1
 		#else
-			hUseTemporaryObjfile( module )
+			hUseTemporaryObjfile( *module )
 		#endif
 		module = listGetNext( module )
 	wend
@@ -252,27 +264,60 @@ sub fbcDriverUseTemporaryObjfiles( )
 	dim as FBCIOFILE ptr rc = listGetHead( @fbc.rcs )
 	while( rc )
 		#ifdef __FB_DOS__
-			hUseTemporaryObjfile( rc, sequence )
+			hUseTemporaryObjfile( *rc, sequence )
 			sequence += 1
 		#else
-			hUseTemporaryObjfile( rc )
+			hUseTemporaryObjfile( *rc )
 		#endif
 		rc = listGetNext( rc )
 	wend
 
 	if( len( fbc.xpm.srcfile ) > 0 ) then
 		#ifdef __FB_DOS__
-			hUseTemporaryObjfile( @fbc.xpm, sequence )
+			hUseTemporaryObjfile( fbc.xpm, sequence )
 		#else
-			hUseTemporaryObjfile( @fbc.xpm )
+			hUseTemporaryObjfile( fbc.xpm )
 		#endif
 	end if
 end sub
 
+'' A generated source file may be empty, as for most archive metadata
+'' modules. PUT reports short writes. CLOSE also flushes the final buffer.
+'' Only register a file for cleanup once we have actually opened it.
+function fbcDriverWriteTemp( byref filename as string, byref contents as string ) as integer
+	var f = freefile( )
+	if( open( filename, for output, as #f ) ) then
+		errReportEx( FB_ERRMSG_FILEACCESSERROR, filename, -1 )
+		return FALSE
+	end if
+
+	dim as long write_error = 0
+	if( len( contents ) > 0 ) then write_error = put( #f, , contents )
+	var close_error = close( #f )
+	if( (write_error <> 0) orelse (close_error <> 0) ) then
+		fbcAddTemp( filename )
+		errReportEx( FB_ERRMSG_FILEACCESSERROR, filename, -1 )
+		return FALSE
+	end if
+
+	if( fbc.keepasm = FALSE ) then fbcAddTemp( filename )
+	return TRUE
+end function
+
 #if defined( __FB_WIN32__ ) or defined( __FB_DOS__ )
+'' The linker and archiver share the legacy cmd.exe command length
+'' limit. Budget for either configured prefix before choosing an @file.
+function fbcDriverExceedsCommandLimit( byval toolnamelen as integer, byref args as const string ) as integer
+	const COMMAND_LIMIT = 2047
+	dim as integer prefixlen = len( fbc.buildprefix )
+#ifndef ENABLE_STANDALONE
+	if( len( fbc.targetprefix ) > prefixlen ) then prefixlen = len( fbc.targetprefix )
+#endif
+	return len( args ) > (COMMAND_LIMIT - prefixlen - toolnamelen)
+end function
+
 function fbcDriverPutLdArgsIntoFile( byref ldcline as string ) as integer
 	dim as string argsfile, ln
-	dim as integer f = any
 
 #ifdef __FB_DOS__
 	'' The short stem hashes the output, command, and per-invocation PID/timer tag.
@@ -284,11 +329,6 @@ function fbcDriverPutLdArgsIntoFile( byref ldcline as string ) as integer
 	argsfile = hStripFilename( fbc.outname ) + _
 		"ldopt" + fbcDriverGetTempFileTag( ) + ".tmp" '' fblint: disable-line FBL760
 #endif
-
-	f = freefile( )
-	if( open( argsfile, for output, as #f ) ) then
-		exit function
-	end if
 
 	''
 	'' MinGW ld (including the MinGW-to-DJGPP cross-compiling ld) treats \
@@ -307,21 +347,16 @@ function fbcDriverPutLdArgsIntoFile( byref ldcline as string ) as integer
 		ln = hReplace( ln, $"\", $"\\" )
 	#endif
 
-	print #f, ln
-
-	close #f
-
-	'' Clean up the @file if -R wasn't given
-	if( fbc.keepasm = FALSE ) then
-		fbcAddTemp( argsfile )
-	end if
+	'' Keep the original command until the file is complete.
+	ln += NEWLINE
+	if( fbcDriverWriteTemp( argsfile, ln ) = FALSE ) then return FALSE
 
 	if( fbc.verbose ) then
 		print "ld options in '" & argsfile & "': ", ldcline
 	end if
 
 	ldcline = "@" + argsfile
-	function = TRUE
+	return TRUE
 end function
 #endif
 

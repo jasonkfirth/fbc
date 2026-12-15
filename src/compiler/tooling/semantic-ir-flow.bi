@@ -15,7 +15,7 @@ declare sub fbSemanticModelIRFlowEnd( byval proc as FBSYMBOL ptr, byval exit_lab
 declare sub fbSemanticModelIRFlowAction( byref kind as const string, byval opcode as integer = 0, _
 	byval label as FBSYMBOL ptr = NULL, byval callee as FBSYMBOL ptr = NULL, _
 	byref role as const string = "", byval argument as longint = 0 )
-declare sub fbSemanticModelIRFlowTable( byval values as ulongint ptr, byval labels as FBSYMBOL ptr ptr, _
+declare sub fbSemanticModelIRFlowTable( byval values as ulongint ptr, byval targets as FBSYMBOL ptr ptr, _
 	byval count as integer, byval fallback as FBSYMBOL ptr, byval bias as ulongint, byval span as ulongint )
 declare sub fbSemanticModelIRFlowAddress( byval sym as FBSYMBOL ptr )
 

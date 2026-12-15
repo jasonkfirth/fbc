@@ -1,5 +1,6 @@
 '' Project: FreeBASIC C backend
 '' File: backend/c/c-array-callbacks.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Adapt typed BASIC element methods to the runtime callback ABI.
 '' Responsibilities: Callback parameter spelling and per-unit C adapters.
 '' This file intentionally does NOT contain: BASIC procedure definitions or runtime layout changes.
@@ -14,11 +15,11 @@ private function hIsArrayCallbackParam _
 	var identifier = hGetCId( proc )
 	select case( identifier )
 	case "fb_ArrayRedimObj", "fb_ArrayRedimPresvObj"
-		return (param_index = 2) or (param_index = 3)
+		return (param_index = 2) orelse (param_index = 3)
 	case "fb_ArrayRedimTo"
-		return (param_index = 3) or (param_index = 4)
+		return (param_index = 3) orelse (param_index = 4)
 	case "fb_ArrayClearObj", "fb_ArrayEraseObj"
-		return (param_index = 1) or (param_index = 2)
+		return (param_index = 1) orelse (param_index = 2)
 	case "fb_ArrayDestructObj"
 		return (param_index = 1)
 	end select

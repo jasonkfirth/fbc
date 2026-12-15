@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - visible mathematical constant inputs
 '' File: tooling/semantic-math-constant-impl.bi
+'' Private implementation include for semantic-macros.bas.
 '' Purpose: Snapshot selected definitions without expanding or executing macros.
 '' Responsibilities: Native token types/values, definition identity and closure.
 '' Ownership: Lexer probes own their copied buffers and always restore the parent.
@@ -8,38 +9,39 @@
 #ifndef __FB_SEMANTIC_MATH_CONSTANT_IMPL_BI__
 #define __FB_SEMANTIC_MATH_CONSTANT_IMPL_BI__
 
-private function hMathConstantValue( byval sym as FBSYMBOL ptr, byref dtype as integer, byref bits as ulongint ) as integer
+private sub hMathConstantValue( byref sym as const FBSYMBOL, byref dtype as integer, byref bits as ulongint )
+	const ASCII_MAX = &h7F
 
 	dtype = 0: bits = 0
 	'' The probe accepts one native floating token, not an expression. In
 	'' particular it cannot execute function-like macros or preprocessor code.
-	if( sym->def.isargless or (sym->def.params <> 0) or (sym->def.dprocz <> NULL) ) then return FALSE
+	if( sym.def.isargless or (sym.def.params <> 0) or (sym.def.dprocz <> NULL) ) then exit sub
 	dim as string buffer_text
 	dim as integer units
-	if( sym->typ = FB_DATATYPE_CHAR ) then
-		if( sym->def.text = NULL ) then return FALSE
-		units = len(*sym->def.text)
-		if( (units = 0) or (units > 1024) ) then return FALSE
-		buffer_text = *sym->def.text
-	elseif( sym->typ = FB_DATATYPE_WCHAR ) then
-		if( sym->def.textw = NULL ) then return FALSE
-		units = len(*sym->def.textw)
-		if( (units = 0) or (units > 1024) ) then return FALSE
+	if( sym.typ = FB_DATATYPE_CHAR ) then
+		if( sym.def.text = NULL ) then exit sub
+		units = len(*sym.def.text)
+		if( (units = 0) orelse (units > FB_MAXNUMSPELLING) ) then exit sub
+		buffer_text = *sym.def.text
+	elseif( sym.typ = FB_DATATYPE_WCHAR ) then
+		if( sym.def.textw = NULL ) then exit sub
+		units = len(*sym.def.textw)
+		if( (units = 0) orelse (units > FB_MAXNUMSPELLING) ) then exit sub
 		'' Numeric syntax is ASCII. Reject non-ASCII units rather than let a
 		'' narrowing conversion change a wide replacement into another token.
 		for position as integer = 1 to units
-			dim as uinteger codeunit = asc(*sym->def.textw, position)
-			if( codeunit > 127 ) then return FALSE
+			dim as uinteger codeunit = asc(*sym.def.textw, position)
+			if( codeunit > ASCII_MAX ) then exit sub
 			buffer_text += chr(codeunit)
 		next
 	else
-		return FALSE
+		exit sub
 	end if
-	buffer_text += chr(10)
+	buffer_text += chr(CHAR_LF)
 	dim as LEX_PROBE_CTX probe
 	lexProbeBegin(probe)
 	with *lex.ctx
-		.currchar = INVALID: .lahdchar1 = INVALID: .lahdchar2 = INVALID
+		.currchar = cuint(INVALID): .lahdchar1 = cuint(INVALID): .lahdchar2 = cuint(INVALID)
 		.k = 0: .reclevel += 1: .macrodepth = 0
 		.semantic_macro_depth = 0: .semantic_eval_origin = 0
 		.deflen = len(buffer_text)
@@ -52,30 +54,28 @@ private function hMathConstantValue( byval sym as FBSYMBOL ptr, byref dtype as i
 	dim as FBTOKEN token, ending
 	dim as integer flags = LEXCHECK_NODEFINE or LEXCHECK_NOSYMBOL or LEXCHECK_NOLINECONT
 	lexNextToken(@token, flags)
-	dim as integer accepted = FALSE
 	if( (token.class = FB_TKCLASS_NUMLITERAL) and (typeGetClass(token.dtype) = FB_DATACLASS_FPOINT) ) then
 		lexNextToken(@ending, flags)
 		if( ending.id = FB_TK_EOL ) then
 			dim as double value = val(token.text)
 			if( token.dtype = FB_DATATYPE_SINGLE ) then
-				dim as single selected = value
-				value = selected
+				'' Round to the declared precision before recording the double bits.
+				value = cdbl(csng(value))
 			end if
-			bits = *cptr(ulongint ptr, @value): dtype = token.dtype
-			accepted = TRUE
+			bits = fbHostFloatBits(value)
+			dtype = token.dtype
 		end if
 	end if
 	lexProbeEnd(probe)
-	return accepted
-
-end function
+end sub
 
 #include once "tooling/semantic-math-catalog-impl.bi"
 
 sub fbSemanticModelMathConstantInputs( byval expression as longint )
 
 	if( (fbSemanticModelFullEnabled() = FALSE) or lex.ctx->semantic_probe or (expression <= 0) ) then exit sub
-	if( semantic_math_constant_count >= 1000000 ) then
+	const MAX_MATH_OBSERVATIONS = 1000000
+	if( semantic_math_constant_count >= MAX_MATH_OBSERVATIONS ) then
 		fbSemanticModelFailAt("mathematical constant observation limit exceeded"): exit sub
 	end if
 	semantic_math_constant_count += 1
@@ -102,7 +102,7 @@ sub fbSemanticModelMathConstantInputs( byval expression as longint )
 		dim as ulongint bits = 0
 		if( sym <> NULL ) then
 			definition = hDefinition(sym)
-			hMathConstantValue(sym, dtype, bits)
+			hMathConstantValue(*sym, dtype, bits)
 		end if
 		definitions(ordinal) = definition: dtypes(ordinal) = dtype: values(ordinal) = bits
 		payload += TABCHAR + fbSemanticModelNumber(definition) + TABCHAR + fbSemanticModelTypeNumber(culng(dtype)) + TABCHAR + hex(bits, 16)

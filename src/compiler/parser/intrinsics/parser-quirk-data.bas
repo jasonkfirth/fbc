@@ -48,8 +48,6 @@ function cDataStmt  _
 		byval tk as FB_TOKEN _
 	) as integer
 
-	function = FALSE
-
 	select case tk
 	'' RESTORE LABEL?
 	case FB_TK_RESTORE
@@ -79,7 +77,7 @@ function cDataStmt  _
 			lexSkipToken( LEXCHECK_POST_SUFFIX )
 		end select
 
-		function = rtlDataRestore( sym, NULL, TRUE, fbSemanticModelCurrentStatement( ) )
+		return rtlDataRestore( sym, NULL, TRUE, fbSemanticModelCurrentStatement( ) )
 
 	'' READ Variable{int|flt|str} (',' Variable{int|flt|str})*
 	case FB_TK_READ
@@ -102,13 +100,13 @@ function cDataStmt  _
 				dim as longint semantic_read = fbSemanticModelDataRead(expr, semantic_ordinal, _
 					semantic_first, semantic_last, semantic_nonphysical, lexGetNonphysicalTokenCount( ))
 				if( rtlDataRead( expr, semantic_read ) = FALSE ) then
-					exit function
+					return FALSE
 				end if
 			end if
 			semantic_ordinal += 1
 		loop while( hMatch( CHAR_COMMA ) )
 
-		function = TRUE
+		return TRUE
 
 	'' DATA literal|constant expr (',' literal|constant expr)*
 	case FB_TK_DATA
@@ -117,7 +115,7 @@ function cDataStmt  _
 			'' allowed?
 			if( cCompStmtIsAllowed( FB_CMPSTMT_MASK_DATA ) = FALSE ) then
 				hSkipStmt( )
-				exit function
+				return FALSE
 			end if
 
 			'' not in module-level?
@@ -174,7 +172,7 @@ function cDataStmt  _
 				else
 					dim as ASTNODE ptr item = astDataStmtStore( tree, expr )
 					if( item = NULL ) then
-						exit function
+						return FALSE
 					end if
 					dim as LEX_LOCATION semantic_last = lexGetLastLocation( )
 					fbSemanticModelDataItem(semantic_group, tree->data.elmts - 1, item, FALSE, _
@@ -242,7 +240,7 @@ function cDataStmt  _
 
 				dim as ASTNODE ptr item = astDataStmtStore( tree, astNewCONSTstr( text ) )
 				if( item = NULL ) then
-					exit function
+					return FALSE
 				end if
 				if( tokens = 0 ) then
 					semantic_last.end_line = semantic_first.start_line
@@ -258,9 +256,10 @@ function cDataStmt  _
 		'' node is unused, the tree will become an initialized static array
 		astDelNode( tree )
 
-		function = TRUE
+		return TRUE
 
 	end select
+	return FALSE
 
 end function
 

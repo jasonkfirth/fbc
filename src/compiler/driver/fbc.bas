@@ -308,7 +308,7 @@ end sub
 	end if
 
 	if( (fbGetOption( FB_COMPOPT_BACKEND ) <> FB_BACKEND_GAS)  and _
-		fbGetOption( FB_COMPOPT_BACKEND ) <> FB_BACKEND_GAS64 ) then
+		(fbGetOption( FB_COMPOPT_BACKEND ) <> FB_BACKEND_GAS64) ) then
 		''
 		'' Compile intermediate .c modules produced by -gen gcc
 		''

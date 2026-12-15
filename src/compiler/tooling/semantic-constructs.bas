@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - semantic source constructs
 '' File: tooling/semantic-constructs.bas
+'' Module state ownership: Module reset releases the statement and compound stacks.
 '' Purpose: Preserve statements and compound extents before their ASTs are flushed.
 '' Responsibilities: Own observation stacks, source extents, and fact associations.
 '' This file intentionally does NOT contain: grammar dispatch or control-flow inference.
@@ -71,6 +72,10 @@ type SEMANTIC_SOURCE_COMPOUND
 end type
 
 const SEMANTIC_CONSTRUCT_MAX_DEPTH = 65536
+const SEMANTIC_CONSTRUCT_INITIAL_DEPTH = 64
+const SEMANTIC_PROC_INITIAL_CAPACITY = 256
+'' The sidecar bounds all procedure symbol identities, including sparse IDs.
+const SEMANTIC_PROC_MAX_ID = 2097152
 '' The model already bounds identities. Keep arm counts within the same
 '' practical range before arithmetic or publication can exceed that range.
 const SEMANTIC_IF_MAX_ITEMS = 2097152
@@ -84,7 +89,7 @@ type SEMANTIC_RESULT_COUNTS
 	results as longint
 	exits as longint
 end type
-dim shared as SEMANTIC_RESULT_COUNTS semantic_result_counts( )
+dim shared as SEMANTIC_RESULT_COUNTS semantic_proc_counts( )
 '' These counters describe observed parser boundaries, including unfinished
 '' recovery stacks. They do not certify an entire source file as valid.
 private dim shared as longint validity_statement_begins, validity_statement_ends
@@ -102,7 +107,7 @@ sub fbSemanticModelResetConstructs( )
 	validity_compound_ends = 0
 	semantic_string_input_total = 0
 	semantic_qb_data_input_total = 0
-	erase semantic_result_counts
+	erase semantic_proc_counts
 	deallocate(semantic_statements)
 	deallocate(semantic_compounds)
 	semantic_statements = NULL
@@ -129,28 +134,28 @@ sub fbSemanticModelFinishSourceValidity( byval commit as integer )
 end sub
 
 function fbSemanticModelResultInputCount( byval identity as longint ) as longint
-	if( identity < 1 or identity > ubound(semantic_result_counts) ) then return 0
-	return semantic_result_counts(identity).results
+	if( identity < 1 or identity > ubound(semantic_proc_counts) ) then return 0
+	return semantic_proc_counts(identity).results
 end function
 
 function fbSemanticModelProcedureExitInputCount( byval identity as longint ) as longint
-	if( identity < 1 or identity > ubound(semantic_result_counts) ) then return 0
-	return semantic_result_counts(identity).exits
+	if( identity < 1 or identity > ubound(semantic_proc_counts) ) then return 0
+	return semantic_proc_counts(identity).exits
 end function
 
 private function hGrowResultCounts( byval owner as longint ) as integer
 	'' Match the sidecar's bounded identity range. Doubling keeps ordinary
 	'' modules small; the hard ceiling prevents unbounded observer allocation.
-	if( owner < 1 or owner > 2097152 ) then
+	if( owner < 1 orelse owner > SEMANTIC_PROC_MAX_ID ) then
 		fbSemanticModelFailAt("routine result input has no bounded owner")
 		return FALSE
 	end if
-	if( owner > ubound(semantic_result_counts) ) then
-		dim as longint capacity = ubound(semantic_result_counts) * 2
-		if( capacity < 256 ) then capacity = 256
+	if( owner > ubound(semantic_proc_counts) ) then
+		dim as longint capacity = ubound(semantic_proc_counts) * 2
+		if( capacity < SEMANTIC_PROC_INITIAL_CAPACITY ) then capacity = SEMANTIC_PROC_INITIAL_CAPACITY
 		if( capacity < owner ) then capacity = owner
-		if( capacity > 2097152 ) then capacity = 2097152
-		redim preserve semantic_result_counts(0 to capacity)
+		if( capacity > SEMANTIC_PROC_MAX_ID ) then capacity = SEMANTIC_PROC_MAX_ID
+		redim preserve semantic_proc_counts(0 to capacity)
 	end if
 	return TRUE
 end function
@@ -159,12 +164,12 @@ sub fbSemanticModelAcceptProcedureExit( byval target as FBSYMBOL ptr )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
 	dim as longint statement = fbSemanticModelCurrentStatement( )
 	dim as longint owner = fbSemanticModelSymbolId(parser.currproc)
-	if( statement < 1 or target = NULL ) then
+	if( statement < 1 orelse target = NULL ) then
 		fbSemanticModelFailAt("accepted routine exit has no statement or target")
 		exit sub
 	end if
 	if( hGrowResultCounts(owner) = FALSE ) then exit sub
-	semantic_result_counts(owner).exits += 1
+	semantic_proc_counts(owner).exits += 1
 	fbSemanticModelAppendProvenance("K" + TABCHAR + "symbol" + TABCHAR + fbSemanticModelNumber(owner) + _
 		TABCHAR + "procedure-exit-input:" + fbSemanticModelNumber(statement) + TABCHAR + fbSemanticModelNumber(fbSemanticModelSymbolId(target)))
 	fbSemanticModelStatementOperation("procedure-explicit-exit")
@@ -176,12 +181,12 @@ sub fbSemanticModelAcceptResultInput _
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
 	dim as longint statement = fbSemanticModelCurrentStatement( )
 	dim as longint owner = fbSemanticModelSymbolId(parser.currproc)
-	if( statement < 1 or owner < 1 or owner > 2097152 ) then
+	if( statement < 1 orelse owner < 1 orelse owner > SEMANTIC_PROC_MAX_ID ) then
 		fbSemanticModelFailAt("function result input has no bounded owner")
 		exit sub
 	end if
 	if( hGrowResultCounts(owner) = FALSE ) then exit sub
-	semantic_result_counts(owner).results += 1
+	semantic_proc_counts(owner).results += 1
 	dim as string style = iif(is_return, "return", "assignment")
 	dim as string value = style + TABCHAR + reference_form + TABCHAR + _
 		fbSemanticModelNumber(expression) + TABCHAR + fbSemanticModelNumber(fbSemanticModelSymbolId(variable))
@@ -191,15 +196,20 @@ sub fbSemanticModelAcceptResultInput _
 end sub
 
 private function hGrow( byref storage as any ptr, byref capacity as integer, byval depth as integer, byval element_bytes as integer ) as integer
-	if( depth < capacity ) then return TRUE
-	if( depth >= SEMANTIC_CONSTRUCT_MAX_DEPTH ) then
-		fbSemanticModelFailAt("semantic-constructs.bas:61")
+	if( (depth < 0) orelse (depth > capacity) orelse (depth >= SEMANTIC_CONSTRUCT_MAX_DEPTH) ) then
+		fbSemanticModelFailAt("invalid or excessive semantic construct depth")
 		return FALSE
 	end if
-	dim as integer next_capacity = iif(capacity = 0, 64, capacity * 2)
-	dim as any ptr next_storage = reallocate(storage, next_capacity * element_bytes)
+	if( depth < capacity ) then return TRUE
+	dim as integer next_capacity = iif(capacity = 0, SEMANTIC_CONSTRUCT_INITIAL_DEPTH, capacity * 2)
+	'' Depth and both record widths must also fit a 32-bit bootstrap host.
+	if( (element_bytes <= 0) orelse (element_bytes > &h7FFFFFFF \ next_capacity) ) then
+		fbSemanticModelFailAt("semantic construct storage size overflow")
+		return FALSE
+	end if
+	dim as any ptr next_storage = reallocate(storage, cuint(next_capacity * element_bytes))
 	if( next_storage = NULL ) then
-		fbSemanticModelFailAt("semantic-constructs.bas:67")
+		fbSemanticModelFailAt("semantic construct stack allocation failed")
 		return FALSE
 	end if
 	storage = next_storage
@@ -216,7 +226,7 @@ end function
 '' once. Their counts prove whether original operand inputs are complete.
 '' The current statement owns these observations, including nested headers.
 sub fbSemanticModelStatementOperandCapture( byval complete as integer )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (semantic_statement_depth = 0) ) then exit sub
+	if( (fbSemanticModelFullEnabled( ) = FALSE) orelse (semantic_statement_depth = 0) ) then exit sub
 	with semantic_statements[semantic_statement_depth - 1]
 		.operand_capture_count += 1
 		if( complete = FALSE ) then .expression_inputs_missing = TRUE
@@ -224,19 +234,19 @@ sub fbSemanticModelStatementOperandCapture( byval complete as integer )
 end sub
 
 sub fbSemanticModelStatementOperandExport( )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (semantic_statement_depth = 0) ) then exit sub
+	if( (fbSemanticModelFullEnabled( ) = FALSE) orelse (semantic_statement_depth = 0) ) then exit sub
 	semantic_statements[semantic_statement_depth - 1].operand_export_count += 1
 end sub
 
 '' Count parsed built-in IIf occurrences independently of their H/K payload.
 '' Synthetic conditional nodes created by lowering never call this observer.
 sub fbSemanticModelStatementIifInput( )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (semantic_statement_depth = 0) ) then exit sub
+	if( (fbSemanticModelFullEnabled( ) = FALSE) orelse (semantic_statement_depth = 0) ) then exit sub
 	semantic_statements[semantic_statement_depth - 1].iif_input_count += 1
 end sub
 
 sub fbSemanticModelStatementExpressionMissing( )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (semantic_statement_depth = 0) ) then exit sub
+	if( (fbSemanticModelFullEnabled( ) = FALSE) orelse (semantic_statement_depth = 0) ) then exit sub
 	semantic_statements[semantic_statement_depth - 1].expression_inputs_missing = TRUE
 end sub
 
@@ -299,10 +309,11 @@ end function
 
 function fbSemanticModelStatementBegin( byref source as LEX_LOCATION, byval token as integer, byval token_class as integer ) as longint
 	if( fbSemanticModelEnabled( ) = FALSE ) then return 0
-	if( (token = FB_TK_EOL) or (token = FB_TK_EOF) or (token = FB_TK_COMMENT) or (token = FB_TK_REM) or _
-	    (token = FB_TK_ELSE) and (semantic_statement_depth > 0) ) then return 0
+	if( (token = FB_TK_EOL) orelse (token = FB_TK_EOF) orelse (token = FB_TK_COMMENT) orelse (token = FB_TK_REM) orelse _
+	    ((token = FB_TK_ELSE) andalso (semantic_statement_depth > 0)) ) then return 0
 	if( hGrow(semantic_statements, semantic_statement_capacity, semantic_statement_depth, sizeof(SEMANTIC_SOURCE_STATEMENT)) = FALSE ) then return 0
-	dim as longint parent = fbSemanticModelCurrentStatement( ), compound = hCurrentCompound( )
+	dim as longint parent = fbSemanticModelCurrentStatement( )
+	dim as longint compound = hCurrentCompound( )
 	dim as longint owner = fbSemanticModelSymbolId(parser.currproc)
 	dim as longint context = fbSemanticModelCurrentContext( )
 	dim as longint identity = fbSemanticModelNextDetailIdentity( )
@@ -447,9 +458,10 @@ sub fbSemanticModelRecordAssignmentInputs _
 		end if
 		.assignment_count += 1
 		dim as string ordinal = fbSemanticModelNumber(.assignment_count)
-		dim as integer ending = instr(inputs, chr(10)), separator = instr(inputs, TABCHAR)
+		dim as integer ending = instr(inputs, chr(10))
+		dim as integer separator = instr(inputs, TABCHAR)
 		dim as integer second_separator = instr(separator + 1, inputs, TABCHAR)
-		if( (ending = 0) or (separator = 0) or (second_separator = 0) or (second_separator >= ending) ) then
+		if( (ending = 0) orelse (separator = 0) orelse (second_separator = 0) orelse (second_separator >= ending) ) then
 			fbSemanticModelFailAt("invalid assignment storage snapshot ticket")
 			exit sub
 		end if
@@ -475,7 +487,7 @@ sub fbSemanticModelRecordAssignmentInputs _
 		while( first <= len(inputs) )
 			ending = instr(first, inputs, chr(10))
 			separator = instr(first, inputs, TABCHAR)
-			if( (ending = 0) or (separator = 0) or (separator >= ending) ) then
+			if( (ending = 0) orelse (separator = 0) orelse (separator >= ending) ) then
 				fbSemanticModelFailAt("invalid assignment storage snapshot node")
 				exit sub
 			end if
@@ -496,7 +508,7 @@ sub fbSemanticModelRecordLetInputs _
 	( byref inputs as const string, byval selected as ASTNODE ptr, byval fld as FBSYMBOL ptr, _
 	  byval slot as integer, byref source as LEX_LOCATION, byref destination as LEX_LOCATION )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (semantic_statement_depth = 0) or (slot < 1) or (slot > 65536) or (fld = NULL) ) then
+	if( (semantic_statement_depth = 0) orelse (slot < 1) orelse (slot > 65536) orelse (fld = NULL) ) then
 		fbSemanticModelFailAt("invalid LET destination context")
 		exit sub
 	end if
@@ -519,7 +531,7 @@ end sub
 
 sub fbSemanticModelAggregateDeclarationToken(byval token as integer)
 	if( fbSemanticModelEnabled( ) = FALSE ) then exit sub
-	if( (semantic_statement_depth = 0) or ((token <> FB_TK_TYPE) and (token <> FB_TK_UNION)) ) then
+	if( (semantic_statement_depth = 0) orelse ((token <> FB_TK_TYPE) andalso (token <> FB_TK_UNION)) ) then
 		fbSemanticModelFailAt("unavailable aggregate declaration token")
 		exit sub
 	end if
@@ -529,12 +541,14 @@ end sub
 function fbSemanticModelConstructBegin( byval token as integer ) as longint
 	if( fbSemanticModelEnabled( ) = FALSE ) then return 0
 	if( hGrow(semantic_compounds, semantic_compound_capacity, semantic_compound_depth, sizeof(SEMANTIC_SOURCE_COMPOUND)) = FALSE ) then return 0
-	dim as longint parent = hCurrentCompound( ), statement = fbSemanticModelCurrentStatement( )
-	dim as longint owner = fbSemanticModelSymbolId(parser.currproc), context = fbSemanticModelCurrentContext( )
+	dim as longint parent = hCurrentCompound( )
+	dim as longint statement = fbSemanticModelCurrentStatement( )
+	dim as longint owner = fbSemanticModelSymbolId(parser.currproc)
+	dim as longint context = fbSemanticModelCurrentContext( )
 	dim as LEX_LOCATION source = lexGetLastLocation( )
 	if( semantic_statement_depth > 0 ) then source = semantic_statements[semantic_statement_depth - 1].source
 	dim as string kind = hCompoundKind(token)
-	if( (token = FB_TK_TYPE) and (semantic_statement_depth > 0) ) then
+	if( (token = FB_TK_TYPE) andalso (semantic_statement_depth > 0) ) then
 		with semantic_statements[semantic_statement_depth - 1]
 			if( .aggregate_token <> 0 ) then
 				kind = hCompoundKind(.aggregate_token)
@@ -603,7 +617,7 @@ end sub
 
 sub fbSemanticModelAssociateStatement( byref domain as const string, byval subject as longint, byval statement as longint )
 	if( statement = 0 ) then statement = fbSemanticModelCurrentStatement( )
-	if( (statement = 0) or (subject = 0) ) then exit sub
+	if( (statement = 0) orelse (subject = 0) ) then exit sub
 	fbSemanticModelAppendProvenance("OWN" + TABCHAR + domain + TABCHAR + fbSemanticModelNumber(subject) + TABCHAR + fbSemanticModelNumber(statement))
 end sub
 
@@ -643,8 +657,8 @@ end sub
 declare sub fbSemanticModelLiteralTokenSource(byval expression as longint, byval token as FBTOKEN ptr)
 
 sub fbSemanticModelStringLiteralInput( byval expr as ASTNODE ptr, byval token as FBTOKEN ptr )
-	if( fbSemanticModelFullEnabled( ) = FALSE or lex.ctx->semantic_probe ) then exit sub
-	if( semantic_statement_depth = 0 or expr = NULL or token = NULL ) then exit sub
+	if( fbSemanticModelFullEnabled( ) = FALSE orelse lex.ctx->semantic_probe ) then exit sub
+	if( semantic_statement_depth = 0 orelse expr = NULL orelse token = NULL ) then exit sub
 	dim as longint counter = lexGetNonphysicalTokenCount( )
 	fbSemanticModelExportExpression(expr, token->source, token->source, counter, counter)
 	if( expr->semantic_expression = 0 ) then fbSemanticModelFailAt("string literal input identity"): exit sub
@@ -669,7 +683,8 @@ sub fbSemanticModelStringLiteralInput( byval expr as ASTNODE ptr, byval token as
 			fbSemanticModelFailAt("string literal lexeme limit")
 			exit sub
 		end if
-		dim as string kind = "bytes", text
+		dim as string kind = "bytes"
+		dim as string text
 		dim as integer unit_width = 2
 		if( token->dtype = FB_DATATYPE_WCHAR ) then kind = "wide-units": unit_width = 8
 		text = space(token->len * unit_width)
@@ -681,7 +696,7 @@ sub fbSemanticModelStringLiteralInput( byval expr as ASTNODE ptr, byval token as
 			if( unit_width = 8 ) then
 				mid(text, index * unit_width + 1, unit_width) = hex(culng(token->textw[index]), unit_width)
 			else
-				mid(text, index * unit_width + 1, unit_width) = hex(cubyte(token->text[index]), unit_width)
+				mid(text, index * unit_width + 1, unit_width) = hex(token->text[index], unit_width)
 			end if
 		next
 		'' The scanner's hasesc covers the whole token, including discarded
@@ -711,8 +726,8 @@ sub fbSemanticModelNamespaceDeclaration _
 	( byval construct as longint, byval sym as FBSYMBOL ptr, byval is_anonymous as integer )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
 	if( lex.ctx->semantic_probe ) then exit sub
-	if( (semantic_statement_depth = 0) or (semantic_compound_depth = 0) or _
-		(construct <= 0) or (hCurrentCompound( ) <> construct) or (sym = NULL) ) then
+	if( (semantic_statement_depth = 0) orelse (semantic_compound_depth = 0) orelse _
+		(construct <= 0) orelse (hCurrentCompound( ) <> construct) orelse (sym = NULL) ) then
 		fbSemanticModelFailAt("namespace declaration has no construct owner")
 		exit sub
 	end if
@@ -747,55 +762,56 @@ end sub
 private function hIfObservation( byval construct as longint ) as SEMANTIC_SOURCE_COMPOUND ptr
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then return NULL
 	if( lex.ctx->semantic_probe ) then return NULL
-	if( (construct <= 0) or (semantic_compound_depth = 0) or (hCurrentCompound( ) <> construct) ) then
+	if( (construct <= 0) orelse (semantic_compound_depth = 0) orelse (hCurrentCompound( ) <> construct) ) then
 		fbSemanticModelFailAt("invalid IF arm observation owner")
 		return NULL
 	end if
 	return @semantic_compounds[semantic_compound_depth - 1]
 end function
 
-private sub hIfFact( byval observed as SEMANTIC_SOURCE_COMPOUND ptr, byref key as const string, byref value as const string, _
+private sub hIfFact( byref observed as SEMANTIC_SOURCE_COMPOUND, byref key as const string, byref value as const string, _
 	byval subject as longint, byref role as const string )
-	fbSemanticModelAppendProvenance("K" + TABCHAR + "symbol" + TABCHAR + fbSemanticModelNumber(observed->if_owner) + _
+	dim as string owner = TABCHAR + "symbol" + TABCHAR + fbSemanticModelNumber(observed.if_owner)
+	fbSemanticModelAppendProvenance("K" + owner + _
 		TABCHAR + key + TABCHAR + fbSemanticModelEscape(value))
-	fbSemanticModelAppendProvenance("H" + TABCHAR + "symbol" + TABCHAR + fbSemanticModelNumber(observed->if_owner) + _
-		TABCHAR + "symbol" + TABCHAR + fbSemanticModelNumber(observed->if_owner) + TABCHAR + role + TABCHAR + fbSemanticModelNumber(subject))
+	fbSemanticModelAppendProvenance("H" + owner + owner + TABCHAR + role + TABCHAR + fbSemanticModelNumber(subject))
 end sub
 
-private sub hIfArmBegin( byval observed as SEMANTIC_SOURCE_COMPOUND ptr, byref role as const string, _
+private sub hIfArmBegin( byref observed as SEMANTIC_SOURCE_COMPOUND, byref role as const string, _
 	byval header as longint, byref source as LEX_LOCATION )
-	if( observed->if_open or (observed->if_arm >= SEMANTIC_IF_MAX_ITEMS) ) then
+	if( observed.if_open or (observed.if_arm >= SEMANTIC_IF_MAX_ITEMS) ) then
 		fbSemanticModelFailAt("invalid IF arm opening")
 		exit sub
 	end if
-	observed->if_arm += 1
-	observed->if_items = 0
-	observed->if_open = TRUE
-	if( role = "else" ) then observed->if_else = TRUE
-	dim as string arm = fbSemanticModelNumber(observed->if_arm)
-	dim as string key = "if-arm:" + fbSemanticModelNumber(observed->identity) + ":" + arm
+	observed.if_arm += 1
+	observed.if_items = 0
+	observed.if_open = TRUE
+	if( role = "else" ) then observed.if_else = TRUE
+	dim as string arm = fbSemanticModelNumber(observed.if_arm)
+	dim as string key = "if-arm:" + fbSemanticModelNumber(observed.identity) + ":" + arm
 	dim as string value = role + TABCHAR + fbSemanticModelNumber(header)
-	hIfFact(observed, key, value, observed->identity, "if-arm:" + arm)
-	fbSemanticModelExportCoordinates("construct", observed->identity, "if-arm:" + arm, source, source)
-	fbSemanticModelMacroOrigin("construct", observed->identity, source.macro_identity, "if-arm:" + arm)
+	dim as string arm_role = "if-arm:" + arm
+	hIfFact(observed, key, value, observed.identity, arm_role)
+	fbSemanticModelExportCoordinates("construct", observed.identity, arm_role, source, source)
+	fbSemanticModelMacroOrigin("construct", observed.identity, source.macro_identity, arm_role)
 end sub
 
-private sub hIfArmEnd( byval observed as SEMANTIC_SOURCE_COMPOUND ptr )
-	if( observed->if_open = FALSE ) then
+private sub hIfArmEnd( byref observed as SEMANTIC_SOURCE_COMPOUND )
+	if( observed.if_open = FALSE ) then
 		fbSemanticModelFailAt("IF arm has no opening")
 		exit sub
 	end if
-	dim as string arm = fbSemanticModelNumber(observed->if_arm)
-	dim as string key = "if-arm-end:" + fbSemanticModelNumber(observed->identity) + ":" + arm
-	dim as string value = fbSemanticModelNumber(observed->if_items)
-	hIfFact(observed, key, value, observed->identity, "if-arm-end:" + arm)
-	observed->if_open = FALSE
+	dim as string arm = fbSemanticModelNumber(observed.if_arm)
+	dim as string key = "if-arm-end:" + fbSemanticModelNumber(observed.identity) + ":" + arm
+	dim as string value = fbSemanticModelNumber(observed.if_items)
+	hIfFact(observed, key, value, observed.identity, "if-arm-end:" + arm)
+	observed.if_open = FALSE
 end sub
 
-private sub hIfBoundary( byval observed as SEMANTIC_SOURCE_COMPOUND ptr )
+private sub hIfBoundary( byref observed as SEMANTIC_SOURCE_COMPOUND )
 	if( semantic_statement_depth = 0 ) then exit sub
 	with semantic_statements[semantic_statement_depth - 1]
-		if( .if_construct = observed->identity ) then .if_slot = 0
+		if( .if_construct = observed.identity ) then .if_slot = 0
 	end with
 end sub
 
@@ -806,16 +822,16 @@ private sub hIfStatementEnd( byval slot as integer )
 			fbSemanticModelFailAt("IF statement arm stack is unavailable")
 			exit sub
 		end if
-		dim as SEMANTIC_SOURCE_COMPOUND ptr observed = @semantic_compounds[.if_slot - 1]
-		if( (observed->identity <> .if_construct) or (observed->if_arm <> .if_arm) or _
-			(observed->if_open = FALSE) or (observed->if_items >= SEMANTIC_IF_MAX_ITEMS) ) then
+		dim byref as SEMANTIC_SOURCE_COMPOUND observed = semantic_compounds[.if_slot - 1]
+		if( (observed.identity <> .if_construct) or (observed.if_arm <> .if_arm) or _
+			(observed.if_open = FALSE) or (observed.if_items >= SEMANTIC_IF_MAX_ITEMS) ) then
 			fbSemanticModelFailAt("IF statement arm changed before completion")
 			exit sub
 		end if
-		observed->if_items += 1
+		observed.if_items += 1
 		dim as string key = "if-arm-statement:" + fbSemanticModelNumber(.identity)
 		dim as string value = fbSemanticModelNumber(.if_construct) + TABCHAR + fbSemanticModelNumber(.if_arm) + _
-			TABCHAR + fbSemanticModelNumber(observed->if_items)
+			TABCHAR + fbSemanticModelNumber(observed.if_items)
 		hIfFact(observed, key, value, .identity, "if-arm-statement")
 	end with
 end sub
@@ -829,8 +845,8 @@ sub fbSemanticModelIfBegin( byval construct as longint, byval is_single as integ
 	observed->if_single = (is_single <> 0)
 	dim as string key = "if-construct:" + fbSemanticModelNumber(construct)
 	dim as string value = fbSemanticModelNumber(observed->statement) + TABCHAR + iif(is_single, "inline", "block")
-	hIfFact(observed, key, value, construct, "if-construct")
-	hIfArmBegin(observed, "then", observed->statement, observed->source)
+	hIfFact(*observed, key, value, construct, "if-construct")
+	hIfArmBegin(*observed, "then", observed->statement, observed->source)
 end sub
 
 sub fbSemanticModelIfNext( byval construct as longint, byref role as const string )
@@ -841,22 +857,22 @@ sub fbSemanticModelIfNext( byval construct as longint, byref role as const strin
 		fbSemanticModelFailAt("invalid next IF arm")
 		exit sub
 	end if
-	hIfBoundary(observed)
-	hIfArmEnd(observed)
+	hIfBoundary(*observed)
+	hIfArmEnd(*observed)
 	dim as longint header = iif(observed->if_single, 0, fbSemanticModelCurrentStatement( ))
 	dim as LEX_LOCATION source = lexGetCurrentLocation( )
-	hIfArmBegin(observed, role, header, source)
+	hIfArmBegin(*observed, role, header, source)
 end sub
 
 sub fbSemanticModelIfEnd( byval construct as longint )
 	dim as SEMANTIC_SOURCE_COMPOUND ptr observed = hIfObservation(construct)
 	if( observed = NULL ) then exit sub
 	if( observed->if_owner <= 0 ) then fbSemanticModelFailAt("IF arm mode is unavailable"): exit sub
-	hIfBoundary(observed)
-	hIfArmEnd(observed)
+	hIfBoundary(*observed)
+	hIfArmEnd(*observed)
 	dim as string key = "if-end:" + fbSemanticModelNumber(construct)
 	dim as string value = fbSemanticModelNumber(observed->if_arm) + TABCHAR + fbSemanticModelNumber(abs(observed->if_else))
-	hIfFact(observed, key, value, construct, "if-end")
+	hIfFact(*observed, key, value, construct, "if-end")
 end sub
 
 sub fbSemanticModelIfTransfer( byval construct as longint, byval label as FBSYMBOL ptr )
@@ -872,7 +888,7 @@ sub fbSemanticModelIfTransfer( byval construct as longint, byval label as FBSYMB
 	dim as string item = fbSemanticModelNumber(observed->if_items)
 	dim as string key = "if-arm-transfer:" + fbSemanticModelNumber(construct) + ":" + arm + ":" + item
 	dim as string value = fbSemanticModelNumber(target)
-	hIfFact(observed, key, value, construct, "if-arm-transfer:" + arm + ":" + item)
+	hIfFact(*observed, key, value, construct, "if-arm-transfer:" + arm + ":" + item)
 end sub
 
 '' -------------------------------------------------------------------------
@@ -886,7 +902,7 @@ end sub
 private function hSelectObservation( byval construct as longint ) as SEMANTIC_SOURCE_COMPOUND ptr
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then return NULL
 	if( lex.ctx->semantic_probe ) then return NULL
-	if( (construct = 0) or (semantic_compound_depth = 0) or (hCurrentCompound( ) <> construct) ) then
+	if( (construct = 0) orelse (semantic_compound_depth = 0) orelse (hCurrentCompound( ) <> construct) ) then
 		fbSemanticModelFailAt("invalid select observation owner")
 		return NULL
 	end if
@@ -896,14 +912,14 @@ end function
 sub fbSemanticModelSelectInput( byval construct as longint, byval expression as longint, byval storage as FBSYMBOL ptr, byval is_const as integer )
 	dim as SEMANTIC_SOURCE_COMPOUND ptr observed = hSelectObservation(construct)
 	if( observed = NULL ) then exit sub
-	if( (observed->select_owner <> 0) or (expression <= 0) or (storage = NULL) ) then
+	if( (observed->select_owner <> 0) orelse (expression <= 0) orelse (storage = NULL) ) then
 		fbSemanticModelFailAt("invalid select input")
 		exit sub
 	end if
 	dim as longint owner = fbSemanticModelSymbolId(parser.currproc)
 	if( owner = 0 ) then owner = fbSemanticModelSymbolId(@symbGetGlobalNamespc( ))
 	dim as longint variable = fbSemanticModelSymbolId(storage)
-	if( (owner = 0) or (variable = 0) ) then
+	if( (owner = 0) orelse (variable = 0) ) then
 		fbSemanticModelFailAt("unavailable select input identity")
 		exit sub
 	end if
@@ -962,12 +978,12 @@ sub fbSemanticModelIfCondition( byval expr as ASTNODE ptr )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
 	if( lex.ctx->semantic_probe ) then exit sub
 	dim as longint statement = fbSemanticModelCurrentStatement( )
-	if( (semantic_statement_depth = 0) or (statement = 0) ) then
+	if( (semantic_statement_depth = 0) orelse (statement = 0) ) then
 		fbSemanticModelFailAt("semantic-constructs.bas:if-condition-statement")
 		exit sub
 	end if
 	dim as integer token = semantic_statements[semantic_statement_depth - 1].token
-	if( (token <> FB_TK_IF) and (token <> FB_TK_ELSEIF) ) then
+	if( (token <> FB_TK_IF) andalso (token <> FB_TK_ELSEIF) ) then
 		fbSemanticModelFailAt("semantic-constructs.bas:if-condition-token")
 		exit sub
 	end if
@@ -977,7 +993,7 @@ sub fbSemanticModelIfCondition( byval expr as ASTNODE ptr )
 	end if
 	dim as longint expression_id = expr->semantic_expression
 	dim as longint owner = fbSemanticModelSymbolId(parser.currproc)
-	if( (expression_id <= 0) or (owner <= 0) ) then
+	if( (expression_id <= 0) orelse (owner <= 0) ) then
 		dim as LEX_LOCATION condition_end = lexGetLastLocation( )
 		fbSemanticModelFailAt("semantic-constructs.bas:if-condition-owner expression=" + _
 			fbSemanticModelNumber(expression_id) + " owner=" + fbSemanticModelNumber(owner) + _
@@ -1002,7 +1018,7 @@ sub fbSemanticModelLoopCondition( byval expr as ASTNODE ptr, byref kind as const
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
 	if( lex.ctx->semantic_probe ) then exit sub
 	dim as longint statement = fbSemanticModelCurrentStatement( )
-	if( (semantic_statement_depth = 0) or (statement = 0) ) then
+	if( (semantic_statement_depth = 0) orelse (statement = 0) ) then
 		fbSemanticModelFailAt("semantic-constructs.bas:235")
 		exit sub
 	end if
@@ -1071,7 +1087,7 @@ end sub
 sub fbSemanticModelForStepSource( byref source as LEX_LOCATION )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
 	dim as longint statement = fbSemanticModelCurrentStatement( )
-	if( (semantic_statement_depth = 0) or (statement = 0) ) then
+	if( (semantic_statement_depth = 0) orelse (statement = 0) ) then
 		fbSemanticModelFailAt("semantic-constructs.bas:304")
 		exit sub
 	end if
@@ -1090,7 +1106,7 @@ end sub
 sub fbSemanticModelScalarForBound _
 	( byval counter as FBSYMBOL ptr, byval expr as ASTNODE ptr, byref role as const string )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (counter = NULL) or (expr = NULL) ) then exit sub
+	if( (counter = NULL) orelse (expr = NULL) ) then exit sub
 	select case symbGetType(counter)
 	case FB_DATATYPE_BYTE, FB_DATATYPE_UBYTE, FB_DATATYPE_SHORT, FB_DATATYPE_USHORT, _
 	     FB_DATATYPE_INTEGER, FB_DATATYPE_UINT, FB_DATATYPE_LONG, FB_DATATYPE_ULONG, _
@@ -1101,7 +1117,7 @@ sub fbSemanticModelScalarForBound _
 		exit sub
 	end select
 	dim as longint statement = fbSemanticModelCurrentStatement( )
-	if( (semantic_statement_depth = 0) or (statement = 0) ) then
+	if( (semantic_statement_depth = 0) orelse (statement = 0) ) then
 		fbSemanticModelFailAt("semantic-constructs.bas:332")
 		exit sub
 	end if
@@ -1125,7 +1141,7 @@ end sub
 '' omitted STEP for an overloaded iterator, so this fact makes no such claim.
 sub fbSemanticModelForStepStyle(byval counter as FBSYMBOL ptr, byval explicit_step as integer)
     if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-    if( (counter = NULL) or (semantic_statement_depth = 0) ) then
+    if( (counter = NULL) orelse (semantic_statement_depth = 0) ) then
         fbSemanticModelFailAt("FOR step-style header has no counter or statement")
         exit sub
     end if
@@ -1144,7 +1160,7 @@ end sub
 sub fbSemanticModelScalarForStep _
 	( byval counter as FBSYMBOL ptr, byval expr as ASTNODE ptr, byval explicit_step as integer )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (counter = NULL) or (expr = NULL) ) then exit sub
+	if( (counter = NULL) orelse (expr = NULL) ) then exit sub
 	select case symbGetType(counter)
 	case FB_DATATYPE_BYTE, FB_DATATYPE_UBYTE, FB_DATATYPE_SHORT, FB_DATATYPE_USHORT, _
 	     FB_DATATYPE_INTEGER, FB_DATATYPE_UINT, FB_DATATYPE_LONG, FB_DATATYPE_ULONG, _
@@ -1155,7 +1171,7 @@ sub fbSemanticModelScalarForStep _
 		exit sub
 	end select
 	dim as longint statement = fbSemanticModelCurrentStatement( )
-	if( (semantic_statement_depth = 0) or (statement = 0) ) then
+	if( (semantic_statement_depth = 0) orelse (statement = 0) ) then
 		fbSemanticModelFailAt("semantic-constructs.bas:363")
 		exit sub
 	end if
@@ -1187,7 +1203,7 @@ sub fbSemanticModelScalarForStepSelection _
 	if( counter = NULL ) then exit sub
     if( typeIsPtr(symbGetType(counter)) ) then
         dim as longint statement = fbSemanticModelCurrentStatement( )
-        if( (statement <= 0) or (semantic_statement_depth = 0) ) then
+        if( (statement <= 0) orelse (semantic_statement_depth = 0) ) then
             fbSemanticModelFailAt("pointer FOR step-style selection ownership")
             exit sub
         end if
@@ -1220,7 +1236,7 @@ sub fbSemanticModelScalarForStepSelection _
 		exit sub
 	end select
 	dim as longint statement = fbSemanticModelCurrentStatement( )
-	if( (statement = 0) or (semantic_statement_depth = 0) ) then
+	if( (statement = 0) orelse (semantic_statement_depth = 0) ) then
 		fbSemanticModelFailAt("semantic-constructs.bas:401")
 		exit sub
 	end if
@@ -1266,12 +1282,12 @@ sub fbSemanticModelScalarForEntry( byval counter as FBSYMBOL ptr, byval entry_re
 		exit sub
 	end select
 	dim as longint statement = fbSemanticModelCurrentStatement( )
-	if( (statement = 0) or (semantic_statement_depth = 0) ) then
+	if( (statement = 0) orelse (semantic_statement_depth = 0) ) then
 		fbSemanticModelFailAt("scalar FOR entry has no statement")
 		exit sub
 	end if
-	if( (semantic_statements[semantic_statement_depth - 1].token <> FB_TK_FOR) or _
-	    (entry_result < -1) or (entry_result > 1) ) then
+	if( (semantic_statements[semantic_statement_depth - 1].token <> FB_TK_FOR) orelse _
+	    (entry_result < -1) orelse (entry_result > 1) ) then
 		fbSemanticModelFailAt("invalid scalar FOR entry decision")
 		exit sub
 	end if
@@ -1339,8 +1355,12 @@ sub fbSemanticModelSelectTable _
 	  byval bias as ulongint, byval span as ulongint, byval count as integer )
 	dim as SEMANTIC_SOURCE_COMPOUND ptr observed = hSelectObservation(construct)
 	if( observed = NULL ) then exit sub
+	if( storage = NULL ) then
+		fbSemanticModelFailAt("selected case table is missing its storage symbol")
+		exit sub
+	end if
 	if( (observed->select_is_const = FALSE) or observed->select_table_seen or _
-		(observed->select_pending_lowering <> 0) or (storage = NULL) or (count < 0) or _
+		(observed->select_pending_lowering <> 0) or (count < 0) or _
 		(count > FB_MAXJUMPTBSLOTS) or (span >= FB_MAXJUMPTBSLOTS) ) then
 		fbSemanticModelFailAt("invalid selected case table")
 		exit sub
@@ -1359,7 +1379,7 @@ end sub
 
 sub fbSemanticModelQbDataLiteral _
 	( byref first as LEX_LOCATION, byref last as LEX_LOCATION, byval is_empty as integer )
-	if( fbSemanticModelFullEnabled() = FALSE or lex.ctx->semantic_probe ) then exit sub
+	if( fbSemanticModelFullEnabled() = FALSE orelse lex.ctx->semantic_probe ) then exit sub
 	if( semantic_statement_depth = 0 ) then fbSemanticModelFailAt("QB DATA input owner"): exit sub
 	with semantic_statements[semantic_statement_depth - 1]
 		if( .qb_data_literal_count >= SEMANTIC_IF_MAX_ITEMS ) then fbSemanticModelFailAt("QB DATA input limit"): exit sub

@@ -44,15 +44,13 @@ private function cGOTBStmt _
 		byval isgoto as integer _
 	) as integer
 
-	dim as integer l = any
+	dim as integer labelcount = 0, overflow = FALSE
 	dim as FBSYMBOL ptr sym = any, exitlabel = any
 	dim as ulongint values(0 to FB_MAXGOTBITEMS-1) = any
 	dim as FBSYMBOL ptr labels(0 to FB_MAXGOTBITEMS-1) = any
 	dim as FBSYMCHAIN ptr chain_ = any
 	dim as FBSYMBOL ptr base_parent = any
 	dim as LEX_LOCATION semantic_site
-
-	function = FALSE
 
 	''    ON expr GOTO label1, label2, etc.
 	'' works similar to a
@@ -73,7 +71,7 @@ private function cGOTBStmt _
 		if( expr = NULL ) then
 			errReport( FB_ERRMSG_TYPEMISMATCH, TRUE )
 			hSkipStmt( )
-			exit function
+			return FALSE
 		end if
 	end if
 
@@ -85,45 +83,42 @@ private function cGOTBStmt _
 	astAdd( astNewASSIGN( astNewVAR( sym ), expr, AST_OPOPT_ISINI ) )
 
 	'' read labels
-	l = 0
 	do
-		'' Label
+		dim as FBSYMBOL ptr target = NULL
 		select case lexGetClass( )
 		case FB_TKCLASS_NUMLITERAL, FB_TKCLASS_IDENTIFIER
 			semantic_site = lexGetCurrentLocation( )
 			chain_ = cIdentifier( base_parent )
 
-			'' Not not too many target labels yet?
-			if( l < FB_MAXGOTBITEMS ) then
-				labels(l) = symbFindByClass( chain_, FB_SYMBCLASS_LABEL )
-				if( labels(l) = NULL ) then
-					labels(l) = symbAddLabel( lexGetText( ), FB_SYMBOPT_CREATEALIAS )
+			if( labelcount < FB_MAXGOTBITEMS ) then
+				target = symbFindByClass( chain_, FB_SYMBCLASS_LABEL )
+				if( target = NULL ) then
+					target = symbAddLabel( lexGetText( ), FB_SYMBOPT_CREATEALIAS )
 				end if
-				fbSemanticModelExportBinding(labels(l), semantic_site, FALSE)
-				if( isgoto = FALSE ) then astGosubMarkTarget( labels(l) )
-			elseif( l = FB_MAXGOTBITEMS ) then '' (Only show the error once)
+				fbSemanticModelExportBinding( target, semantic_site, FALSE )
+				if( isgoto = FALSE ) then astGosubMarkTarget( target )
+			elseif( overflow = FALSE ) then
+				'' Keep parsing excess targets for recovery. Report only once.
 				errReport( FB_ERRMSG_TOOMANYLABELS )
-				'' Error recovery: continue parsing all labels, but don't add
-				'' them to the table anymore
+				overflow = TRUE
 			end if
-
 			lexSkipToken( LEXCHECK_POST_SUFFIX )
 
 		case else
 			errReport( FB_ERRMSG_EXPECTEDIDENTIFIER )
-			if( l < FB_MAXGOTBITEMS ) then
-				'' error recovery: fake an label
-				labels(l) = symbAddLabel( symbUniqueLabel( ), FB_SYMBOPT_NONE )
+			if( labelcount < FB_MAXGOTBITEMS ) then
+				target = symbAddLabel( symbUniqueLabel( ), FB_SYMBOPT_NONE )
 			end if
 		end select
 
-		l += 1
+		'' The count includes the last occupied slot. Only the table
+		'' index and the biased span are zero-based.
+		if( labelcount < FB_MAXGOTBITEMS ) then
+			labels(labelcount) = target
+			values(labelcount) = culngint( labelcount )
+			labelcount += 1
+		end if
 	loop while( hMatch( CHAR_COMMA ) )
-
-	'' Too many target labels?
-	if( l >= FB_MAXGOTBITEMS ) then
-		l = FB_MAXGOTBITEMS - 1
-	end if
 
 	exitlabel = symbAddLabel( NULL )
 	if( isgoto = FALSE ) then
@@ -131,20 +126,11 @@ private function cGOTBStmt _
 		'' Check it before saving a GOSUB address/context. Otherwise the table's
 		'' default edge would leave an unmatched return frame on either backend.
 		astAdd( astNewBOP( AST_OP_LT, astNewVAR(sym), astNewCONSTi(1, FB_DATATYPE_UINT), exitlabel ) )
-		astAdd( astNewBOP( AST_OP_GT, astNewVAR(sym), astNewCONSTi(l, FB_DATATYPE_UINT), exitlabel ) )
+		astAdd( astNewBOP( AST_OP_GT, astNewVAR(sym), astNewCONSTi(labelcount, FB_DATATYPE_UINT), exitlabel ) )
 	end if
 
-	'' labelcount = l, minval = 1, maxval = l
-	'' astBuildJMPTB expects values to be biased
-	''  bias = 1, span = labelcount-1
-
-	'' Fill beginning of values buffer with the 1,2,3,4,... values (1 biased)
-	for i as integer = 0 to l - 1
-		values(i) = i
-	next
-
-	'' don't let span underflow
-	expr = astBuildJMPTB( sym, @values(0), @labels(0), l, exitlabel, 1, iif(l, l-1, 0) )
+	'' The DO loop always records at least one entry, even during recovery.
+	expr = astBuildJMPTB( sym, @values(0), @labels(0), labelcount, exitlabel, 1, culngint( labelcount - 1 ) )
 
 	if( isgoto ) then
 		astAdd( expr )
@@ -157,7 +143,7 @@ private function cGOTBStmt _
 	'' emit exit label
 	astAdd( astNewLABEL( exitlabel ) )
 
-	function = TRUE
+	return TRUE
 end function
 
 '':::::
@@ -175,8 +161,6 @@ function cOnStmt _
 	dim as FBSYMBOL ptr base_parent = any
 	dim as LEX_LOCATION semantic_site
 
-	function = FALSE
-
 	'' ON
 	dim as LEX_LOCATION semantic_open = lexGetCurrentLocation( )
 	lexSkipToken( LEXCHECK_POST_SUFFIX )
@@ -189,7 +173,7 @@ function cOnStmt _
 			end if
 			errReport( FB_ERRMSG_SYNTAXERROR, TRUE )
 			fbSemanticDiagnosticsContext("")
-			exit function
+			return FALSE
 		end if
 		islocal = TRUE
 	else
@@ -284,9 +268,9 @@ function cOnStmt _
 			fbSemanticModelStatementOperation("on-error-clear")
 		end if
 
-		function = TRUE
+		return TRUE
 	else
-		function = cGOTBStmt( expr, isgoto )
+		return cGOTBStmt( expr, isgoto )
 	end if
 
 end function

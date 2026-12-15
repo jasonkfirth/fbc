@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - C identifiers
 '' File: backend/c/c-identifiers.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Spell BASIC symbols as C identifiers without changing their identities.
 '' Responsibilities: Escape invalid bytes and keep the generated-name namespace
 ''     disjoint from user symbols. Linker names are handled by declaration aliases.
@@ -40,7 +41,7 @@ end function
 private function hCNameNeedsEncoding( byval rawname as const zstring ptr ) as integer
 	if( rawname = NULL ) then return FALSE
 	if( hCIsC23Keyword(rawname) ) then return TRUE
-	if( left(*rawname, 5) = "fb_c_" or left(*rawname, 8) = "fb_type_" or _
+	if( left(*rawname, 5) = "fb_c_" orelse left(*rawname, 8) = "fb_type_" orelse _
 	    left(*rawname, 5) = "__FB_" ) then return TRUE
 	'' C reserves names beginning with an underscore and a capital letter.
 	'' These MS intrinsics must keep their compiler-recognized spellings.
@@ -111,7 +112,7 @@ private function hCUseEmulatedTlsName( byval sym as FBSYMBOL ptr, byval rawname 
 	    (env.clopt.target <> FB_COMPTARGET_OPENBSD) and _
 	    (env.clopt.target <> FB_COMPTARGET_AROS) and _
 	    (env.clopt.target <> FB_COMPTARGET_RISCOS) ) then return FALSE
-	if( (sym = NULL) or (rawname = NULL) ) then return FALSE
+	if( (sym = NULL) orelse (rawname = NULL) ) then return FALSE
 	if( sym->class <> FB_SYMBCLASS_VAR ) then return FALSE
 	if( symbIsThreadLocal(sym) = FALSE ) then return FALSE
 	'' Private storage has no cross-module descriptor-name contract. Its C
@@ -119,7 +120,7 @@ private function hCUseEmulatedTlsName( byval sym as FBSYMBOL ptr, byval rawname 
 	if( symbIsStatic(sym) andalso _
 	    (sym->attrib and (FB_SYMBATTRIB_PUBLIC or FB_SYMBATTRIB_COMMON or _
 	    FB_SYMBATTRIB_EXTERN)) = 0 ) then return FALSE
-	if( left(*rawname, 5) = "fb_c_" or left(*rawname, 8) = "fb_type_" or _
+	if( left(*rawname, 5) = "fb_c_" orelse left(*rawname, 8) = "fb_type_" orelse _
 	    left(*rawname, 5) = "__FB_" ) then return FALSE
 	'' Some emulated TLS implementations prefix an explicit asm label with an
 	'' internal '*' marker, producing invalid assembler names. GCC accepts '$'

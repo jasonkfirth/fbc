@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - native prototype comparisons
 '' File: tooling/semantic-prototypes.bas
+'' The module owns the prototype frames. Keep nested matching decisions
+'' separate until the corresponding end event.
 '' Purpose: Retain actual declaration/prototype matching decisions.
 '' Responsibilities: Candidate arity, reversed parameter comparisons and returned identities.
 '' This file intentionally does NOT contain: overload scoring or prototype selection policy.
@@ -64,7 +66,8 @@ end function
 
 private function hSymbol( byval sym as FBSYMBOL ptr ) as string
 	dim as integer symbol_class = 0
-	dim as longint dtype = FB_DATATYPE_INVALID, attrib, pattrib, identity
+	dim as longint dtype = FB_DATATYPE_INVALID
+	dim as longint attrib, pattrib, identity
 	dim as FBSYMBOL ptr owner = NULL
 	if( sym <> NULL ) then
 		symbol_class = sym->class
@@ -114,7 +117,7 @@ function fbSemanticModelPrototypeCandidate( byval identity as longint, byval pro
 	if( prototype_depth = 0 ) then fbSemanticModelFailAt("native prototype candidate has no entry"): return 0
 	dim as longint ordinal
 	with prototype_stack(prototype_depth - 1)
-		if( .identity <> identity or (.stage <> 0 and .stage <> 4) ) then
+		if( .identity <> identity orelse (.stage <> 0 andalso .stage <> 4) ) then
 			fbSemanticModelFailAt("native prototype candidate has an unfinished predecessor")
 			return 0
 		end if
@@ -122,7 +125,7 @@ function fbSemanticModelPrototypeCandidate( byval identity as longint, byval pro
 		ordinal = .ordinal
 		.remaining = effective
 		.stage = 4
-		if( expected = effective and effective >= 0 ) then
+		if( expected = effective andalso effective >= 0 ) then
 			if( effective = 0 ) then .stage = 5 else .stage = 1
 		end if
 	end with
@@ -136,7 +139,7 @@ end function
 function fbSemanticModelPrototypeParameter( byval identity as longint, byval ordinal as longint, byval remaining as integer, _
 	byref stage as const string, byval left_ as FBSYMBOL ptr, byval right_ as FBSYMBOL ptr, byval distinct as integer ) as integer
 	if( identity = 0 or hEnabled( ) = FALSE ) then return distinct
-	if( prototype_depth = 0 or left_ = NULL or right_ = NULL ) then
+	if( prototype_depth = 0 orelse left_ = NULL orelse right_ = NULL ) then
 		fbSemanticModelFailAt("native prototype parameter has no input")
 		return distinct
 	end if
@@ -152,7 +155,7 @@ function fbSemanticModelPrototypeParameter( byval identity as longint, byval ord
 	case else: fbSemanticModelFailAt("invalid native prototype comparison stage"): return distinct
 	end select
 	with prototype_stack(prototype_depth - 1)
-		if( .identity <> identity or .ordinal <> ordinal or .remaining <> remaining or .stage <> wanted ) then
+		if( .identity <> identity orelse .ordinal <> ordinal orelse .remaining <> remaining orelse .stage <> wanted ) then
 			fbSemanticModelFailAt("native prototype comparison is out of order")
 			return distinct
 		end if
@@ -185,17 +188,17 @@ function fbSemanticModelPrototypeEnd( byval identity as longint, byval ordinal a
 		if( .identity <> identity ) then fbSemanticModelFailAt("native prototype end has another entry"): return result
 		select case outcome
 		case "selected"
-			if( .stage <> 5 or .ordinal <> ordinal or result = NULL ) then
+			if( .stage <> 5 orelse .ordinal <> ordinal orelse result = NULL ) then
 				fbSemanticModelFailAt("native prototype return has no matched candidate")
 				return result
 			end if
 		case "not-found"
-			if( .stage <> 4 or result <> NULL or ordinal ) then
+			if( .stage <> 4 orelse result <> NULL orelse ordinal ) then
 				fbSemanticModelFailAt("native prototype absence has an unfinished comparison")
 				return result
 			end if
 		case "invalid-input"
-			if( .ordinal or ordinal or result <> NULL ) then fbSemanticModelFailAt("native prototype invalid input has candidates"): return result
+			if( .ordinal orelse ordinal orelse result <> NULL ) then fbSemanticModelFailAt("native prototype invalid input has candidates"): return result
 		case else
 			fbSemanticModelFailAt("invalid native prototype outcome")
 			return result

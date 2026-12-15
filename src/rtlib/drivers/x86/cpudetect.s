@@ -97,4 +97,9 @@ cpudetect_exit:
 	pop	ebp
 	ret
 
+/* Tell the ELF linker that CPU detection needs no executable stack. */
+#ifdef __ELF__
+.section .note.GNU-stack,"",@progbits
+#endif
+
 /* end of drivers/x86/cpudetect.s */

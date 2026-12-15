@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-self-comparisons.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Prove comparisons of repeatable scalar values and owned addresses.
 	Responsibilities: Recognize identical operands without dropping calls,
 	indirect reads, floating-point comparisons or opaque procedure observations.

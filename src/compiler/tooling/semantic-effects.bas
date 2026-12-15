@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - semantic effects
 '' File: tooling/semantic-effects.bas
+'' The module owns the effect record counts. Each export starts with fresh
+'' counts even when the runtime definitions are reused.
 '' Purpose: Preserve selected runtime contracts without changing native optimization.
 '' Responsibilities: Named domains/masks, declaration provenance and unknown calls.
 '' This file intentionally does NOT contain: name guesses for externals or alias sets.
@@ -42,28 +44,55 @@ private function hDomain( byval domain as integer ) as string
 	return "unknown"
 end function
 
+type SEMANTIC_EFFECT_NAME
+	flag as FB_RTL_SEMANTIC_EFFECT
+	spelling as const zstring ptr
+end type
+
 private function hNames( byval mask as ulongint ) as string
-	dim as string result
-	for bit_index as integer = 0 to 14
-		if( (mask and (1ull shl bit_index)) = 0 ) then continue for
-		if( len(result) > 0 ) then result += ","
-		select case bit_index
-		case 0: result += "unknown"
-		case 1: result += "allocate"
-		case 2: result += "release"
-		case 3: result += "argument-read"
-		case 4: result += "argument-write"
-		case 5: result += "runtime-read"
-		case 6: result += "runtime-write"
-		case 7: result += "external-io"
-		case 8: result += "synchronization"
-		case 9: result += "error-handling"
-		case 10: result += "profiling"
-		case 11: result += "process-exit"
-		case 12: result += "code-execution"
-		case 13: result += "computation"
-		case 14: result += "control-transfer"
-		end select
+	'' Wire order is stable even if the runtime assigns a new bit number.
+	static as const SEMANTIC_EFFECT_NAME names(0 to ...) = { _
+		( FB_RTL_EFFECT_UNKNOWN, @"unknown" ), _
+		( FB_RTL_EFFECT_ALLOCATE, @"allocate" ), _
+		( FB_RTL_EFFECT_RELEASE, @"release" ), _
+		( FB_RTL_EFFECT_ARGUMENT_READ, @"argument-read" ), _
+		( FB_RTL_EFFECT_ARGUMENT_WRITE, @"argument-write" ), _
+		( FB_RTL_EFFECT_RUNTIME_READ, @"runtime-read" ), _
+		( FB_RTL_EFFECT_RUNTIME_WRITE, @"runtime-write" ), _
+		( FB_RTL_EFFECT_EXTERNAL_IO, @"external-io" ), _
+		( FB_RTL_EFFECT_SYNCHRONIZATION, @"synchronization" ), _
+		( FB_RTL_EFFECT_ERROR_HANDLING, @"error-handling" ), _
+		( FB_RTL_EFFECT_PROFILING, @"profiling" ), _
+		( FB_RTL_EFFECT_PROCESS_EXIT, @"process-exit" ), _
+		( FB_RTL_EFFECT_CODE_EXECUTION, @"code-execution" ), _
+		( FB_RTL_EFFECT_COMPUTATION, @"computation" ), _
+		( FB_RTL_EFFECT_CONTROL_TRANSFER, @"control-transfer" ) _
+	}
+
+	'' Most runtime contracts have one effect. Return its spelling directly.
+	dim as integer bytes = 0
+	for i as integer = lbound(names) to ubound(names)
+		if( (mask and names(i).flag) = 0 ) then continue for
+		if( mask = names(i).flag ) then return *names(i).spelling
+		if( bytes > 0 ) then bytes += 1
+		bytes += len(*names(i).spelling)
+	next
+	if( bytes = 0 ) then return ""
+
+	dim as string result = space(bytes)
+	if( len(result) <> bytes ) then
+		fbSemanticModelFailAt("cannot allocate runtime effect names")
+		return ""
+	end if
+	dim as integer offset = 0
+	for i as integer = lbound(names) to ubound(names)
+		if( (mask and names(i).flag) = 0 ) then continue for
+		if( offset > 0 ) then
+			result[offset] = asc(",")
+			offset += 1
+		end if
+		mid(result, offset + 1) = *names(i).spelling
+		offset += len(*names(i).spelling)
 	next
 	return result
 end function
@@ -85,7 +114,7 @@ private function hContract( byval sym as FBSYMBOL ptr, byval indirect as integer
 			end if
 		end if
 	end if
-	if( (mask = 0) or (mask > &h7FFFull) ) then fbSemanticModelFailAt("runtime effect mask exceeds its vocabulary")
+	if( (mask = 0) orelse (mask > &h7FFFull) ) then fbSemanticModelFailAt("runtime effect mask exceeds its vocabulary")
 	dim as string certainty = "known-potential"
 	if( mask and FB_RTL_EFFECT_UNKNOWN ) then certainty = "unknown-remainder"
 	'' Masks describe potential compiler-language effects, not runtime events.
@@ -101,7 +130,7 @@ end sub
 
 sub fbSemanticModelEffectDeclaration( byval sym as FBSYMBOL ptr, byval identity as longint )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (sym = NULL) orElse (sym->class <> FB_SYMBCLASS_PROC) or (identity <= 0) or (declaration_count >= EFFECT_LIMIT) ) then
+	if( (sym = NULL) orElse (sym->class <> FB_SYMBCLASS_PROC) orelse (identity <= 0) orelse (declaration_count >= EFFECT_LIMIT) ) then
 		fbSemanticModelFailAt("effect declaration has invalid native inputs")
 		exit sub
 	end if
@@ -115,7 +144,7 @@ end sub
 sub fbSemanticModelEffectCall( byval sym as FBSYMBOL ptr, byval indirect as integer, _
 	byval graph as longint, byval action as longint, byval load_id as longint )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (sym = NULL) orElse (sym->class <> FB_SYMBCLASS_PROC) or (graph <= 0) or (action <= 0) or (call_count >= EFFECT_LIMIT) ) then
+	if( (sym = NULL) orElse (sym->class <> FB_SYMBCLASS_PROC) orelse (graph <= 0) orelse (action <= 0) orelse (call_count >= EFFECT_LIMIT) ) then
 		fbSemanticModelFailAt("effect call has invalid native inputs")
 		exit sub
 	end if
@@ -128,7 +157,7 @@ end sub
 sub fbSemanticModelEffectOperation( byref kind as const string, byval opcode as integer, _
 	byref role as const string, byval graph as longint, byval action as longint, byval load_id as longint )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (graph <= 0) or (action <= 0) or (operation_count >= EFFECT_LIMIT) ) then
+	if( (graph <= 0) orelse (action <= 0) orelse (operation_count >= EFFECT_LIMIT) ) then
 		fbSemanticModelFailAt("effect operation has invalid native inputs")
 		exit sub
 	end if

@@ -2,6 +2,8 @@
 '' -----------------------------------------
 ''
 '' File: runtime/rtl-system.bas
+'' The module owns the intrinsic table. rtlSystemModInit() adjusts the TLS
+'' size parameter for the current target before registering the signatures.
 ''
 '' Purpose:
 ''

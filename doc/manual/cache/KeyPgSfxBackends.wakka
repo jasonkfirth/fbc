@@ -15,7 +15,7 @@ Output and capture backends used by FreeBASIC's built-in sound library.
 	- Android: AAudio, OpenSL ES, and the null driver.
 	- JavaScript: WebAudio and the null driver.
 	- Haiku: native Haiku audio and the null driver.
-	- DOS: Sound Blaster, PC speaker, and target-specific MIDI support where available.
+	- DOS: Sound Blaster, Intel ICH AC'97, PC speaker, and target-specific MIDI support where available.
 	- BSD targets: OSS-style backends; OpenBSD uses sndio.
 	- Solaris-like targets: the platform audio device backend.
 	- Wii: ASND.

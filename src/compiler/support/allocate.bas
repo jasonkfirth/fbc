@@ -26,7 +26,8 @@
 private sub fatalOutOfMemory()
 	'' Size overflow and exhausted storage have the same compiler failure
 	'' policy. Continuing after either would expose an undersized buffer.
-	error(4)
+	const OUT_OF_MEMORY = 4
+	error( OUT_OF_MEMORY )
 end sub
 
 '' -------------------------------------------------------------------------
@@ -34,7 +35,7 @@ end sub
 '' -------------------------------------------------------------------------
 
 function xcheckedAdd(byval a as integer, byval b as integer) as integer
-	if( (a < 0) or (b < 0) ) then
+	if( (a < 0) orelse (b < 0) ) then
 		fatalOutOfMemory()
 	end if
 	if( a > XALLOC_MAX_SIZE - b ) then
@@ -44,7 +45,7 @@ function xcheckedAdd(byval a as integer, byval b as integer) as integer
 end function
 
 function xcheckedMultiply(byval count as integer, byval size as integer) as integer
-	if( (count < 0) or (size < 0) ) then
+	if( (count < 0) orelse (size < 0) ) then
 		fatalOutOfMemory()
 	end if
 	if( size <> 0 ) then
@@ -66,7 +67,7 @@ function xcheckedAlign(byval size as integer, byval alignment as integer) as int
 end function
 
 function xgrowthCount(byval count as integer, byval divisor as integer) as integer
-	if( (count < 0) or (divisor <= 0) ) then
+	if( (count < 0) orelse (divisor <= 0) ) then
 		fatalOutOfMemory()
 	end if
 	var growth = count \ divisor
@@ -86,7 +87,7 @@ function xallocate(byval size as integer) as any ptr
 	if( size <= 0 ) then
 		fatalOutOfMemory()
 	end if
-	dim as any ptr p = allocate(size)
+	dim as any ptr p = allocate(cuint(size))
 	if( p = NULL ) then
 		fatalOutOfMemory()
 	end if
@@ -97,7 +98,7 @@ function xcallocate(byval size as integer) as any ptr
 	if( size <= 0 ) then
 		fatalOutOfMemory()
 	end if
-	dim as any ptr p = callocate(size)
+	dim as any ptr p = callocate(cuint(size))
 	if( p = NULL ) then
 		fatalOutOfMemory()
 	end if
@@ -110,7 +111,7 @@ function xreallocate(byval old as any ptr, byval size as integer) as any ptr
 	if( size <= 0 ) then
 		fatalOutOfMemory()
 	end if
-	dim as any ptr p = reallocate(old, size)
+	dim as any ptr p = reallocate(old, cuint(size))
 	if( p = NULL ) then
 		fatalOutOfMemory()
 	end if

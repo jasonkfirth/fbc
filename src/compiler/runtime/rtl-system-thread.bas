@@ -39,8 +39,7 @@ private function hThreadCallMapType _
 		byval udt as integer = FALSE _
 	) as integer
 
-	function = -1
-
+	if( sym = NULL ) then return -1
 	dim as FB_DATATYPE dtype = symbGetType( sym )
 	dim as FBSYMBOL ptr subtype = symbGetSubType( sym )
 
@@ -51,7 +50,7 @@ private function hThreadCallMapType _
 
 	'' Bitfields not supported
 	if( symbIsBitfield( sym ) ) then
-		exit function
+		return -1
 	end if
 
 	if( typeIsPtr( dtype ) ) then
@@ -60,24 +59,25 @@ private function hThreadCallMapType _
 
 	select case( dtype )
 	case FB_DATATYPE_STRING, FB_DATATYPE_USTRING
-		function = iif( udt, -1, FB_THREADCALL_PTR )
+		return iif( udt, -1, FB_THREADCALL_PTR )
 	case FB_DATATYPE_STRUCT
 		'' restrictions to simplify life
+		if( subtype = NULL ) then return -1
 		if( symbGetUDTIsUnion( subtype ) or symbGetUDTHasAnonUnion( subtype ) ) then
-			exit function
+			return -1
 		end if
 		if symbGetUDTAlign( subtype ) <> 0 then
-			exit function
+			return -1
 		end if
 
 		'' FB transforms type with 1 element to that element's type
 		dim as FBSYMBOL ptr first = symbUdtGetFirstField( subtype )
-		if( first = NULL ) then exit function
+		if( first = NULL ) then return -1
 		'' no second field?
 		if( symbUdtGetNextField( first ) = NULL ) then
-			function = hThreadCallMapType( first, TRUE )
+			return hThreadCallMapType( first, TRUE )
 		else
-			function = FB_THREADCALL_STRUCT
+			return FB_THREADCALL_STRUCT
 		end if
 	case FB_DATATYPE_BYTE, FB_DATATYPE_CHAR, FB_DATATYPE_UBYTE, _
 	     FB_DATATYPE_SHORT, FB_DATATYPE_WCHAR, FB_DATATYPE_USHORT, _
@@ -86,21 +86,22 @@ private function hThreadCallMapType _
 	     FB_DATATYPE_LONGINT, FB_DATATYPE_ULONGINT, _
 	     FB_DATATYPE_SINGLE, FB_DATATYPE_DOUBLE
 		select case as const( typeGetSizeType( dtype ) )
-		case FB_SIZETYPE_INT8    : function = FB_THREADCALL_INT8
-		case FB_SIZETYPE_UINT8   : function = FB_THREADCALL_UINT8
-		case FB_SIZETYPE_INT16   : function = FB_THREADCALL_INT16
-		case FB_SIZETYPE_UINT16  : function = FB_THREADCALL_UINT16
-		case FB_SIZETYPE_INT32   : function = FB_THREADCALL_INT32
-		case FB_SIZETYPE_UINT32  : function = FB_THREADCALL_UINT32
-		case FB_SIZETYPE_INT64   : function = FB_THREADCALL_INT64
-		case FB_SIZETYPE_UINT64  : function = FB_THREADCALL_UINT64
-		case FB_SIZETYPE_FLOAT32 : function = FB_THREADCALL_FLOAT32
-		case FB_SIZETYPE_FLOAT64 : function = FB_THREADCALL_FLOAT64
+		case FB_SIZETYPE_INT8    : return FB_THREADCALL_INT8
+		case FB_SIZETYPE_UINT8   : return FB_THREADCALL_UINT8
+		case FB_SIZETYPE_INT16   : return FB_THREADCALL_INT16
+		case FB_SIZETYPE_UINT16  : return FB_THREADCALL_UINT16
+		case FB_SIZETYPE_INT32   : return FB_THREADCALL_INT32
+		case FB_SIZETYPE_UINT32  : return FB_THREADCALL_UINT32
+		case FB_SIZETYPE_INT64   : return FB_THREADCALL_INT64
+		case FB_SIZETYPE_UINT64  : return FB_THREADCALL_UINT64
+		case FB_SIZETYPE_FLOAT32 : return FB_THREADCALL_FLOAT32
+		case FB_SIZETYPE_FLOAT64 : return FB_THREADCALL_FLOAT64
 		case else                : errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 		end select
 	case else
-		exit function
+		return -1
 	end select
+	return -1
 
 end function
 
@@ -123,7 +124,7 @@ private function hThreadCallPushStruct _
 
 	'' push number of elements
 	if( astNewArg( funcexpr, astNewCONSTi( count ) ) = NULL ) then
-		exit function
+		return FALSE
 	end if
 
 	'' push each element
@@ -132,12 +133,12 @@ private function hThreadCallPushStruct _
 		if( hThreadCallPushType( funcexpr, _
 		                         hThreadCallMapType( fld, TRUE ), _
 		                         symbGetSubType( fld ) ) = FALSE ) then
-			exit  function
+			return FALSE
 		end if
 		fld = symbUdtGetNextField( fld )
 	loop while( fld )
 
-	function = TRUE
+	return TRUE
 end function
 
 '':::::
@@ -386,7 +387,7 @@ function rtlThreadCall(byval callexpr as ASTNODE ptr) as ASTNODE ptr
 	if procmode_fb = FB_FUNCMODE_FBCALL then procmode_fb = env.target.fbcall
 	if( procmode_fb = FB_FUNCMODE_CDECL ) then
 		procmode = FB_THREADCALL_CDECL
-	elseif( ((procmode_fb = FB_FUNCMODE_STDCALL) or _
+	elseif( ((procmode_fb = FB_FUNCMODE_STDCALL) orelse _
 			(procmode_fb = FB_FUNCMODE_STDCALL_MS)) and _
 		((env.clopt.target = FB_COMPTARGET_WIN32) or _
 		 (env.clopt.target = FB_COMPTARGET_WINCE) or _

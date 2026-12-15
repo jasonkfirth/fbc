@@ -75,10 +75,24 @@ separate Windows ARM64 installer. JavaScript, Android, Wii, and Xbox each have
 a dedicated Windows installer. Package directories may also contain standalone
 archives, depending on the target and release.
 
+Other published target directories include [AmigaOS](https://deb.fbxl.net/AmigaOS/),
+[AROS](https://deb.fbxl.net/aros/), [Cygwin](https://deb.fbxl.net/cygwin/),
+[DragonFly BSD](https://deb.fbxl.net/Dragonfly/), [FreeBSD](https://deb.fbxl.net/FreeBSD/),
+[Haiku](https://deb.fbxl.net/Haiku/), [illumos](https://deb.fbxl.net/illumos/),
+[macOS](https://deb.fbxl.net/macos/), [MS-DOS](https://deb.fbxl.net/msdos/),
+[NetBSD](https://deb.fbxl.net/NetBSD/), [OpenBSD](https://deb.fbxl.net/OpenBSD/),
+[RISC OS](https://deb.fbxl.net/riscos/), [Solaris](https://deb.fbxl.net/Solaris/),
+[Windows 95](https://deb.fbxl.net/win95/), and
+[Windows CE](https://deb.fbxl.net/wince/). Availability and architecture vary by
+folder and release; follow each directory's `SHA256SUMS` file.
+
+The GCC 16.1.0 Win32/Win64 installer and ZIP include `libsfx.a` and `libsfxmt.a`
+under both `lib/win32/` and `lib/win64/`, along with the SFX headers and examples.
+
 The current Windows installers are available directly:
 
-- [Win32/Win64 GCC 16.2.0](https://deb.fbxl.net/mingw32/FreeBASIC-1.20.6-winlibs-gcc-16.2.0-setup.exe)
-- [Windows ARM64 Clang 23.1.5](https://deb.fbxl.net/mingw32/FreeBASIC-1.20.6-winlibs-arm64-clang-23.1.5-setup.exe)
+- Win32/Win64 with PCRE 8.45 and TRE 0.9.0, built with GCC 16.1.0. [Installer](https://deb.fbxl.net/mingw32/FreeBASIC-1.20.6-winlibs-gcc-16.1.0-setup.exe) · [ZIP](https://deb.fbxl.net/mingw32/FreeBASIC-1.20.6-winlibs-gcc-16.1.0.zip)
+- [Windows ARM64 Clang 22.1.8](https://deb.fbxl.net/mingw32/FreeBASIC-1.20.6-winlibs-arm64-clang-22.1.8-setup.exe)
 - [JavaScript target](https://deb.fbxl.net/mingw32-js/FreeBASIC-1.20.6-fbc-js-setup.exe)
 - [Android target](https://deb.fbxl.net/mingw32-android/FreeBASIC-1.20.6-fbc-android-setup.exe)
 - [Wii target](https://deb.fbxl.net/mingw32-wii/FreeBASIC-1.20.6-fbc-wii-setup.exe)
@@ -87,6 +101,16 @@ The current Windows installers are available directly:
 Always use the repository directory listing or `repo.json` to discover the
 current file. Some target families deliberately retain earlier packages, and
 not every host-side package is rebuilt in every release.
+
+## Tiko Editor downloads
+
+Tiko Editor 1.3.2 application packages are published separately from the
+compiler packages at the [Tiko download index](https://deb.fbxl.net/tiko/).
+The index currently lists Linux builds for Debian Sid, Debian Trixie, and
+Ubuntu Resolute, plus AmigaOS m68k, Android, AROS x86_64, macOS arm64 and
+x86_64, RISC OS ARM, Windows 95 x86, and Windows CE ARM builds. It links to a
+target-specific `SHA256SUMS` file for each package directory; use the index to
+select the exact distribution and architecture.
 
 ## Android development on an Android phone
 

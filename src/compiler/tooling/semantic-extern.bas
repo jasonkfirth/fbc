@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - EXTERN policy observations
 '' File: tooling/semantic-extern.bas
+'' The module owns the observation stack. Nested EXTERN blocks retain their
+'' parent's mangling context until they close.
 '' Purpose: Preserve actual source mangling scope transitions.
 '' Responsibilities: Copy selections, native fallback outcomes and restoration order.
 '' This file intentionally does NOT contain: EXTERN parsing or symbol spelling decisions.
@@ -46,17 +48,17 @@ sub fbSemanticModelExternTransition _
 	  byval entry_context as longint, byref source as LEX_LOCATION, _
 	  byref spelling as const string, byval present as integer, byval recovered as integer )
 	if( fbSemanticModelExternEnabled( ) = FALSE ) then exit sub
-	if( construct <= 0 or entry_context < 0 or (entry_context = 0 and fbSemanticModelFullEnabled( )) or _
-		extern_events >= EXTERN_EVENT_LIMIT or _
-		previous < FB_MANGLING_BASIC or previous > FB_MANGLING_RTLIB or _
-		parser.mangling < FB_MANGLING_BASIC or parser.mangling > FB_MANGLING_RTLIB or _
+	if( construct <= 0 orelse entry_context < 0 orelse (entry_context = 0 andalso fbSemanticModelFullEnabled( )) orelse _
+		extern_events >= EXTERN_EVENT_LIMIT orelse _
+		previous < FB_MANGLING_BASIC orelse previous > FB_MANGLING_RTLIB orelse _
+		parser.mangling < FB_MANGLING_BASIC orelse parser.mangling > FB_MANGLING_RTLIB orelse _
 		len(spelling) > FB_MAXLITLEN ) then
 		fbSemanticModelFailAt("invalid native EXTERN transition")
 		exit sub
 	end if
 	select case kind
 	case "begin"
-		if( extern_depth >= EXTERN_DEPTH_LIMIT or (present = FALSE and len(spelling) > 0) ) then
+		if( extern_depth >= EXTERN_DEPTH_LIMIT orelse (present = FALSE andalso len(spelling) > 0) ) then
 			fbSemanticModelFailAt("native EXTERN scope or spelling limit")
 			exit sub
 		end if
@@ -68,12 +70,12 @@ sub fbSemanticModelExternTransition _
 		extern_depth += 1
 		extern_begins += 1
 	case "end"
-		if( extern_depth = 0 or present or recovered or len(spelling) > 0 ) then
+		if( extern_depth = 0 orelse present orelse recovered orelse len(spelling) > 0 ) then
 			fbSemanticModelFailAt("native EXTERN restoration has no scope")
 			exit sub
 		end if
 		with extern_frames(extern_depth - 1)
-			if( .construct <> construct or .selected <> previous or .previous <> parser.mangling ) then
+			if( .construct <> construct orelse .selected <> previous orelse .previous <> parser.mangling ) then
 				fbSemanticModelFailAt("native EXTERN restoration disagrees with its scope")
 				exit sub
 			end if
@@ -89,7 +91,7 @@ sub fbSemanticModelExternTransition _
 	dim as integer macro_valid
 	'' Compact output keeps internal expansion frames for truthful anchors,
 	'' but does not publish their MI identities. Do not leak those private IDs.
-	if( fbSemanticModelMacroProvenanceEnabled( ) and source.macro_identity > 0 ) then
+	if( fbSemanticModelMacroProvenanceEnabled( ) andalso source.macro_identity > 0 ) then
 		macro_identity = source.macro_identity
 		macro_start = source.macro_start_unit
 		macro_valid = abs(source.macro_unit_valid <> FALSE)

@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-unused-scalar-stores.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Discard unobserved private stores without discarding required calls.
 	Responsibilities: Prove private storage is unread, retain address escapes and
 	hidden loader references, and preserve evaluation of scalar call results.
@@ -96,7 +97,7 @@ private function hCScalarAsmReferencesComplete(byval token as ASTASMTOK ptr) as 
 			if( state <> EXPECT_SYMBOL ) then return FALSE
 			var sym = token->sym
 			if( sym = NULL orelse symbIsVar(sym) = FALSE ) then return FALSE
-			if( symbIsDescriptor(sym) or symbGetArrayDimensions(sym) <> 0 ) then return FALSE
+			if( symbIsDescriptor(sym) orelse symbGetArrayDimensions(sym) <> 0 ) then return FALSE
 			if( typeGetClass(symbGetFullType(sym)) <> FB_DATACLASS_INTEGER ) then return FALSE
 			state = EXPECT_CLOSE
 			saw_operand = TRUE
@@ -132,7 +133,7 @@ private function hCScalarAsmReferencesComplete(byval token as ASTASMTOK ptr) as 
 		end if
 		token = token->next
 	wend
-	return saw_operand and ((state = EXPECT_END) or (state = EXPECT_OPCODE))
+	return saw_operand and ((state = EXPECT_END) orelse (state = EXPECT_OPCODE))
 end function
 
 private function hCScalarStoreHasLifetime(byval sym as FBSYMBOL ptr) as integer
@@ -161,7 +162,7 @@ private function hCScalarStoreCandidate(byval sym as FBSYMBOL ptr) as integer
 		'' stores may disappear only after the ordinary read/escape analysis.
 		'' Keep debugger bindings, caller-owned modes and lifetime-bearing
 		'' values under their existing contracts.
-		if( env.clopt.debuginfo or symbIsParamVarByVal(sym) = FALSE ) then return FALSE
+		if( env.clopt.debuginfo orelse symbIsParamVarByVal(sym) = FALSE ) then return FALSE
 		if( typeGetClass(symbGetFullType(sym)) <> FB_DATACLASS_INTEGER ) then return FALSE
 		if( hCScalarStoreHasLifetime(sym) ) then return FALSE
 		return hCScalarStoreType(symbGetFullType(sym))
@@ -215,7 +216,7 @@ end function
 private sub hCScalarStoreCollect(byval n as ASTNODE ptr)
 	if( n = NULL ) then exit sub
 	if( hCScalarStoreCandidate(n->sym) andalso hCScalarStoreGet(n->sym) = NULL ) then
-		if( c_scalar_store_index.list = NULL ) then hashInit(@c_scalar_store_index, 256, TRUE)
+		if( c_scalar_store_index.list = NULL ) then hashInit(@c_scalar_store_index, C_LOCAL_HASH_BUCKETS, TRUE)
 		var entry = cptr(CSCALARSTORE ptr, listNewNode(@c_scalar_stores))
 		entry->sym = n->sym
 		var key = str(culngint(cuint(n->sym)))
@@ -329,6 +330,7 @@ end function
 '' -------------------------------------------------------------------------
 
 private function hCScalarStoreTarget(byval n as ASTNODE ptr) as CSCALARSTORE ptr
+	if( n = NULL ) then return NULL
 	var target = n->l
 	dim as integer value_context = FALSE, record_field = FALSE
 	if( target = NULL ) then return NULL
@@ -352,19 +354,21 @@ private function hCScalarStoreTarget(byval n as ASTNODE ptr) as CSCALARSTORE ptr
 		if( n->r = NULL ) then return NULL
 		if( target->class = AST_NODECLASS_FIELD ) then
 			if( target->sym = NULL orelse symbFieldIsBitfield(target->sym) ) then return NULL
-			if( target->r <> NULL or target->l = NULL ) then return NULL
-			if( target->l->class <> AST_NODECLASS_VAR ) then return NULL
-			if( target->l->sym = NULL ) then return NULL
-			if( typeGetDtAndPtrOnly(symbGetFullType(target->l->sym)) <> FB_DATATYPE_STRUCT ) then return NULL
+			if( target->r <> NULL ) then return NULL
+			var instance = target->l
+			if( instance = NULL ) then return NULL
+			if( instance->class <> AST_NODECLASS_VAR ) then return NULL
+			if( instance->sym = NULL ) then return NULL
+			if( typeGetDtAndPtrOnly(symbGetFullType(instance->sym)) <> FB_DATATYPE_STRUCT ) then return NULL
 			'' Only ordinary bounded scalar member stores are owned here.
 			'' Pure pointer fields own an address value, not the pointee's lifetime.
 			'' Bitfields and effectful values still keep their record.
 			if( hCScalarStoreType(target->dtype) = FALSE ) then return NULL
 			if( hCScalarStoreDiscardable(n->r) = FALSE ) then return NULL
 			record_field = TRUE
-			target = target->l
+			target = instance
 		end if
-		if( hCScalarStoreDiscardable(n->r) = FALSE ) then
+		if( (record_field = FALSE) andalso hCScalarStoreDiscardable(n->r) = FALSE ) then
 			'' Keep the complete AST and its loader/lifetime ownership. The C
 			'' store owner discards only the destination, in a typed value context.
 			'' Object pointers have a standard C conversion to const void*.
@@ -377,16 +381,19 @@ private function hCScalarStoreTarget(byval n as ASTNODE ptr) as CSCALARSTORE ptr
 		if( n->mem.op <> AST_OP_MEMFILL ) then return NULL
 		if( n->r = NULL orelse n->r->class <> AST_NODECLASS_CONST ) then return NULL
 		if( typeGetClass(n->r->dtype) <> FB_DATACLASS_INTEGER ) then return NULL
-		if( target->class = AST_NODECLASS_ADDROF ) then target = target->l
+		if( target->class = AST_NODECLASS_ADDROF ) then
+			target = target->l
+			if( target = NULL ) then return NULL
+		end if
 	case else
 		return NULL
 	end select
-	if( target = NULL orelse target->class <> AST_NODECLASS_VAR ) then return NULL
+	if( target->class <> AST_NODECLASS_VAR ) then return NULL
 	var entry = hCScalarStoreGet(target->sym)
 	if( entry = NULL ) then return NULL
 	if( record_field = FALSE and target->var_.ofs <> 0 ) then return NULL
 	'' Static backing clears retain their separate initializer owner.
-	if( symbGetArrayDimensions(entry->sym) <> 0 and symbIsStatic(entry->sym) ) then return NULL
+	if( symbGetArrayDimensions(entry->sym) <> 0 andalso symbIsStatic(entry->sym) ) then return NULL
 	if( symbIsRef(entry->sym) ) then
 		'' Only the physical pointer slot is owned here. A semantic value store
 		'' must not become dead merely because the reference name is unread.
@@ -398,7 +405,7 @@ private function hCScalarStoreTarget(byval n as ASTNODE ptr) as CSCALARSTORE ptr
 	var storage_bytes = iif(symbIsRef(entry->sym), clngint(env.pointersize), symbGetRealSize(entry->sym))
 	if( record_field ) then
 		'' Subtraction avoids overflow when checking the selected field span.
-		if( target->var_.ofs < 0 or bytes <= 0 ) then return NULL
+		if( target->var_.ofs < 0 orelse bytes <= 0 ) then return NULL
 		if( target->var_.ofs > storage_bytes ) then return NULL
 		if( bytes > storage_bytes - target->var_.ofs ) then return NULL
 	else
@@ -601,8 +608,12 @@ private function hCScalarStorePrune(byval n as ASTNODE ptr, byval value_used as 
 		    typeGetClass(n->dtype) = FB_DATACLASS_INTEGER andalso _
 		    n->call.tmpres = NULL andalso n->sym <> NULL andalso _
 		    symbGetIsThrowable(n->sym) = FALSE ) then
-			var ignored = astIgnoreCallResult(n)
-			assert(ignored = n)
+			'' This pass can discard an integer result in place. It
+			'' cannot install a replacement tree in the parent LINK.
+			if( astIgnoreCallResult(n) <> n ) then
+				errReportEx(FB_ERRMSG_INTERNAL, __FUNCTION__)
+				return FALSE
+			end if
 			return TRUE
 		end if
 	end if
@@ -667,7 +678,7 @@ private function hCScalarStoresBegin(byval proc as FBSYMBOL ptr, byval first as 
 	if( c_local_refs_complete = FALSE ) then
 		'' Debug mode disables general local removal, independently of scan
 		'' completeness. Admit only scratch candidates in a non-opaque body.
-		if( env.clopt.debuginfo = FALSE or ctx.computedgotoopaque ) then return FALSE
+		if( env.clopt.debuginfo = FALSE orelse ctx.computedgotoopaque ) then return FALSE
 	end if
 	var n = first
 	while( n <> NULL )

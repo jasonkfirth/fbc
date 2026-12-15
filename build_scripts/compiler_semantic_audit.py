@@ -139,12 +139,27 @@ def invoke(command: list[str], cwd: Path, log: Path, timeout: int) -> int:
         except subprocess.TimeoutExpired:
             # Terminate the compiler's process group, including any tool it
             # launched, rather than leaving a child behind after a failed job.
-            os.killpg(process.pid, signal.SIGTERM)
-            try:
-                process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
+            if os.name == "nt":
+                taskkill = shutil.which("taskkill")
+                if taskkill is None:
+                    system_root = os.environ.get("SystemRoot", r"C:\Windows")
+                    taskkill = str(Path(system_root) / "System32" / "taskkill.exe")
+                try:
+                    subprocess.run([taskkill, "/PID", str(process.pid), "/T", "/F"],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=5, check=False)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                if process.poll() is None:
+                    process.kill()
                 process.wait()
+            else:
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
             return 124
 
 
@@ -160,6 +175,11 @@ def emission_hashes(modules: list[Path], backend: str, destination: Path,
         shutil.copy2(path, destination / path.name)
         result[name] = digest(path)
     return result
+
+
+def module_path_identity(path: str | Path) -> str:
+    """Normalize host path spelling before comparing compiler module records."""
+    return os.path.normcase(os.path.normpath(os.fspath(path)))
 
 
 def physical_lines(path: Path) -> list[str]:
@@ -212,8 +232,13 @@ def expression_facts(model) -> Counter:
 
 def audit_exports(common: list[str], modules: list[Path], work: Path,
                   backend: str, timeout: int, private_emissions: bool = False,
-                  cwd: Path | None = None, keep_going: bool = False) -> dict:
+                  cwd: Path | None = None, keep_going: bool = False,
+                  modes: tuple[str, ...] = ("off", "full", "expressions")) -> dict:
     from sidecar import Model
+
+    if (not modes or modes[0] != "off" or len(set(modes)) != len(modes)
+            or any(mode not in ("off", "full", "expressions") for mode in modes)):
+        raise ValueError("Semantic audit modes must start with off and contain unique known modes")
 
     full = None
     baseline = None
@@ -233,7 +258,7 @@ def audit_exports(common: list[str], modules: list[Path], work: Path,
             module_arguments += ["-o", str(object_path), str(module)]
             emitted_paths.append(object_path.with_suffix(EMISSION_SUFFIX[backend]))
     errors = []
-    for mode in ("off", "full", "expressions"):
+    for mode in modes:
         model_path = work / (mode + ".tsv")
         option = [] if mode == "off" else [
             "-semantic-model" if mode == "full" else "-semantic-model-expressions", str(model_path)]
@@ -253,7 +278,9 @@ def audit_exports(common: list[str], modules: list[Path], work: Path,
             if baseline is not None and emitted != baseline:
                 raise ValueError("Semantic export changed emitted program code in " + mode + " mode")
             model = Model.read(model_path, expressions_only=mode == "expressions")
-            if [row[1] for row in model.records["M"]] != [str(module) for module in modules]:
+            actual_modules = [module_path_identity(row[1]) for row in model.records["M"]]
+            expected_modules = [module_path_identity(module) for module in modules]
+            if actual_modules != expected_modules:
                 raise ValueError("Semantic export changed or omitted a translation unit")
             if mode == "full" and any(context[5] != backend for context in model.contexts):
                 raise ValueError("Semantic export reported the wrong emission backend")

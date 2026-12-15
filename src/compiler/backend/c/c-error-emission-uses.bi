@@ -1,5 +1,6 @@
 '' Project: FreeBASIC C ERROR owner emission
 '' File: backend/c/c-error-emission-uses.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Retain only labels and context bindings used by their emitted C function.
 '' Responsibilities: Distinguish owner references from callback references and inspect bounded C buffers.
 '' This file intentionally does NOT alter source control flow or runtime ownership.

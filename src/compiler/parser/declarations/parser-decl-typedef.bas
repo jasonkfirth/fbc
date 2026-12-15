@@ -127,7 +127,7 @@ private function hReadType _
 	'' dtype is modified as needed
 	hPtrDecl( dtype )
 
-	function = @tname
+	return @tname
 end function
 
 private sub hAddForwardRef _

@@ -83,7 +83,7 @@ function symbAddNamespace _
 	s->nspc.cnt = 0
 	s->nspc.last_tail = NULL
 
-	function = s
+	return s
 
 end function
 
@@ -92,6 +92,9 @@ sub symbDelNamespaceMembers _
 		byval s as FBSYMBOL ptr, _
 		byval delete_hashtb as integer _
 	)
+	if( s = NULL ) then
+		exit sub
+	end if
 
 	'' The namespace can be a NAMESPACE, STRUCT or ENUM, assuming that
 	'' FBS_STRUCT, FBS_ENUM and FBS_NAMESPACE all extend FBNAMESPC.
@@ -122,21 +125,21 @@ end sub
 '':::::
 private function hAddImport _
 	( _
-		byval dst_ns as FBSYMBOL ptr _
+		byref dst_ns as FBSYMBOL _
 	) as FBSYMBOL ptr
 
 	dim as FBSYMBOLTB ptr symbtb = any
 	dim as FBHASHTB ptr hashtb = any
 	dim as integer is_local = any
 
-	if( dst_ns = symbGetCurrentNamespc( ) ) then
+	if( @dst_ns = symbGetCurrentNamespc( ) ) then
 		symbtb = NULL
 		hashtb = NULL
 		is_local = 0
 	else
-		symbtb = @symbGetCompSymbTb( dst_ns )
-		hashtb = @symbGetCompHashTb( dst_ns )
-		is_local = symbIsLocal( dst_ns )
+		symbtb = @symbGetCompSymbTb( @dst_ns )
+		hashtb = @symbGetCompHashTb( @dst_ns )
+		is_local = symbIsLocal( @dst_ns )
 	end if
 
 	'' easier to be added as a symbol because it will be removed
@@ -154,13 +157,13 @@ end function
 '':::::
 private sub hAddToHashTbList _
 	( _
-		byval ns as FBSYMBOL ptr _
+		byref ns as FBSYMBOL _
 	)
 
 	'' add it to hash tb list
-	symbGetCompExt( ns )->cnt += 1
-	if( symbGetCompExt( ns )->cnt = 1 ) then
-		symbHashListInsertNamespace( ns, symbGetCompSymbTb( ns ).head )
+	symbGetCompExt( @ns )->cnt += 1
+	if( symbGetCompExt( @ns )->cnt = 1 ) then
+		symbHashListInsertNamespace( @ns, symbGetCompSymbTb( @ns ).head )
 	end if
 
 end sub
@@ -168,13 +171,19 @@ end sub
 '':::::
 private sub hDelFromHashTbList _
 	( _
-		byval ns as FBSYMBOL ptr _
+		byref ns as FBSYMBOL _
 	)
 
-	'' del the ns from hash tb list
-	symbGetCompExt( ns )->cnt -= 1
-	if( symbGetCompExt( ns )->cnt = 0 ) then
-		symbHashListRemoveNamespace( ns )
+	'' Leaving a namespace drops its active imports, but the USING
+	'' symbols live until the namespace itself is deleted. There may
+	'' be no lookup entry left to remove at that point.
+	var ext = symbGetCompExt( @ns )
+	if( (ext = NULL) orelse (ext->cnt <= 0) ) then
+		exit sub
+	end if
+	ext->cnt -= 1
+	if( ext->cnt = 0 ) then
+		symbHashListRemoveNamespace( @ns )
 	end if
 
 end sub
@@ -187,30 +196,30 @@ private function hIsOnParentList _
 	) as integer
 
 	dim as FBSYMBOL ptr parent = dst_ns
-	do until( parent = @symbGetGlobalNamespc( ) )
+	do while( (parent <> NULL) andalso (parent <> @symbGetGlobalNamespc( )) )
 		if( src_ns = parent ) then
 			return TRUE
 		end if
 		parent = symbGetNamespace( parent )
 	loop
 
-	function = FALSE
+	return FALSE
 
 end function
 
 '':::::
 private function hIsOnImportList _
 	( _
-		byval src_ns as FBSYMBOL ptr, _
-		byval dst_ns as FBSYMBOL ptr _
+		byref src_ns as FBSYMBOL, _
+		byref dst_ns as FBSYMBOL _
 	) as integer
 
-	if( symbGetCompExt( dst_ns ) <> NULL ) Then
+	if( symbGetCompExt( @dst_ns ) <> NULL ) Then
 
-		dim as FBSYMBOL ptr imp_ = symbGetCompImportHead( dst_ns )
+		dim as FBSYMBOL ptr imp_ = symbGetCompImportHead( @dst_ns )
 
 		do while( imp_ <> NULL )
-			if( symbGetImportNamespc( imp_ ) = src_ns ) then
+			if( symbGetImportNamespc( imp_ ) = @src_ns ) then
 				return TRUE
 			end if
 			imp_ = symbGetImportNext( imp_ )
@@ -218,7 +227,7 @@ private function hIsOnImportList _
 
 	End if
 
-	function = FALSE
+	return FALSE
 
 end function
 
@@ -228,6 +237,9 @@ function symbNamespaceImportEx _
 		byval ns as FBSYMBOL ptr, _
 		byval to_ns as FBSYMBOL ptr _
 	) as integer
+	if( (ns = NULL) orelse (to_ns = NULL) ) then
+		return FALSE
+	end if
 
 	'' importing itself or a parent?
 	if( hIsOnParentList( ns, to_ns ) ) then
@@ -236,13 +248,14 @@ function symbNamespaceImportEx _
 
 	if( symbGetCompExt( ns ) = NULL ) then
 		symbGetCompExt( ns ) = symbCompAllocExt( )
+		if( symbGetCompExt( ns ) = NULL ) then return FALSE
 	end if
 
 	'' not already on list?
-	if( hIsOnImportList( ns, to_ns ) = FALSE ) then
+	if( hIsOnImportList( *ns, *to_ns ) = FALSE ) then
 		dim as FBSYMBOL ptr imp_ = any
 
-		imp_ = hAddImport( to_ns )
+		imp_ = hAddImport( *to_ns )
 		if( imp_ = NULL ) then
 			return FALSE
 		end if
@@ -265,10 +278,10 @@ function symbNamespaceImportEx _
 		loop
 
 		'' add to hash tb list
-		hAddToHashTbList( ns )
+		hAddToHashTbList( *ns )
 	end if
 
-	function = TRUE
+	return TRUE
 
 end function
 
@@ -288,6 +301,9 @@ sub symbNamespaceRemove _
 		byval imp_ as FBSYMBOL ptr, _
 		byval hashonly as integer _
 	)
+	if( imp_ = NULL ) then
+		exit sub
+	end if
 
 	if( symbGetImportNamespc( imp_ ) <> NULL ) then
 		fbSemanticModelNamespaceImportRemoved(imp_, hashonly)
@@ -295,7 +311,7 @@ sub symbNamespaceRemove _
 		'' exported. Retain the compiler's USING relationship while it is live.
 		fbSemanticModelExportSymbolDetails(imp_)
 		'' remove all USING's
-		hDelFromHashTbList( symbGetImportNamespc( imp_ ) )
+		hDelFromHashTbList( *symbGetImportNamespc( imp_ ) )
 		symbCompDelFromExportList( imp_ )
 		symbCompDelFromImportList( imp_ )
 		symbGetImportNamespc( imp_ ) = NULL
@@ -313,6 +329,9 @@ sub symbNamespaceReImport _
 	( _
 		byval ns as FBSYMBOL ptr _
 	)
+	if( (ns = NULL) orelse (symbGetCompExt( ns ) = NULL) ) then
+		exit sub
+	end if
 	fbSemanticModelNamespaceRefresh(ns, TRUE)
 
 	'' currently at the import hash tb?

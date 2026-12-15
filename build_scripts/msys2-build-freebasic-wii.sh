@@ -131,6 +131,7 @@ Wii runtime libraries, and optionally a bundled devkitPro toolchain.
 
 Options:
   --buildroot DIR          Temporary build root [${BUILDROOT}]
+  --worktree DIR           Isolated FreeBASIC source copy [${WORKTREE}]
   --package-root DIR       Package directory to create [${PACKAGE_ROOT}]
   --archive PATH           Zip archive output [${ARCHIVE_PATH}]
   --installer PATH         NSIS installer output [${INSTALLER_PATH}]
@@ -343,6 +344,10 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --buildroot)
             BUILDROOT="$(normalize_path "$2")"
+            shift 2
+            ;;
+        --worktree)
+            WORKTREE="$(normalize_path "$2")"
             shift 2
             ;;
         --package-root)
@@ -606,6 +611,8 @@ ensure_devkitpro()
 build_wii_freebasic()
 {
     local build_fbc
+    local build_tmp_dir
+    local build_tmp_dir_win
 
     if [ "${DO_BUILD}" -eq 0 ]; then
         return 0
@@ -620,13 +627,19 @@ build_wii_freebasic()
     fi
 
     build_fbc="$(detect_host_fbc)" || fail "could not find a host fbc; set HOST_FBC=/path/to/fbc"
+    build_tmp_dir="${TMPDIR:-${BUILDROOT}/tmp}"
+    mkdir -p "${build_tmp_dir}"
+    build_tmp_dir_win="$(windows_path "${build_tmp_dir}")"
 
     msg "Building Wii compiler and libraries"
 
     (
         cd "${WORKTREE}"
 
-        run make -f GNUmakefile -j"${JOBS}" \
+        # Native MinGW tools do not inherit the MSYS temporary-directory
+        # variables reliably, so pass Windows paths through make to its tools.
+        run make TMP="${build_tmp_dir_win}" TEMP="${build_tmp_dir_win}" TMPDIR="${build_tmp_dir_win}" \
+            -f GNUmakefile -j"${JOBS}" \
             TARGET_TRIPLET="${HOST_TRIPLET}" \
             TARGET="${HOST_TRIPLET}" \
             CC="${HOST_CC}" \
@@ -642,7 +655,8 @@ build_wii_freebasic()
             compiler-wii
 
         run env PATH="${DEVKITPPC}/bin:${DEVKITPRO}/tools/bin:${PATH}" \
-            make -f GNUmakefile -j"${JOBS}" \
+            make TMP="${build_tmp_dir_win}" TEMP="${build_tmp_dir_win}" TMPDIR="${build_tmp_dir_win}" \
+            -f GNUmakefile -j"${JOBS}" \
             TARGET_OS=wii \
             TARGET_TRIPLET="${WII_TARGET_TRIPLET}" \
             TARGET="${WII_TARGET_TRIPLET}" \
@@ -1043,6 +1057,8 @@ build_installer()
     local makensis="${NSIS_EXE}"
     local nsis_script="${BUILDROOT}/freebasic-wii.nsi"
     local installer_payload_zip="${BUILDROOT}/freebasic-wii-installer-payload.zip"
+    local nsis_tmp_dir="${BUILDROOT}/nsis-tmp"
+    local nsis_tmp_dir_win
 
     if [ "${DO_INSTALLER}" -eq 0 ]; then
         return 0
@@ -1065,6 +1081,8 @@ build_installer()
     msg "Building NSIS installer"
 
     mkdir -p "$(dirname "${INSTALLER_PATH}")"
+    mkdir -p "${nsis_tmp_dir}"
+    nsis_tmp_dir_win="$(windows_path "${nsis_tmp_dir}")"
     msg "Creating Wii NSIS payload zip"
     rm -f "${installer_payload_zip}"
     (
@@ -1074,7 +1092,10 @@ build_installer()
 
     write_nsis_script "${nsis_script}" "${installer_payload_zip}"
     rm -f "${INSTALLER_PATH}"
-    if ! run "${makensis}" "${nsis_script}"; then
+    # NSIS is a native Windows process, so pass it a Windows temp path instead
+    # of the MSYS /tmp path, which can fill the system drive during large builds.
+    if ! run env TEMP="${nsis_tmp_dir_win}" TMP="${nsis_tmp_dir_win}" \
+        TMPDIR="${nsis_tmp_dir_win}" "${makensis}" "${nsis_script}"; then
         rm -f "${installer_payload_zip}"
         fail "makensis failed while creating FreeBASIC Wii installer"
     fi

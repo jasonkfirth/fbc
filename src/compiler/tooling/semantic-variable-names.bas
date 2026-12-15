@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - original variable declaration names
 '' File: tooling/semantic-variable-names.bas
+'' The module owns the spelling count. Reset it with the declaration
+'' observations for the next translation.
 '' Purpose: Retain accepted case before BASIC symbol names become canonical.
 '' Responsibilities: Native ownership, physical/macro origins and complete counts.
 '' This file intentionally does NOT contain: a declaration parser or naming policy.
@@ -37,9 +39,13 @@ sub fbSemanticModelVariableDeclarationSpelling _
 	'' Compact exports cannot retain generated declaration ownership. Do not
 	'' claim a complete spelling set when some accepted inputs have no origin.
 	if( fbSemanticModelMacroProvenanceEnabled( ) = FALSE ) then exit sub
-	if( lex.ctx->semantic_probe or (sym = NULL) or (spelling = NULL) ) then exit sub
-	if( (sym->class <> FB_SYMBCLASS_VAR) or (len(*spelling) < 1) or _
-	    (len(*spelling) > FB_MAXNAMELEN) or (ucase(*spelling) <> ucase(*symbGetName(sym))) ) then
+	if( lex.ctx = NULL ) then exit sub
+	if( lex.ctx->semantic_probe ) then exit sub
+	if( sym = NULL ) then exit sub
+	if( spelling = NULL ) then exit sub
+	dim as integer namelen = len(*spelling)
+	if( (sym->class <> FB_SYMBCLASS_VAR) orelse (namelen < 1) orelse (namelen > FB_MAXNAMELEN) orelse _
+	    (symbGetName(sym) = NULL) orelse (ucase(*spelling) <> ucase(*symbGetName(sym))) ) then
 		fbSemanticModelFailAt("invalid variable declaration spelling")
 		exit sub
 	end if
@@ -50,7 +56,7 @@ sub fbSemanticModelVariableDeclarationSpelling _
 	dim as longint symbolid = fbSemanticModelSymbolId(sym)
 	dim as longint statement = fbSemanticModelCurrentStatement( )
 	dim as longint sourceid = fbSemanticModelCurrentSource( )
-	if( (symbolid = 0) or (statement = 0) or (sourceid = 0) ) then
+	if( (symbolid = 0) orelse (statement = 0) orelse (sourceid = 0) ) then
 		fbSemanticModelFailAt("unavailable variable declaration spelling ownership")
 		exit sub
 	end if

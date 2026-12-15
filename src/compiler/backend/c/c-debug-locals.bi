@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-debug-locals.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Describe named debug storage without evaluating an unread value.
 	Responsibilities: Index optimized-AST reads and retain local declarations,
 	stores and lifetime code required by source debugging.
@@ -21,7 +22,7 @@ end sub
 private sub hCDebugLocalRead(byval sym as FBSYMBOL ptr)
 	if( sym = NULL orelse symbIsVar(sym) = FALSE ) then exit sub
 	if( symbIsLocal(sym) = FALSE ) then exit sub
-	if( c_debug_local_reads.list = NULL ) then hashInit(@c_debug_local_reads, 256, TRUE)
+	if( c_debug_local_reads.list = NULL ) then hashInit(@c_debug_local_reads, C_LOCAL_HASH_BUCKETS, TRUE)
 	var key = str(culngint(cuint(sym)))
 	if( hashLookup(@c_debug_local_reads, strptr(key)) = NULL ) then
 		hashAdd(@c_debug_local_reads, ZstrDup(strptr(key)), sym, hashHash(strptr(key)))
@@ -29,7 +30,7 @@ private sub hCDebugLocalRead(byval sym as FBSYMBOL ptr)
 end sub
 
 private sub hCDebugLocalReads(byval n as ASTNODE ptr)
-	if( env.clopt.debuginfo = FALSE or n = NULL ) then exit sub
+	if( env.clopt.debuginfo = FALSE orelse n = NULL ) then exit sub
 	select case as const n->class
 	case AST_NODECLASS_ASSIGN
 		if( n->l <> NULL andalso n->l->class = AST_NODECLASS_VAR ) then
@@ -62,10 +63,10 @@ end sub
 private function hCDebugLocalAcknowledgement _
 	( byval sym as FBSYMBOL ptr, byref identifier as const string ) as string
 
-	if( env.clopt.debuginfo = FALSE or ctx.computedgotoopaque ) then return ""
-	if( symbIsLocal(sym) = FALSE or symbIsParamVar(sym) ) then return ""
+	if( env.clopt.debuginfo = FALSE orelse ctx.computedgotoopaque ) then return ""
+	if( symbIsLocal(sym) = FALSE orelse symbIsParamVar(sym) ) then return ""
 	if( symbIsTemp(sym) or symbGetIsImplicit(sym) or symbIsDescriptor(sym) ) then return ""
-	if( symbIsRef(sym) or symbGetArrayDimensions(sym) <> 0 ) then return ""
+	if( symbIsRef(sym) orelse symbGetArrayDimensions(sym) <> 0 ) then return ""
 	if( (sym->attrib and (FB_SYMBATTRIB_SHARED or FB_SYMBATTRIB_COMMON or _
 	    FB_SYMBATTRIB_PUBLIC or FB_SYMBATTRIB_EXTERN or FB_SYMBATTRIB_IMPORT or _
 	    FB_SYMBATTRIB_FUNCRESULT or FB_SYMBATTRIB_THREADLOCAL or FB_SYMBATTRIB_THREADLOCALC)) <> 0 ) then return ""

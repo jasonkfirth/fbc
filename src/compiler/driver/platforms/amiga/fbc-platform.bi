@@ -43,14 +43,14 @@ private function fbcAmigaPlatformGetLinkerTool( ) as integer
 	if( fbcAmigaPlatformIsSelected( ) ) then
 		return FBCTOOL_GCC
 	end if
-	function = FBCTOOL_LD
+	return FBCTOOL_LD
 end function
 
 private function fbcAmigaPlatformGetToolPrefix( byval cputype as integer ) as string
 	if( cputype = FB_CPUTYPE_M68K ) then
 		return "m68k-amigaos"
 	end if
-	function = ""
+	return ""
 end function
 
 private sub fbcAmigaPlatformAddDefaultIncludePaths( byref incpath as string )
@@ -78,7 +78,7 @@ private function fbcAmigaPlatformAddCCompilerCpuOptions( byref ccline as string 
 		'' is in GG:bin, which the installed Shell PATH already includes.
 		ccline += "-B GG:lib/gcc-lib/ "
 	#endif
-	function = TRUE
+	return TRUE
 end function
 
 private sub fbcAmigaPlatformAddAssemblerOptions( byref ascline as string )

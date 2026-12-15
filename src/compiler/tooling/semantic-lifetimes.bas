@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - semantic lifetime observations
 '' File: tooling/semantic-lifetimes.bas
+'' Module state counts cleanup groups, actions and generated nodes separately
+'' so the reader can check their correspondence.
 '' Purpose: Retain actual normal scope/procedure teardown and its inserted roots.
 '' Responsibilities: Copy group owners, selected storage, order and bounded closure.
 '' This file intentionally does NOT contain: destructor selection or AST lowering.
@@ -37,7 +39,7 @@ private sub hProperty( byref key as const string, byref value as const string )
 end sub
 
 private function hGroup( byval identity as longint ) as integer
-	if( (identity < 1) or (identity > group_count) ) then
+	if( (identity < 1) orelse (identity > group_count) ) then
 		fbSemanticModelFailAt("lexical cleanup has no observed native group")
 		return FALSE
 	end if
@@ -63,8 +65,9 @@ function fbSemanticModelLexicalCleanupBegin( byval owner as FBSYMBOL ptr ) as lo
 		fbSemanticModelFailAt("lexical cleanup has another native procedure class")
 		return 0
 	end if
-	dim as longint owner_id = fbSemanticModelSymbolId(owner), proc_id = fbSemanticModelSymbolId(ast.proc.curr->sym)
-	if( (owner_id <= 0) or (proc_id <= 0) ) then exit function
+	dim as longint owner_id = fbSemanticModelSymbolId(owner)
+	dim as longint proc_id = fbSemanticModelSymbolId(ast.proc.curr->sym)
+	if( (owner_id <= 0) orelse (proc_id <= 0) ) then exit function
 	dim as longint identity = hNext(group_count)
 	if( identity = 0 ) then exit function
 	hProperty("native-lexical-cleanup-group:" + fbSemanticModelNumber(identity), fbSemanticModelNumber(owner_id) + _
@@ -76,7 +79,7 @@ end function
 sub fbSemanticModelLexicalCleanup( byval group_id as longint, byval ordinal as integer, byval variable as FBSYMBOL ptr, byval action as ASTNODE ptr )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
 	if( hGroup(group_id) = FALSE ) then exit sub
-	if( (ordinal < 1) or (ordinal > LIFETIME_LIMIT) or (variable = NULL) ) then
+	if( (ordinal < 1) orelse (ordinal > LIFETIME_LIMIT) orelse (variable = NULL) ) then
 		fbSemanticModelFailAt("lexical cleanup has an unavailable ordinal or variable")
 		exit sub
 	end if
@@ -103,7 +106,7 @@ end sub
 sub fbSemanticModelLexicalCleanupEnd( byval group_id as longint, byval count as integer )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
 	if( hGroup(group_id) = FALSE ) then exit sub
-	if( (count < 0) or (count > LIFETIME_LIMIT) ) then
+	if( (count < 0) orelse (count > LIFETIME_LIMIT) ) then
 		fbSemanticModelFailAt("lexical cleanup count exceeds its bound")
 		exit sub
 	end if
@@ -112,7 +115,7 @@ end sub
 
 sub fbSemanticModelLexicalCleanupNode( byval node as ASTNODE ptr, byval identity as longint )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (node = NULL) or (identity <= 0) ) then
+	if( (node = NULL) orelse (identity <= 0) ) then
 		fbSemanticModelFailAt("lexical cleanup node has unavailable inputs")
 		exit sub
 	end if

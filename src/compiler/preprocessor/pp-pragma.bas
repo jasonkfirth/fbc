@@ -2,6 +2,8 @@
 '' -----------------------------------------
 ''
 '' File: preprocessor/pp-pragma.bas
+'' The module owns one value stack per pragma. Initialization resets every
+'' stack before processing another translation unit.
 ''
 '' Purpose:
 ''
@@ -259,7 +261,7 @@ private sub pragmaReserve( )
 		end if
 	end if
 
-	if( (haveAsm = TRUE) or (haveExtern = TRUE) ) then
+	if( (haveAsm = TRUE) orelse (haveExtern = TRUE) ) then
 		'' symbol
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
 		exit sub
@@ -465,7 +467,8 @@ sub ppPragma( )
 		end select
 	else
 		if( (pragmaOpt(p).flags and (LEXPP_PRAGMAFLAG_CAN_PUSHPOP or LEXPP_PRAGMAFLAG_CAN_ASSIGN)) <> 0 ) then
-			dim as longint semantic_requested = value, semantic_before = hPragmaValue(p)
+			dim as longint semantic_requested = value
+			dim as longint semantic_before = hPragmaValue(p)
 			dim as longint semantic_context = fbSemanticModelCurrentContext( )
 			select case pragmaOpt(p).grp
 			case LEXPP_PRAGMAGRP_PDCHECK

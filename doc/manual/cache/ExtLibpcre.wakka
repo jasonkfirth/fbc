@@ -4,7 +4,7 @@ Consists of a set of functions that implement regular expression pattern matchin
 Website: https://www.pcre.org
 Platforms supported: Windows, Linux, FreeBSD, Haiku
 Headers to include: pcre.bi, pcre16.bi, pcre32.bi, pcreposix.bi
-Header version: 8.37 (PCRE 1)
+Header version: 8.45 (PCRE 1)
 Examples: in examples/regex/PCRE/
 
 Haiku R1 beta 6 amd64: `examples/regex/PCRE/pcredemo.bas` and
@@ -14,9 +14,9 @@ against HaikuPorts PCRE 8.45. The latter uses the sibling
 
 These bindings use the original PCRE API. PCRE 2 has different entry points and cannot replace a PCRE 1 library when linking these examples. Match offsets and capture counts use C ##int##, represented by FreeBASIC ##Long## even on Win64.
 
-On Windows, allocator and callout exports are DLL data containing function pointers. The bindings import that data with ##Extern Import##. Define ##PCRE_STATIC## when linking static PCRE archives so the declarations refer directly to the archive's variables. Use libraries built for the executable's bitness and the required character width.
+The Win32/Win64 desktop distribution includes PCRE 8.45 with Unicode and JIT support for 8-, 16-, and 32-bit code units, plus its POSIX wrapper. For DLL builds, put the matching DLLs from ##bin/win32## or ##bin/win64## beside the executable, or add that directory to ##PATH## before running it.
 
-The Windows examples were checked with PCRE 8.45 DLLs and static archives on Win64, and genuine PCRE 8.32 static archives on Win32. Native C checks used matching SDK headers and compared the layouts used by these examples; this does not qualify every entry point in the 8.37 binding against the older 8.32 engine.
+On Windows, allocator and callout exports are DLL data containing function pointers. The bindings import that data with ##Extern Import##. To link the bundled static PCRE archives, compile with ##-static -d PCRE_STATIC## so the declarations refer directly to the archive's variables.
 
 ##pcredemo.bas## compiles one pattern, checks capture offsets and releases the pattern with ##pcre_free##. Its optional command-line arguments select the pattern and subject. A malformed pattern returns a nonzero exit status; no match is a normal result.
 

@@ -117,7 +117,7 @@ These helpers deliberately do not define a whole message protocol. Real protocol
 
 {{fbdoc item="target"}}
 	- The byte encoding helpers are source-level and do not depend on a particular operating system.
-	- TCP examples require targets with ##[[KeyPgOpenTcp|Open Tcp]]## support. Some targets, including DOS and JavaScript, do not provide TCP support.
+	- TCP examples require a runtime with ##[[KeyPgOpenTcp|Open Tcp]]## support. The default DOS runtime has TCP disabled; a Watt-32-enabled DOS runtime can provide it. JavaScript uses browser WebSockets through a separate asynchronous API, not this stream interface.
 	- Floating-point helpers assume the target stores ##Single## and ##Double## in the normal IEEE-style layout used by supported FreeBASIC targets.
 
 {{fbdoc item="diff"}}

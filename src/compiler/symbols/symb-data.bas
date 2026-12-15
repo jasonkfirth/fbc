@@ -90,7 +90,7 @@ declare function closestType _
 '' Borrow the current row; target initialization may still update the table.
 function symbGetDatatypeInfo( byval dtype as integer ) byref as const SYMB_DATATYPE
 
-	if( (dtype < FB_DATATYPE_VOID) or (dtype >= FB_DATATYPES) ) then
+	if( (dtype < FB_DATATYPE_VOID) orelse (dtype >= FB_DATATYPES) ) then
 		'' symbInit() precedes errInit(), which resets the error count. A
 		'' fallback row could therefore turn this invariant failure into success.
 		'' Force the diagnostic and stop without returning an invalid reference.
@@ -100,6 +100,12 @@ function symbGetDatatypeInfo( byval dtype as integer ) byref as const SYMB_DATAT
 	end if
 
 	return symb_dtypeTB(dtype)
+end function
+
+'' Normalize a full type only after evaluating the caller's expression.
+'' A pointer uses the target pointer row regardless of its base type.
+function symbGetFullTypeInfo( byval dtype as integer ) byref as const SYMB_DATATYPE
+	return symbGetDatatypeInfo( typeGet( dtype ) )
 end function
 
 sub symbDataInit( )
@@ -113,51 +119,38 @@ sub symbDataInit( )
 	const INTEGER_32BIT_INTRANK = 41
 	const UINT_32BIT_INTRANK = 46
 
+	dim as integer signed_size, unsigned_size
 	if( fbIs64bit( ) ) then
-		'' 64bit
-		env.pointersize = 8
-		symb_dtypeTB(FB_DATATYPE_INTEGER ).size = 8
-		symb_dtypeTB(FB_DATATYPE_UINT    ).size = 8
-		symb_dtypeTB(FB_DATATYPE_ENUM    ).size = 8
-		symb_dtypeTB(FB_DATATYPE_STRING  ).size = env.pointersize * STRING_DESCRIPTOR_POINTER_FIELDS
-		symb_dtypeTB(FB_DATATYPE_USTRING ).size = env.pointersize * STRING_DESCRIPTOR_POINTER_FIELDS
-		symb_dtypeTB(FB_DATATYPE_POINTER ).size = 8
-
-		symb_dtypeTB(FB_DATATYPE_INTEGER ).sizetype = FB_SIZETYPE_INT64
-		symb_dtypeTB(FB_DATATYPE_UINT    ).sizetype = FB_SIZETYPE_UINT64
-		symb_dtypeTB(FB_DATATYPE_ENUM    ).sizetype = FB_SIZETYPE_INT64
-		symb_dtypeTB(FB_DATATYPE_POINTER ).sizetype = FB_SIZETYPE_UINT64
-
+		env.pointersize = sizeof( longint )
+		signed_size = FB_SIZETYPE_INT64
+		unsigned_size = FB_SIZETYPE_UINT64
 		symb_dtypeTB(FB_DATATYPE_INTEGER ).intrank = INTEGER_64BIT_INTRANK
 		symb_dtypeTB(FB_DATATYPE_UINT    ).intrank = UINT_64BIT_INTRANK
 	else
-		'' 32bit
-		env.pointersize = 4
-		symb_dtypeTB(FB_DATATYPE_INTEGER ).size = 4
-		symb_dtypeTB(FB_DATATYPE_UINT    ).size = 4
-		symb_dtypeTB(FB_DATATYPE_ENUM    ).size = 4
-		symb_dtypeTB(FB_DATATYPE_STRING  ).size = env.pointersize * STRING_DESCRIPTOR_POINTER_FIELDS
-		symb_dtypeTB(FB_DATATYPE_USTRING ).size = env.pointersize * STRING_DESCRIPTOR_POINTER_FIELDS
-		symb_dtypeTB(FB_DATATYPE_POINTER ).size = 4
-
-		symb_dtypeTB(FB_DATATYPE_INTEGER ).sizetype = FB_SIZETYPE_INT32
-		symb_dtypeTB(FB_DATATYPE_UINT    ).sizetype = FB_SIZETYPE_UINT32
-		symb_dtypeTB(FB_DATATYPE_ENUM    ).sizetype = FB_SIZETYPE_INT32
-		symb_dtypeTB(FB_DATATYPE_POINTER ).sizetype = FB_SIZETYPE_UINT32
-
+		env.pointersize = sizeof( long )
+		signed_size = FB_SIZETYPE_INT32
+		unsigned_size = FB_SIZETYPE_UINT32
 		symb_dtypeTB(FB_DATATYPE_INTEGER ).intrank = INTEGER_32BIT_INTRANK
 		symb_dtypeTB(FB_DATATYPE_UINT    ).intrank = UINT_32BIT_INTRANK
 	end if
 
-	'' Remap wchar to target-specific type
-	'' (all fields except the name, so symbTypeToStr() returns WSTRING
-	'' instead of USHORT/ULONG...)
-	symb_dtypeTB(FB_DATATYPE_WCHAR).class     = symbGetDatatypeInfo(env.target.wchar).class
-	symb_dtypeTB(FB_DATATYPE_WCHAR).size      = symbGetDatatypeInfo(env.target.wchar).size
-	symb_dtypeTB(FB_DATATYPE_WCHAR).signed    = symbGetDatatypeInfo(env.target.wchar).signed
-	symb_dtypeTB(FB_DATATYPE_WCHAR).intrank   = symbGetDatatypeInfo(env.target.wchar).intrank
-	symb_dtypeTB(FB_DATATYPE_WCHAR).remaptype = symbGetDatatypeInfo(env.target.wchar).remaptype
-	symb_dtypeTB(FB_DATATYPE_WCHAR).sizetype  = symbGetDatatypeInfo(env.target.wchar).sizetype
+	'' INTEGER, UINTEGER, enums and pointers all follow the target word
+	'' size, even when the compiler itself uses a different word size.
+	symb_dtypeTB(FB_DATATYPE_INTEGER ).size = env.pointersize
+	symb_dtypeTB(FB_DATATYPE_UINT    ).size = env.pointersize
+	symb_dtypeTB(FB_DATATYPE_ENUM    ).size = env.pointersize
+	symb_dtypeTB(FB_DATATYPE_POINTER ).size = env.pointersize
+	symb_dtypeTB(FB_DATATYPE_STRING  ).size = env.pointersize * STRING_DESCRIPTOR_POINTER_FIELDS
+	symb_dtypeTB(FB_DATATYPE_USTRING ).size = env.pointersize * STRING_DESCRIPTOR_POINTER_FIELDS
+	symb_dtypeTB(FB_DATATYPE_INTEGER ).sizetype = signed_size
+	symb_dtypeTB(FB_DATATYPE_UINT    ).sizetype = unsigned_size
+	symb_dtypeTB(FB_DATATYPE_ENUM    ).sizetype = signed_size
+	symb_dtypeTB(FB_DATATYPE_POINTER ).sizetype = unsigned_size
+
+	'' Copy the target representation but keep WSTRING in diagnostics.
+	var wchar_name = symb_dtypeTB(FB_DATATYPE_WCHAR).name
+	symb_dtypeTB(FB_DATATYPE_WCHAR) = symbGetDatatypeInfo( env.target.wchar )
+	symb_dtypeTB(FB_DATATYPE_WCHAR).name = wchar_name
 
 	symb_dtypeTB(FB_DATATYPE_INTEGER128).intrank = INTEGER_128BIT_INTRANK
 	symb_dtypeTB(FB_DATATYPE_UINTEGER128).intrank = UINT_128BIT_INTRANK
@@ -209,15 +202,15 @@ sub typeMax _
 	dim as integer dtype1 = any, dtype2 = any
 
 	'' Same type?
-	if( (typeGetDtAndPtrOnly( ldtype ) = typeGetDtAndPtrOnly( rdtype )) and _
+	if( (typeGetDtAndPtrOnly( ldtype ) = typeGetDtAndPtrOnly( rdtype )) andalso _
 		(lsubtype = rsubtype) ) then
 		dtype = ldtype
 		subtype = lsubtype
 		exit sub
 	end if
 
-	dtype1 = symbGetDatatypeInfo(typeGet( ldtype )).remaptype
-	dtype2 = symbGetDatatypeInfo(typeGet( rdtype )).remaptype
+	dtype1 = typeGetRemapType( ldtype )
+	dtype2 = typeGetRemapType( rdtype )
 
 	if( dtype1 = dtype2 ) then
 		'' Different types, but they remapped to the same,
@@ -300,7 +293,7 @@ function typeToSigned _
 		nd = dtype
 	end select
 
-	function = typeJoin( dtype, nd )
+	return typeJoin( dtype, nd )
 
 end function
 
@@ -347,7 +340,7 @@ function typeToUnsigned _
 		nd = dtype
 	end select
 
-	function = typeJoin( dtype, nd )
+	return typeJoin( dtype, nd )
 
 end function
 
@@ -507,14 +500,14 @@ function closestType _
 	) as FB_DATATYPE
 
 	'' prefer non-enum/zstring/wstring, let them be handled elsewhere
-	if( dtype1 <> FB_DATATYPE_ENUM and dtype2 = FB_DATATYPE_ENUM ) then return dtype1
-	if( dtype2 <> FB_DATATYPE_ENUM and dtype1 = FB_DATATYPE_ENUM ) then return dtype2
+	if( dtype1 <> FB_DATATYPE_ENUM andalso dtype2 = FB_DATATYPE_ENUM ) then return dtype1
+	if( dtype2 <> FB_DATATYPE_ENUM andalso dtype1 = FB_DATATYPE_ENUM ) then return dtype2
 
-	if( dtype1 <> FB_DATATYPE_CHAR and dtype2 = FB_DATATYPE_CHAR ) then return dtype1
-	if( dtype2 <> FB_DATATYPE_CHAR and dtype1 = FB_DATATYPE_CHAR ) then return dtype2
+	if( dtype1 <> FB_DATATYPE_CHAR andalso dtype2 = FB_DATATYPE_CHAR ) then return dtype1
+	if( dtype2 <> FB_DATATYPE_CHAR andalso dtype1 = FB_DATATYPE_CHAR ) then return dtype2
 
-	if( dtype1 <> FB_DATATYPE_WCHAR and dtype2 = FB_DATATYPE_WCHAR ) then return dtype1
-	if( dtype2 <> FB_DATATYPE_WCHAR and dtype1 = FB_DATATYPE_WCHAR ) then return dtype2
+	if( dtype1 <> FB_DATATYPE_WCHAR andalso dtype2 = FB_DATATYPE_WCHAR ) then return dtype1
+	if( dtype2 <> FB_DATATYPE_WCHAR andalso dtype1 = FB_DATATYPE_WCHAR ) then return dtype2
 
 
 	'' prefer any non-boolean type for non-boolean types
@@ -619,7 +612,7 @@ function typeCalcMatch _
 
 	dim const_matches as integer = 0
 
-	if( (ldtype = rdtype) and (lsubtype = rsubtype) ) then
+	if( (ldtype = rdtype) andalso (lsubtype = rsubtype) ) then
 		return FB_OVLPROC_FULLMATCH
 	end if
 
@@ -631,7 +624,7 @@ function typeCalcMatch _
 		return FB_OVLPROC_NO_MATCH
 	end if
 
-	if( (typeGetDtAndPtrOnly( ldtype ) = typeGetDtAndPtrOnly( rdtype )) and (lsubtype = rsubtype) ) then
+	if( (typeGetDtAndPtrOnly( ldtype ) = typeGetDtAndPtrOnly( rdtype )) andalso (lsubtype = rsubtype) ) then
 		return FB_OVLPROC_TYPEMATCH + OvlMatchScore( const_matches, 0 )
 	end if
 
@@ -662,7 +655,7 @@ function typeCalcMatch _
 		'' but not for BYVAL parameters/function results. At least for BYVAL function results,
 		'' it's not safe, as the caller allocates the temp var where the callee will write
 		'' the result, thus they must use the exact same type or there will be a buffer overflow.
-		if( typeIsPtr( ldtype ) or (lparammode = FB_PARAMMODE_BYREF) ) then
+		if( typeIsPtr( ldtype ) orelse (lparammode = FB_PARAMMODE_BYREF) ) then
 			'' Check whether r is derived from l.
 			if( symbGetUDTBaseLevel( rsubtype, lsubtype ) > 0 ) then
 				return FB_OVLPROC_HALFMATCH
@@ -673,7 +666,7 @@ function typeCalcMatch _
 		return symbCalcProcMatch( lsubtype, rsubtype, 0 )
 	end select
 
-	function = FB_OVLPROC_NO_MATCH
+	return FB_OVLPROC_NO_MATCH
 end function
 
 '' end of symbols/symb-data.bas

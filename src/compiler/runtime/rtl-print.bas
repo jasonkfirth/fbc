@@ -28,7 +28,7 @@
 #include once "lexer/lex.bi"
 #include once "runtime/rtl.bi"
 
-	dim shared as FB_RTL_PROCDEF funcdata( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata( 0 to ... ) = _
 	{ _
 		/' sub fb_PrintVoid( byval fnum as const long = 0, byval mask as const long ) '/ _
 		( _
@@ -694,7 +694,7 @@ function rtlPrint _
 		byval iscomma as integer, _
 		byval issemicolon as integer, _
 		byval expr as ASTNODE ptr, _
-		byval islprint as integer = FALSE _
+		byval islprint as integer _
 	) as integer
 
 	dim as ASTNODE ptr proc = any
@@ -876,7 +876,7 @@ function rtlPrintSPCTab _
 		byval fileexpr as ASTNODE ptr, _
 		byval expr as ASTNODE ptr, _
 		byval istab as integer, _
-		byval islprint as integer = FALSE _
+		byval islprint as integer _
 	) as integer
 
 	dim as ASTNODE ptr proc = any
@@ -1023,7 +1023,7 @@ end function
 function rtlPrintUsingInit _
 	( _
 		byval usingexpr as ASTNODE ptr, _
-		byval islprint as integer = FALSE _
+		byval islprint as integer _
 	) as integer
 
 	dim as ASTNODE ptr proc = any
@@ -1057,7 +1057,7 @@ end function
 function rtlPrintUsingEnd _
 	( _
 		byval fileexpr as ASTNODE ptr, _
-		byval islprint as integer = FALSE _
+		byval islprint as integer _
 	) as integer
 
 	dim as ASTNODE ptr proc = any
@@ -1089,7 +1089,7 @@ function rtlPrintUsing _
 		byval expr as ASTNODE ptr, _
 		byval iscomma as integer, _
 		byval issemicolon as integer, _
-		byval islprint as integer = FALSE _
+		byval islprint as integer _
 	) as integer
 
 	dim as ASTNODE ptr proc = any

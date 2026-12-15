@@ -89,71 +89,65 @@ end function
 '':::::
 function astLoadMACRO _
 	( _
-		byval n as ASTNODE ptr _
+		byref n as ASTNODE _
 	) as IRVREG ptr
 
 	dim op as AST_OP
 	dim as IRVREG ptr v1 = any, v2 = any, vr = any
 
-	op = n->op.op
+	op = n.op.op
 
 	select case op
 	case AST_OP_VA_START
-		v1 = astLoad( n->l )
+		v1 = astLoad( n.l )
 		'' va_start identifies the last parameter. A non-indexed array
 		'' wrapper denotes its BYDESC parameter, not an array value.
-		if( n->r->class = AST_NODECLASS_NIDXARRAY ) then
-			var array_operand = n->r
-			n->r = array_operand->l
+		if( n.r->class = AST_NODECLASS_NIDXARRAY ) then
+			var array_operand = n.r
+			n.r = array_operand->l
 			array_operand->l = NULL
 			astDelNode(array_operand)
 		end if
-		v2 = astLoad( n->r )
+		v2 = astLoad( n.r )
 		vr = NULL
 
 	case AST_OP_VA_END
-		v1 = astLoad( n->l )
+		v1 = astLoad( n.l )
 		v2 = NULL
 		vr = NULL
 
 	case AST_OP_VA_ARG
-		v1 = astLoad( n->l )
-		v2 = astLoad( n->r )
-		vr = irAllocVREG( astGetFullType( n ), astGetSubType( n ) )
+		v1 = astLoad( n.l )
+		v2 = astLoad( n.r )
+		vr = irAllocVREG( n.dtype, n.subtype )
 
-	case AST_OP_VA_COPY
-		v1 = astLoad( n->l )
-		v2 = astLoad( n->r )
-		vr = NULL
-
-	case AST_OP_C_EVAL
-		'' The C-only comparison pass retains reads after proving their result.
-		'' Parsing and source diagnostics have already observed the original tree.
-		v1 = astLoad(n->l)
-		v2 = astLoad(n->r)
+	case AST_OP_VA_COPY, AST_OP_C_EVAL
+		'' Both consume two expressions in source order. C_EVAL preserves
+		'' their effects after the comparison result has been folded.
+		v1 = astLoad( n.l )
+		v2 = astLoad( n.r )
 		vr = NULL
 
 	case else
 		'' No IR operation is defined for other operators in this node family.
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-		astDelTree( n->l )
-		astDelTree( n->r )
-		n->l = NULL
-		n->r = NULL
-		function = NULL
-		exit function
+		astDelTree( n.l )
+		astDelTree( n.r )
+		n.l = NULL
+		n.r = NULL
+		return NULL
 	end select
 
 	if( ast.doemit ) then
 		irEmitMACRO( op, v1, v2, vr )
 	end if
 
-	astDelNode( n->l )
-	if( n->r ) then
-		astDelNode( n->r )
+	astDelNode( n.l )
+	if( n.r ) then
+		astDelNode( n.r )
 	end if
 
-	function = vr
+	return vr
 
 end function
 

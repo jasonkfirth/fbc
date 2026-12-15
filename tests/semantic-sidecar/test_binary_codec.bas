@@ -16,17 +16,44 @@ end sub
 dim as string modelPath = command(1)
 requireCodec(len(modelPath) > 0, "output path")
 dim as FbcSemDictionary dictionary
+'' Exercise the exact framing bytes without using the decoder as the oracle.
+'' K takes four values. The last token here crosses the 7-bit boundary.
+dim as string numericRow = "K" + chr(9) + "" + chr(9) + "0" + chr(9) + "-1" + chr(9) + "16"
+requireCodec(FbcSemEncodeRecord(dictionary, numericRow) = _
+	chr(7, 0, 0, 0, 30, 4, 0, 1, 10, 129, 1), "canonical frame bytes")
+
+'' Reject an over-wide frame without leaving a reference to its new string.
+dim as string tooWide = "K" + chr(9) + "never-published" + string(254, 9)
+requireCodec(len(FbcSemEncodeRecord(dictionary, tooWide)) = 0, "field limit")
+requireCodec(dictionary.count = 0 andalso dictionary.bytes = 0, "failed frame rollback")
+
+'' The compiler borrows the same scratch space across records. A failed
+'' record must leave neither a publishable length nor dictionary entries.
+dim as FbcSemFrame scratch
+requireCodec(FbcSemBuildFrame(scratch, dictionary, numericRow), "initial frame")
+dim as string expectedFrame = left(scratch.data, scratch.used)
+requireCodec(FbcSemBuildFrame(scratch, dictionary, tooWide) = 0, "reused field limit")
+requireCodec(scratch.used = 0 andalso dictionary.count = 0, "reused frame rollback")
+requireCodec(FbcSemBuildFrame(scratch, dictionary, numericRow), "frame after rollback")
+requireCodec(left(scratch.data, scratch.used) = expectedFrame, "stale frame bytes")
+
 dim as FbcSemReader reader
 dim as FbcSemReader fieldReader
 dim as string fields(0 to 18)
-dim as string values(0 to 19) = { _
+dim as string values(0 to 23) = { _
 	"", "0", "-1", "1", "01", "-0", "+1", _
 	"2305843009213693951", "-2305843009213693951", _
 	"2305843009213693952", "18446744073709551615", _
 	"prefix:0", "prefix:12345", "prefix:01", _
 	"%00%09%25%FF", "first%09second%09", "%09", _
-	"prefix:2%09-17%09", "plain text", "plain text" }
-dim as string lines(0 to 20), encoded, producer = "codec-test", exportMode = "full"
+	"prefix:2%09-17%09", "plain text", "plain text", _
+	"one:2:3%09prefix:-0%09:1%09-0", string(4096, 65), "", "" }
+'' The last two inputs straddle the tuple limit. Both must round trip.
+for index as integer = 1 to FBCSEM_BINARY_MAX_TUPLE_ITEMS - 1
+	values(22) += "%09"
+next
+values(23) = values(22) + "%09"
+dim as string lines(0 to ubound(values) + 1), encoded, producer = "codec-test", exportMode = "full"
 encoded = FbcSemHeader(producer, exportMode, 0)
 for index as integer = 0 to ubound(values)
 	lines(index) = "K" + chr(9) + "module" + chr(9) + "1" + chr(9) + _
@@ -41,7 +68,7 @@ dim as string discarded = "K" + chr(9) + "module" + chr(9) + "1" + chr(9) + _
 	"discarded:key" + chr(9) + "discarded-value"
 dim as string ignored = FbcSemEncodeRecord(dictionary, discarded)
 FbcSemRollback dictionary, checkpoint
-lines(20) = discarded
+lines(ubound(lines)) = discarded
 encoded += FbcSemEncodeRecord(dictionary, discarded)
 
 dim as integer fileNumber = freefile

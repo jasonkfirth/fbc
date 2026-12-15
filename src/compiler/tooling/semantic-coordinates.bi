@@ -11,6 +11,13 @@
 
 declare sub fbSemanticModelResetCoordinates( )
 
+'' Both readers work in byte offsets into the original source encoding.
+declare function fbSemanticSourceUnitBytes( byval source_format as integer ) as integer
+declare function fbSemanticSourceBOMBytes( byval source_format as integer ) as integer
+declare function fbSemanticSourceCodeUnit _
+	( byref value as const string, byval offset as integer, byval source_format as integer ) as ulong
+declare function fbSemanticUnicodeColumns( byref value as const string, byval source_format as integer ) as integer
+
 declare function fbSemanticModelCoordinateFact _
 	( byref first as LEX_LOCATION, byref last as LEX_LOCATION ) as string
 declare sub fbSemanticModelExportCoordinates _

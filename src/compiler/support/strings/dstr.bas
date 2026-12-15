@@ -29,14 +29,18 @@
 
 declare sub hRealloc _
 	( _
-		byval s as DSTRING ptr, _
+		byref buffer as DSTRING, _
 		byval chars as integer, _
 		byval charsize as integer, _
-		byval dopreserve as integer _
+		byval dopreserve as boolean _
 	)
 
 
 '':::::
+'' Length and capacity count characters, including for DWSTRING.
+'' Only the allocator converts those counts to bytes.
+const SINGLE_CHAR = 1
+
 #macro ALLOC_SETUP(dst, chars, _type)
 	if( chars = 0 ) then
 		if( dst.data <> NULL ) then
@@ -49,7 +53,7 @@ declare sub hRealloc _
 	end if
 
 	if( dst.len <> chars ) then
-		hRealloc( cast( DSTRING ptr, @dst ), _
+		hRealloc( *cast( DSTRING ptr, @dst ), _
 				  chars, _
 				  len( _type ), _
 				  FALSE )
@@ -62,14 +66,14 @@ declare sub hRealloc _
 		exit sub
 	end if
 
-	hRealloc( cast( DSTRING ptr, @dst ),  _
+	hRealloc( *cast( DSTRING ptr, @dst ),  _
 			  xcheckedAdd(dst.len, chars), _
 			  len( _type ), _
 			  TRUE )
 #endmacro
 
 '':::::
-#define CALC_LEN( p ) iif( p <> NULL, len( *p ), 0 )
+#define CALC_LEN( p ) (iif( (p) <> NULL, len( *(p) ), 0 ))
 
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 '' dynamic zstrings
@@ -153,13 +157,12 @@ sub DZstrAssignC _
 		byval src as uinteger _
 	)
 
-	dim as integer src_len = len( zstring )
 
-	ALLOC_SETUP( dst, src_len, zstring )
+	DZstrAllocate( dst, SINGLE_CHAR )
 
 	if( dst.data <> NULL ) then
-		dst.data[0] = src
-		dst.data[1] = 0
+		(*dst.data)[0] = cast( typeof( (*dst.data)[0] ), src )
+		(*dst.data)[1] = 0
 	end if
 
 end sub
@@ -207,14 +210,13 @@ sub DZstrConcatAssignC _
 		byval src as uinteger _
 	)
 
-	dim as integer src_len = len( zstring )
 	dim as integer dst_len = dst.len
 
-	REALLOC_SETUP( dst, src_len, zstring )
+	hRealloc( *cast( DSTRING ptr, @dst ), xcheckedAdd( dst_len, SINGLE_CHAR ), sizeof( zstring ), TRUE )
 
 	if( dst.data <> NULL ) then
-		*(dst.data + dst_len+0) = src
-		*(dst.data + dst_len+1) = 0
+		(*dst.data)[dst_len] = cast( typeof( (*dst.data)[0] ), src )
+		(*dst.data)[dst_len + 1] = 0
 	end if
 
 end sub
@@ -301,13 +303,12 @@ sub DWstrAssignC _
 		byval src as uinteger _
 	)
 
-	dim as integer src_len = len( wstring )
 
-	ALLOC_SETUP( dst, src_len, wstring )
+	DWstrAllocate( dst, SINGLE_CHAR )
 
 	if( dst.data <> NULL ) then
-		dst.data[0] = src
-		dst.data[1] = 0
+		(*dst.data)[0] = cast( typeof( (*dst.data)[0] ), src )
+		(*dst.data)[1] = 0
 	end if
 
 end sub
@@ -355,14 +356,13 @@ sub DWstrConcatAssignC _
 		byval src as uinteger _
 	)
 
-	dim as integer src_len = len( wstring )
 	dim as integer dst_len = dst.len
 
-	REALLOC_SETUP( dst, src_len, wstring )
+	hRealloc( *cast( DSTRING ptr, @dst ), xcheckedAdd( dst_len, SINGLE_CHAR ), sizeof( wstring ), TRUE )
 
 	if( dst.data <> NULL ) then
-		*(dst.data + dst_len+0) = src
-		*(dst.data + dst_len+1) = 0
+		(*dst.data)[dst_len] = cast( typeof( (*dst.data)[0] ), src )
+		(*dst.data)[dst_len + 1] = 0
 	end if
 
 end sub
@@ -370,54 +370,67 @@ end sub
 '':::::
 private sub hRealloc _
 	( _
-		byval s as DSTRING ptr, _
+		byref buffer as DSTRING, _
 		byval chars as integer, _
 		byval charsize as integer, _
-		byval dopreserve as integer _
-	) static
+		byval dopreserve as boolean _
+	)
 
-	dim as integer newsize
-	dim as integer newbytes
-	dim as any ptr p
-	'' Shrink only after the request falls below seven eighths of capacity.
-	const DSTRING_SHRINK_SHIFT = 3
+	const CAPACITY_ALIGNMENT = 16
+	const GROWTH_DIVISOR = 4
+	const SHRINK_SHIFT = 3  '' Replace below seven eighths of capacity.
 
-	'' alloc every 16-chars
-	newsize = xcheckedAlign(chars, 16)
-	newbytes = xcheckedMultiply(xcheckedAdd(newsize, 1), charsize)
-
-	if( (s->data = NULL) or _
-	    (chars > s->size) or _
-	    (newsize < (s->size - (s->size shr DSTRING_SHRINK_SHIFT))) ) then
-
-		if( dopreserve = FALSE ) then
-			if( s->data <> NULL ) then
-				deallocate( s->data )
-			end if
-
-			s->data = allocate( newbytes )
-			'' failed? try the original request
-			if( s->data = NULL ) then
-				s->data = xallocate( xcheckedMultiply(xcheckedAdd(chars, 1), charsize) )
-				newsize = chars
-			end if
-
-		'' preserve..
-		else
-			p = s->data
-			s->data = reallocate( p, newbytes )
-			'' failed? try the original request
-			if( s->data = NULL ) then
-				s->data = xreallocate( p, xcheckedMultiply(xcheckedAdd(chars, 1), charsize) )
-				newsize = chars
-			end if
-		end if
-
-		s->size = newsize
+	'' Appending to a buffer with spare room never needs to shrink it.
+	'' This also lets a reset buffer reuse its allocation on the next line.
+	if( dopreserve andalso (chars <= buffer.size) andalso (buffer.data <> NULL) ) then
+		buffer.len = chars
+		exit sub
 	end if
 
-	s->len = chars
+	var capacity = xcheckedAlign( chars, CAPACITY_ALIGNMENT )
+	if( (buffer.data <> NULL) andalso (chars <= buffer.size) ) then
+		if( capacity >= buffer.size - (buffer.size shr SHRINK_SHIFT) ) then
+			buffer.len = chars
+			exit sub
+		end if
+	end if
 
+	'' Repeated single-character appends used to reallocate every 16
+	'' characters. Allow a quarter of the old capacity for further growth.
+	'' Optional headroom must never prevent an otherwise valid allocation.
+	if( dopreserve andalso (buffer.size > 0) ) then
+		var growth = buffer.size \ GROWTH_DIVISOR
+		var maxchars = (XALLOC_MAX_SIZE \ charsize) - 1
+		if( buffer.size <= maxchars - growth - (CAPACITY_ALIGNMENT - 1) ) then
+			var target = buffer.size + growth
+			if( target > capacity ) then
+				capacity = xcheckedAlign( target, CAPACITY_ALIGNMENT )
+			end if
+		end if
+	end if
+
+	var bytes = xcheckedMultiply( xcheckedAdd( capacity, 1 ), charsize )
+	if( dopreserve ) then
+		'' realloc leaves the old buffer intact on failure. Retry with
+		'' only the requested characters and the trailing zero.
+		var resized = reallocate( buffer.data, cuint( bytes ) )
+		if( resized = NULL ) then
+			capacity = chars
+			resized = xreallocate( buffer.data, xcheckedMultiply( xcheckedAdd( chars, 1 ), charsize ) )
+		end if
+		buffer.data = resized
+	else
+		if( buffer.data <> NULL ) then
+			deallocate( buffer.data )
+		end if
+		buffer.data = allocate( cuint( bytes ) )
+		if( buffer.data = NULL ) then
+			capacity = chars
+			buffer.data = xallocate( xcheckedMultiply( xcheckedAdd( chars, 1 ), charsize ) )
+		end if
+	end if
+	buffer.size = capacity
+	buffer.len = chars
 end sub
 
 '' end of support/strings/dstr.bas

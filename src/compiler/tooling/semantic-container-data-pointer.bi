@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - container data accessor observations
 '' File: tooling/semantic-container-data-pointer.bi
+'' Private implementation include for semantic-expressions.bas.
 '' Purpose: Resolve a hypothetical Data accessor at an actual UDT subscript.
 '' Responsibilities: Compiler lookup, overload/access/receiver checks and counts.
 '' This file intentionally does NOT assert library layout or construct calls.
@@ -23,8 +24,9 @@ function fbSemanticModelContainerDataPointerCandidate _
 	( byval receiver_expr as ASTNODE ptr, byval indexer as FBSYMBOL ptr, _
 	  byval receiver_id as longint, byval index_id as longint ) as string
 	if( (fbSemanticModelFullEnabled( ) = FALSE) or lex.ctx->semantic_probe ) then return ""
-	if( (receiver_expr = NULL) or (indexer = NULL) or (receiver_id <= 0) or (index_id <= 0) ) then return ""
-	dim as FBSYMBOL ptr receiver = astGetSubtype(receiver_expr), getter
+	if( (receiver_expr = NULL) orelse (indexer = NULL) orelse (receiver_id <= 0) orelse (index_id <= 0) ) then return ""
+	dim as FBSYMBOL ptr receiver = astGetSubtype(receiver_expr)
+	dim as FBSYMBOL ptr getter
 	if( receiver = NULL ) then return ""
 	if( receiver->class <> FB_SYMBCLASS_STRUCT ) then return ""
 	dim as string status = "no-data"

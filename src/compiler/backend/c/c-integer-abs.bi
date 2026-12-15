@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-integer-abs.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Emit integer ABS with BASIC's width and bit-pattern semantics.
 	Responsibilities: Typed single-evaluation helpers, unsigned modular magnitude
 	and signed-minimum wrap results without signed C negation.

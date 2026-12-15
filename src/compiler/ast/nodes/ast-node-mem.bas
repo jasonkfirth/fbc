@@ -54,7 +54,7 @@ function astNewMEM _
 	'' when clearing/moving more than IR_MEMBLOCK_MAXLEN bytes, take
 	'' the adress-of and let emit() do the rest, or if blkmaxlen = 0,
 	'' then emit() always handles it, even when lgt=0
-	if( (lgt > blkmaxlen) or (blkmaxlen = 0) ) then
+	if( (lgt > blkmaxlen) orelse (blkmaxlen = 0) ) then
 		l = astNewADDROF( l )
 
 		if( op = AST_OP_MEMMOVE ) then
@@ -315,7 +315,7 @@ function astBuildNewOp _
 	'' instead of just copied.  astNewLOOP() allows this (but naming could be better).
 	tree = astNewLOOP( exitlabel, tree )
 
-	function = tree
+	return tree
 end function
 
 private function hCallDtorList( byval ptrexpr as ASTNODE ptr ) as ASTNODE ptr
@@ -422,12 +422,12 @@ function astBuildDeleteOp _
 	function = tree
 end function
 
-function astLoadMEM( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadMEM( byref n as ASTNODE ) as IRVREG ptr
 	dim as ASTNODE ptr l = any, r = any
 	dim as IRVREG ptr v1 = any, v2 = any
 
-	l = n->l
-	r = n->r
+	l = n.l
+	r = n.r
 
 	if( l = NULL ) then
 		return NULL
@@ -444,10 +444,10 @@ function astLoadMEM( byval n as ASTNODE ptr ) as IRVREG ptr
 	end if
 
 	if( ast.doemit ) then
-		irEmitMEM( n->mem.op, v1, v2, n->mem.bytes, n->mem.fillchar )
+		irEmitMEM( n.mem.op, v1, v2, n.mem.bytes, n.mem.fillchar )
 	end if
 
-	function = NULL
+	return NULL
 end function
 
 '' end of ast/nodes/ast-node-mem.bas

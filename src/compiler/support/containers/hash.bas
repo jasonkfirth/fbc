@@ -36,10 +36,6 @@ type HASHITEMPOOL
 end type
 
 
-declare function    hashNewItem ( byval list as HASHLIST ptr ) as HASHITEM ptr
-declare sub         hashDelItem ( byval list as HASHLIST ptr, _
-								  byval item as HASHITEM ptr )
-
 '' Module state: the shared item pool is reference-counted by hash instances.
 dim shared as HASHITEMPOOL itempool
 
@@ -52,8 +48,9 @@ private sub lazyInit()
 
 	const INITIAL_ITEMS = 8096
 
-	'' allocate the initial item list pool
-	listInit(@itempool.list, INITIAL_ITEMS, sizeof(HASHITEM), LIST_FLAGS_NOCLEAR)
+	'' HASHITEM already links each live entry to its bucket. The pool
+	'' needs links only while the slot is free.
+	listInit(@itempool.list, INITIAL_ITEMS, sizeof(HASHITEM), LIST_FLAGS_LINKFREENODES)
 end sub
 
 private sub lazyEnd()
@@ -72,6 +69,7 @@ sub hashInit _
 		byval delstr as integer _
 	)
 
+	if( hash = NULL ) then exit sub
 	lazyInit()
 
 	'' allocate a fixed list of internal linked-lists
@@ -83,60 +81,39 @@ end sub
 
 sub hashEnd(byval hash as THASH ptr)
 
-	dim as integer i = any
-	dim as HASHITEM ptr item = any, nxt = any
-	dim as HASHLIST ptr list = any
+	if( (hash = NULL) orelse (hash->list = NULL) ) then exit sub
 
-	'' for each item on each list, deallocate it and the name string
-	list = hash->list
-
-	if( hash->delstr ) then
-		for i = 0 to hash->nodes-1
-			item = list->head
-			do while( item <> NULL )
-				nxt = item->next
-
-				deallocate( item->name )
-				item->name = NULL
-				hashDelItem( list, item )
-
+	'' No bucket survives destruction. Return slots directly to the
+	'' shared pool and avoid relinking a chain about to be discarded.
+	'' The final owner frees the blocks wholesale.
+	var recycle = (itempool.refcount > 1)
+	if( recycle orelse hash->delstr ) then
+		for i as integer = 0 to hash->nodes - 1
+			var item = hash->list[i].head
+			while( item <> NULL )
+				var nxt = item->next
+				if( hash->delstr ) then deallocate( item->name )
+				if( recycle ) then listDelNode( @itempool.list, item )
 				item = nxt
-			loop
-
-			list += 1
+			wend
 		next
-
-	else
-		for i = 0 to hash->nodes-1
-			item = list->head
-			do while( item <> NULL )
-				nxt = item->next
-
-				item->name = NULL
-				hashDelItem( list, item )
-
-				item = nxt
-			loop
-
-			list += 1
-		next
-
 	end if
 
 	deallocate( hash->list )
 	hash->list = NULL
-
+	hash->nodes = 0
 	lazyEnd()
-
 end sub
 
 function hashHash(byval s as const zstring ptr) as uinteger
 	'' This is the traditional multiply-by-31 string hash, written as a shift.
 	const HASH_MULTIPLIER_SHIFT = 5
 	dim as uinteger index = 0
-	while (s[0])
-		index = s[0] + (index shl HASH_MULTIPLIER_SHIFT) - index
-		s += 1
+	if( s = NULL ) then return 0
+	dim as integer i = 0
+	while( s[i] <> 0 )
+		index = s[i] + (index shl HASH_MULTIPLIER_SHIFT) - index
+		i += 1
 	wend
 	return index
 end function
@@ -149,28 +126,16 @@ function hashLookupEx _
 		byval index as uinteger _
 	) as any ptr
 
-	dim as HASHITEM ptr item = any
-	dim as HASHLIST ptr list = any
-
-	function = NULL
-
-	index mod= hash->nodes
-
-	'' get the start of list
-	list = @hash->list[index]
-	item = list->head
-	if( item = NULL ) then
-		exit function
-	end if
-
-	'' loop until end of list or if item was found
-	do while( item <> NULL )
-		if( *item->name = *symbol ) then
-			return item->data
-		end if
+	if( (hash = NULL) orelse (hash->list = NULL) orelse (symbol = NULL) ) then return NULL
+	'' An initialized table has a positive bucket count. Reduce the full
+	'' unsigned hash before converting it to the signed array subscript.
+	var bucket = cint( index mod cuint( hash->nodes ) )
+	var item = hash->list[bucket].head
+	while( item <> NULL )
+		if( *item->name = *symbol ) then return item->data
 		item = item->next
-	loop
-
+	wend
+	return NULL
 end function
 
 ''::::::
@@ -180,70 +145,9 @@ function hashLookup _
 		byval symbol as const zstring ptr _
 	) as any ptr
 
-	function = hashLookupEx( hash, symbol, hashHash( symbol ) )
+	return hashLookupEx( hash, symbol, hashHash( symbol ) )
 
 end function
-
-''::::::
-private function hashNewItem _
-	( _
-		byval list as HASHLIST ptr _
-	) as HASHITEM ptr
-
-	dim as HASHITEM ptr item = any
-
-	'' add a new node
-	item = listNewNode( @itempool.list )
-
-	'' add it to the internal linked-list
-	if( list->tail <> NULL ) then
-		list->tail->next = item
-	else
-		list->head = item
-	end if
-
-	item->prev = list->tail
-	item->next = NULL
-
-	list->tail = item
-
-	function = item
-
-end function
-
-''::::::
-private sub hashDelItem _
-	( _
-		byval list as HASHLIST ptr, _
-		byval item as HASHITEM ptr _
-	)
-
-	dim as HASHITEM ptr prv = any, nxt = any
-
-	''
-	if( item = NULL ) Then
-		exit sub
-	end If
-
-	'' remove from internal linked-list
-	prv  = item->prev
-	nxt  = item->next
-	if( prv <> NULL ) then
-		prv->next = nxt
-	else
-		list->head = nxt
-	end If
-
-	if( nxt <> NULL ) then
-		nxt->prev = prv
-	else
-		list->tail = prv
-	end if
-
-	'' remove node
-	listDelNode( @itempool.list, item )
-
-end sub
 
 ''::::::
 function hashAdd _
@@ -254,27 +158,23 @@ function hashAdd _
 		byval index as uinteger _
 	) as HASHITEM ptr
 
-	dim as HASHITEM ptr item = any
+	if( (hash = NULL) orelse (hash->list = NULL) orelse (symbol = NULL) ) then return NULL
+	if( index = cuint( INVALID ) ) then index = hashHash( symbol )
 
-	'' calc hash?
-	if( index = cuint( INVALID ) ) then
-		index = hashHash( symbol )
-	end if
-
-	index mod= hash->nodes
-
-	'' allocate a new node
-	item = hashNewItem( @hash->list[index] )
-
-	function = item
-	if( item = NULL ) then
-		exit function
-	end if
-
-	'' fill node
-	item->name = cast( zstring ptr, symbol )
+	dim byref bucket as HASHLIST = hash->list[cint( index mod cuint( hash->nodes ) )]
+	dim as HASHITEM ptr item = listNewNode( @itempool.list )
+	if( item = NULL ) then return NULL
+	item->name = symbol
 	item->data = userdata
-
+	item->prev = bucket.tail
+	item->next = NULL
+	if( bucket.tail <> NULL ) then
+		bucket.tail->next = item
+	else
+		bucket.head = item
+	end if
+	bucket.tail = item
+	return item
 end function
 
 ''::::::
@@ -285,27 +185,21 @@ sub hashDel _
 		byval index as uinteger _
 	)
 
-	dim as HASHLIST ptr list = any
+	if( (hash = NULL) orelse (hash->list = NULL) orelse (item = NULL) ) then exit sub
 
-	if( item = NULL ) then
-		exit sub
+	dim byref bucket as HASHLIST = hash->list[cint( index mod cuint( hash->nodes ) )]
+	if( item->prev <> NULL ) then
+		item->prev->next = item->next
+	else
+		bucket.head = item->next
 	end if
-
-	index mod= hash->nodes
-
-	'' get start of list
-	list = @hash->list[index]
-
-	''
-	if( hash->delstr ) then
-		deallocate( item->name )
+	if( item->next <> NULL ) then
+		item->next->prev = item->prev
+	else
+		bucket.tail = item->prev
 	end if
-	item->name = NULL
-
-	item->data = NULL
-
-	hashDelItem( list, item )
-
+	if( hash->delstr ) then deallocate( item->name )
+	listDelNode( @itempool.list, item )
 end sub
 
 sub strsetAdd _
@@ -315,75 +209,39 @@ sub strsetAdd _
 		byval userdata as integer _
 	)
 
-	dim as TSTRSETITEM ptr i = any
+	if( (set = NULL) orelse (len( s ) = 0) ) then exit sub
+	var index = hashHash( strptr( s ) )
+	if( hashLookupEx( @set->hash, strptr( s ), index ) <> NULL ) then exit sub
 
-	'' Don't bother with empty strings
-	'' (also, empty FBSTRINGs would cause NULL ptr accesses)
-	if( len( s ) = 0 ) then
-		exit sub
+	'' Copy the key before publishing its address. If the string cannot be
+	'' copied, leave neither a hash entry nor an unindexed list element.
+	dim as TSTRSETITEM ptr item = listNewNode( @set->list )
+	if( item = NULL ) then exit sub
+	item->s = s
+	if( len( item->s ) <> 0 ) then
+		item->userdata = userdata
+		item->hashitem = hashAdd( @set->hash, strptr( item->s ), item, index )
+		if( item->hashitem <> NULL ) then exit sub
+		item->s = ""
 	end if
-
-	i = hashLookup( @set->hash, strptr( s ) )
-
-	'' Already exists?
-	if( i ) then
-		exit sub
-	end if
-
-	'' Add new
-	i = listNewNode( @set->list )
-	i->s = s
-	i->userdata = userdata
-	i->hashitem = NULL
-
-	'' Don't bother with empty strings
-	'' (ditto, but won't happen here as long as not out of memory)
-	if( len( i->s ) = 0 ) then
-		exit sub
-	end if
-
-	i->hashitem = hashAdd( @set->hash, i->s, i, hashHash( i->s ))
+	listDelNode( @set->list, item )
 end sub
 
 sub strsetDel(byval set as TSTRSET ptr, byref s as const string)
-	if len(s) = 0 then
-		return
-	end if
+	if( (set = NULL) orelse (len( s ) = 0) ) then exit sub
+	var index = hashHash( strptr( s ) )
+	dim as TSTRSETITEM ptr item = hashLookupEx( @set->hash, strptr( s ), index )
+	if( item = NULL ) then exit sub
 
-	'' Remove from hash table
-	var index = hashHash(s)
-	dim as TSTRSETITEM ptr setitem = hashLookupEx(@set->hash, s, index)
-	if setitem then
-		hashDel(@set->hash, setitem->hashitem, index)
-		setitem->hashitem = NULL
-
-		'' Remove corresponding entry from list
-		dim as TSTRSETITEM ptr i = listGetHead(@set->list)
-		while i
-			if i = setitem then
-				i->s = ""
-				listDelNode(@set->list, i)
-				exit while
-			end if
-			i = listGetNext(i)
-		wend
-	end if
-
-	'' Remove any other entries from list
-	'' (usually there shouldn't be any, but strsetAdd() has a code path
-	'' which adds entries to the list only...)
-	dim as TSTRSETITEM ptr i = listGetHead(@set->list)
-	while i
-		if i->s = s then
-			i->s = ""
-			listDelNode(@set->list, i)
-			exit while
-		end if
-		i = listGetNext(i)
-	wend
+	'' The bucket points directly to the list entry. Remove it before
+	'' releasing the string since the hash borrows the key's storage.
+	hashDel( @set->hash, item->hashitem, index )
+	item->s = ""
+	listDelNode( @set->list, item )
 end sub
 
 sub strsetCopy(byval target as TSTRSET ptr, byval source as TSTRSET ptr)
+	if( (source = NULL) orelse (target = NULL) orelse (source = target) ) then exit sub
 	dim as TSTRSETITEM ptr i = listGetHead(@source->list)
 	while (i)
 		strsetAdd(target, i->s, i->userdata)
@@ -392,11 +250,13 @@ sub strsetCopy(byval target as TSTRSET ptr, byval source as TSTRSET ptr)
 end sub
 
 sub strsetInit(byval set as TSTRSET ptr, byval nodes as integer)
+	if( set = NULL ) then exit sub
 	listInit(@set->list, nodes, sizeof(TSTRSETITEM))
 	hashInit(@set->hash, nodes)
 end sub
 
 sub strsetEnd(byval set as TSTRSET ptr)
+	if( set = NULL ) then exit sub
 	hashEnd(@set->hash)
 	dim as TSTRSETITEM ptr i = listGetHead(@set->list)
 	while (i)

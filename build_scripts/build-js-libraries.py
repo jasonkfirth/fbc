@@ -284,7 +284,10 @@ def build_extras(args):
                    "libSDL2_ttf.a", "SDL2-TTF-LICENSE", license_path="LICENSE.txt")
         elif name == "freetype":
             build_cmake_archive(source / name, destination, "libfreetype.a", "docs/FTL.TXT",
-                                "FREETYPE-LICENSE", ["-DBUILD_SHARED_LIBS=OFF"] +
+                                "FREETYPE-LICENSE", ["-DBUILD_SHARED_LIBS=OFF",
+                                # Emscripten supplies these POSIX headers, but
+                                # cross-compilation checks can report them absent.
+                                "-DHAVE_UNISTD_H=ON", "-DHAVE_FCNTL_H=ON"] +
                                 ["-DFT_DISABLE_" + dep + "=ON" for dep in
                                  ("ZLIB", "BZIP2", "PNG", "HARFBUZZ", "BROTLI")], args)
         elif name == "sqlite":
@@ -313,9 +316,18 @@ def build_extras(args):
                    [], "libbz2.a", "BZIP2-LICENSE")
         elif name == "expat":
             build_cmake_archive(source / name / "expat", destination, "libexpat.a", "COPYING",
-                                "EXPAT-LICENSE", ["-DEXPAT_" + feature + "=OFF" for feature in
-                                ("SHARED_LIBS", "BUILD_TOOLS", "BUILD_TESTS", "BUILD_EXAMPLES", "BUILD_DOCS",
-                                 "ENABLE_INSTALL")], args)
+                                "EXPAT-LICENSE", [
+                                # Emscripten provides these headers, but its
+                                # cross-compile probes can report them absent.
+                                "-DHAVE_FCNTL_H=ON", "-DHAVE_INTTYPES_H=ON",
+                                "-DHAVE_MEMORY_H=ON", "-DHAVE_STDINT_H=ON",
+                                "-DHAVE_STDLIB_H=ON", "-DHAVE_STRINGS_H=ON",
+                                "-DHAVE_STRING_H=ON", "-DHAVE_SYS_STAT_H=ON",
+                                "-DHAVE_SYS_TYPES_H=ON", "-DHAVE_UNISTD_H=ON",
+                                "-DHAVE_OFF_T=ON", "-DSTDC_HEADERS=ON",
+                                ] + ["-DEXPAT_" + feature + "=OFF" for feature in
+                                    ("SHARED_LIBS", "BUILD_TOOLS", "BUILD_TESTS", "BUILD_EXAMPLES", "BUILD_DOCS",
+                                     "ENABLE_INSTALL")], args)
 
 
 if __name__ == "__main__":

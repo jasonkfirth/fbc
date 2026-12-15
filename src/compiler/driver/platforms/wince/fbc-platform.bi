@@ -77,7 +77,7 @@ private function fbcWincePlatformGetToolPrefix( byval cputype as integer ) as st
 		return "mips-wince-pe"
 	end select
 
-	function = ""
+	return ""
 end function
 
 private sub fbcWincePlatformAdjustParsedCpuType _
@@ -121,7 +121,7 @@ private function fbcWincePlatformCompilesDirectlyToObject( ) as integer
 		return (fbGetOption( FB_COMPOPT_BACKEND ) = FB_BACKEND_CLANG)
 	end select
 
-	function = FALSE
+	return FALSE
 end function
 
 private function fbcWincePlatformGetClangTargetOption( ) as string
@@ -134,7 +134,7 @@ private function fbcWincePlatformGetClangTargetOption( ) as string
 		return "--target=mipsel-pc-windows-msvc "
 	end select
 
-	function = ""
+	return ""
 end function
 
 private function fbcWincePlatformSupportsSupplementaryLinkerScript( ) as integer
@@ -145,7 +145,7 @@ private function fbcWincePlatformSupportsSupplementaryLinkerScript( ) as integer
 	'' The recovered MIPS PE linker predates GNU ld's INSERT command.  Object
 	'' metadata remains harmless in development builds and release stripping
 	'' removes it, so do not feed the ELF-oriented fbextra.x fragment to it.
-	function = (fbcWincePlatformGetLinkerTool( ) <> FBCTOOL_LD)
+	return (fbcWincePlatformGetLinkerTool( ) <> FBCTOOL_LD)
 end function
 
 private function fbcWincePlatformAddCCompilerCpuOptions _
@@ -175,7 +175,7 @@ private function fbcWincePlatformAddCCompilerCpuOptions _
 		return TRUE
 	end select
 
-	function = FALSE
+	return FALSE
 end function
 
 private function fbcWincePlatformUsesCompilerDriverAssembler( ) as integer

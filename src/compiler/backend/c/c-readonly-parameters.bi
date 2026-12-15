@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-readonly-parameters.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Give proven read-only pointer arguments an internal C contract.
 	Responsibilities: Check procedure bodies, own variant names and signatures,
 	and preserve original entry points through forwarding wrappers.
@@ -45,8 +46,8 @@ end sub
 
 private sub hCReadOnlyInit()
 	hCReadOnlyFinish()
-	listInit(@c_readonly_procs, 16, sizeof(CREADONLYPROC), LIST_FLAGS_CLEAR)
-	listInit(@c_readonly_params, 16, sizeof(CREADONLYPARAM), LIST_FLAGS_CLEAR)
+	listInit(@c_readonly_procs, C_LOCAL_LIST_NODES, sizeof(CREADONLYPROC), LIST_FLAGS_CLEAR)
+	listInit(@c_readonly_params, C_LOCAL_LIST_NODES, sizeof(CREADONLYPARAM), LIST_FLAGS_CLEAR)
 	c_readonly_ready = TRUE
 end sub
 
@@ -194,6 +195,7 @@ end function
 private function hCReadOnlyPrepare(byval proc as FBSYMBOL ptr, byval body as ASTNODE ptr) as CREADONLYPROC ptr
 	'' Calls in position-independent code may be interposed by another object.
 	'' Keep their public symbol as the actual call target.
+	if( proc = NULL ) then return NULL
 	if( env.clopt.pic ) then return NULL
 	if( env.clopt.debuginfo or symbIsNaked(proc) ) then return NULL
 	'' Public methods keep their ABI entry while direct calls use the const

@@ -111,6 +111,7 @@
 /tests/.fbwii-tmp
 /build
 OMA
+/local_build_scripts/
 */__pycache__/*
 *.pyc
 *.tmp
@@ -134,3 +135,4 @@ winCE/
 !/src/gfxlib2/drivers/wince/**
 win95/
 nul
+.semantic-cache/

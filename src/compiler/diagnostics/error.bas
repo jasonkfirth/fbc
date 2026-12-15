@@ -484,16 +484,19 @@ sub errInit( )
 	errctx.lastline = -1
 	errctx.laststmt = -1
 
+	const UNDEFINED_SYMBOL_BUCKETS = 64
+	const PARAM_LOCATION_NODES = 4
 	'' alloc the undefined symbols tb, used to not report them more than once
-	hashInit( @errctx.undefhash, 64, TRUE )
+	hashInit( @errctx.undefhash, UNDEFINED_SYMBOL_BUCKETS, TRUE )
 
-	listInit( @errctx.paramlocations, 4, sizeof( ERRPARAMLOCATION ) )
+	listInit( @errctx.paramlocations, PARAM_LOCATION_NODES, sizeof( ERRPARAMLOCATION ) )
 
-	'' sanity check that warningMsgs() and errorMsgs() are the correct length
-	assert( ubound(warningMsgs) = FB_WARNINGMSGS )
-	assert( *warningMsgs(FB_WARNINGMSGS).text = "FB_WARNINGMSGS" )
-	assert( ubound(errorMsgs) = FB_ERRMSGS )
-	assert( *errorMsgs(FB_ERRMSGS) = "FB_ERRMSGS" )
+	'' The arrays are explicitly bounded by the message enums. Check the
+	'' actual last entries so that a missing initializer is detected too.
+	assert( (warningMsgs(FB_WARNINGMSGS).text <> NULL) andalso _
+	        (*warningMsgs(FB_WARNINGMSGS).text = "FB_WARNINGMSGS") )
+	assert( (errorMsgs(FB_ERRMSGS) <> NULL) andalso _
+	        (*errorMsgs(FB_ERRMSGS) = "FB_ERRMSGS") )
 end sub
 
 sub errEnd( )
@@ -573,7 +576,7 @@ private sub hPrintErrMsg _
 	dim as const zstring ptr msg
 	dim as string token_pos
 
-	if( (errnum < 1) or (errnum >= FB_ERRMSGS) ) then
+	if( (errnum < 1) orelse (errnum >= FB_ERRMSGS) ) then
 		msg = NULL
 	else
 		msg = errorMsgs(errnum)
@@ -738,7 +741,7 @@ end function
 sub errReport _
 	( _
 		byval errnum as integer, _
-		byval isbefore as integer = FALSE, _
+		byval isbefore as integer, _
 		byval customText as const zstring ptr _
 	)
 
@@ -764,7 +767,7 @@ sub errReportWarnEx _
 		byval customText as const zstring ptr _
 	)
 
-	if( (msgnum < 1) or (msgnum >= FB_WARNINGMSGS) ) then
+	if( (msgnum < 1) orelse (msgnum >= FB_WARNINGMSGS) ) then
 		exit sub
 	end if
 
@@ -961,7 +964,7 @@ private function hMakeParamDesc _
 			'' any name set?
 			if( symbGetName( proc ) <> NULL ) then
 				'' starts with "FB_"?
-				if( left( *symbGetName( proc ), 3 ) = "FB_" ) then
+				if( left( *symbGetName( proc ), len("FB_") ) = "FB_" ) then
 					showname = FALSE
 				end if
 			else
@@ -1013,7 +1016,7 @@ private function hMakeParamDesc _
 		desc += *symbKeywordGetText( paramloc->tk )
 	end if
 
-	function = strptr( desc )
+	return strptr( desc )
 end function
 
 sub errReportParam _

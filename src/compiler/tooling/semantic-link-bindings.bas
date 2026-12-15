@@ -2,6 +2,8 @@
 '' File: tooling/semantic-link-bindings.bas
 '' Purpose: Retain source revisions and accepted procedure identities for linking.
 '' Responsibilities: Native stream checks, scalar snapshots and pointer lifetimes.
+'' Module state ownership: The binding table owns its procedure entries. Clearing the table
+''            deletes those entries without releasing compiler symbols.
 '' This file intentionally does NOT contain: symbol resolution or declaration parsing.
 
 #include once "tooling/semantic-private.bi"
@@ -84,7 +86,7 @@ end sub
 
 sub fbSemanticLinkModule( byref filename as const string )
 	if( fbSemanticLinkEnabled( ) = FALSE ) then exit sub
-	if( (binding_module >= LINK_BINDING_MAX_PROCEDURES) or (binding_live_count <> 0) ) then
+	if( (binding_module >= LINK_BINDING_MAX_PROCEDURES) orelse (binding_live_count <> 0) ) then
 		fbSemanticLinkFail( )
 		exit sub
 	end if
@@ -96,7 +98,7 @@ end sub
 
 sub fbSemanticLinkSourceOpen( byref filename as const string, byval depth as integer )
 	if( fbSemanticLinkEnabled( ) = FALSE ) then exit sub
-	if( (depth < 0) or (depth > FB_MAXINCRECLEVEL) or (binding_source_count >= LINK_BINDING_MAX_SOURCES) ) then
+	if( (depth < 0) orelse (depth > FB_MAXINCRECLEVEL) orelse (binding_source_count >= LINK_BINDING_MAX_SOURCES) ) then
 		fbSemanticLinkFail( )
 		exit sub
 	end if
@@ -110,7 +112,7 @@ sub fbSemanticLinkSourceOpen( byref filename as const string, byval depth as int
 	dim as long status = 0
 	dim as any ptr stream = cptr(any ptr, fileattr(env.inf.num, 2))
 	binding_revisions(depth) = fbSemanticSourceOpen(stream, @digest, @bytes, @status)
-	if( (binding_revisions(depth) = NULL) or (status <> 1) ) then fbSemanticLinkFail( )
+	if( (binding_revisions(depth) = NULL) orelse (status <> 1) ) then fbSemanticLinkFail( )
 	binding_source_count += 1
 	binding_sources(depth) = binding_source_count
 	binding_filenames(depth) = filename
@@ -121,7 +123,7 @@ sub fbSemanticLinkSourceOpen( byref filename as const string, byval depth as int
 end sub
 
 sub fbSemanticLinkSourceClose( byval depth as integer )
-	if( (depth < 0) or (depth > FB_MAXINCRECLEVEL) ) then exit sub
+	if( (depth < 0) orelse (depth > FB_MAXINCRECLEVEL) ) then exit sub
 	if( binding_revisions(depth) = NULL ) then exit sub
 	dim as long status = fbSemanticSourceClose(binding_revisions(depth))
 	binding_revisions(depth) = NULL
@@ -134,7 +136,7 @@ end sub
 
 sub fbSemanticLinkSourceRemapped( byval depth as integer )
 	if( fbSemanticLinkEnabled( ) = FALSE ) then exit sub
-	if( (depth < 0) or (depth > FB_MAXINCRECLEVEL) ) then exit sub
+	if( (depth < 0) orelse (depth > FB_MAXINCRECLEVEL) ) then exit sub
 	binding_remapped(depth) = TRUE
 end sub
 
@@ -160,7 +162,7 @@ end function
 
 sub fbSemanticLinkProcedure( byval proc as FBSYMBOL ptr, byref source_point as LEX_LOCATION, _
 	byval header_valid as integer, byval token as integer, byval prototype as integer )
-	if( (fbSemanticLinkEnabled( ) = FALSE) or (proc = NULL) or (header_valid = FALSE) ) then exit sub
+	if( (fbSemanticLinkEnabled( ) = FALSE) orelse (proc = NULL) orelse (header_valid = FALSE) ) then exit sub
 	if( (proc->class <> FB_SYMBCLASS_PROC) or symbGetIsFuncPtr(proc) or (proc->id.name = NULL) ) then exit sub
 	dim as string key_text = hex(cuint(proc))
 	if( hProcedure(key_text) <> NULL ) then exit sub
@@ -220,7 +222,7 @@ sub fbSemanticLinkProcedure( byval proc as FBSYMBOL ptr, byref source_point as L
 end sub
 
 function fbSemanticLinkProcedureObjectNeeded( byval proc as FBSYMBOL ptr ) as integer
-	if( (fbSemanticLinkEnabled( ) = FALSE) or (proc = NULL) ) then return FALSE
+	if( (fbSemanticLinkEnabled( ) = FALSE) orelse (proc = NULL) ) then return FALSE
 	if( (proc->class <> FB_SYMBCLASS_PROC) or symbGetIsFuncPtr(proc) ) then return FALSE
 	dim as string key_text = hex(cuint(proc))
 	return hProcedure(key_text) <> NULL
@@ -253,11 +255,12 @@ sub fbSemanticLinkProcedureObject( byval proc as FBSYMBOL ptr, byref symbol_text
 end sub
 
 sub fbSemanticLinkProcedureReleased( byval proc as FBSYMBOL ptr )
-	if( (binding_procedures.list = NULL) or (proc = NULL) or (proc->class <> FB_SYMBCLASS_PROC) ) then exit sub
+	if( (binding_procedures.list = NULL) orelse (proc = NULL) orelse (proc->class <> FB_SYMBCLASS_PROC) ) then exit sub
 	dim as string key_text = hex(cuint(proc))
 	dim as LINK_BINDING_PROCEDURE ptr entry = hProcedure(key_text)
 	if( entry = NULL ) then exit sub
-	dim as string state_text = "unsupported-backend", symbol_text
+	dim as string state_text = "unsupported-backend"
+	dim as string symbol_text
 	select case entry->backend
 	case FB_BACKEND_GAS, FB_BACKEND_GAS64
 		state_text = "unobserved"

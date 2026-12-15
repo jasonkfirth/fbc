@@ -95,8 +95,7 @@ private function fbcDarwinPlatformGetSdkRoot( ) as string
 	dim as string sdkroot = environ( "SDKROOT" )
 
 	if( len( sdkroot ) > 0 ) then
-		function = sdkroot
-		exit function
+		return sdkroot
 	end if
 
 	''
@@ -107,15 +106,15 @@ private function fbcDarwinPlatformGetSdkRoot( ) as string
 	''
 	sdkroot = fbcDriverGet1stOutputLineFromCommand( "xcrun --sdk macosx --show-sdk-path 2>/dev/null" )
 	if( len( sdkroot ) = 0 ) then
-		exit function
+		return ""
 	end if
 
 	if( hFileExists( sdkroot + FB_HOST_PATHDIV + "usr" + FB_HOST_PATHDIV + _
 		"lib" + FB_HOST_PATHDIV + "crt1.o" ) = FALSE ) then
-		exit function
+		return ""
 	end if
 
-	function = sdkroot
+	return sdkroot
 end function
 
 private sub fbcDarwinPlatformAddSdkRoot( byref ldcline as string )
@@ -304,11 +303,11 @@ private function fbcDarwinPlatformBundleIdComponent( byref appname as string ) a
 	dim as string result = space( len( appname ) )
 
 	for i as integer = 1 to len( appname )
-		dim as integer ch = asc( mid( appname, i, 1 ) )
+		dim as uinteger ch = appname[i - 1]
 
-		if( ((ch >= asc( "a" )) and (ch <= asc( "z" ))) or _
-		    ((ch >= asc( "A" )) and (ch <= asc( "Z" ))) or _
-		    ((ch >= asc( "0" )) and (ch <= asc( "9" ))) ) then
+		if( ((ch >= asc( "a" )) andalso (ch <= asc( "z" ))) orelse _
+		    ((ch >= asc( "A" )) andalso (ch <= asc( "Z" ))) orelse _
+		    ((ch >= asc( "0" )) andalso (ch <= asc( "9" ))) ) then
 			resultlen += 1
 			mid( result, resultlen, 1 ) = lcase( chr( ch ) )
 		else
@@ -342,7 +341,7 @@ private function fbcDarwinPlatformEnsureDirectory( byref path as string ) as int
 	end if
 
 	errReportEx( FB_ERRMSG_FILEACCESSERROR, path, -1 )
-	function = FALSE
+	return FALSE
 end function
 
 private function fbcDarwinPlatformCopyExecutable _
@@ -353,7 +352,7 @@ private function fbcDarwinPlatformCopyExecutable _
 
 	const COPY_BLOCK_SIZE = 32768
 
-	dim as integer source_file = freefile( )
+	dim as long source_file = freefile( )
 	if( open( source_path, for binary, access read, as #source_file ) <> 0 ) then
 		errReportEx( FB_ERRMSG_FILENOTFOUND, source_path, -1 )
 		return FALSE
@@ -367,14 +366,20 @@ private function fbcDarwinPlatformCopyExecutable _
 		end if
 	end if
 
-	dim as integer destination_file = freefile( )
+	dim as long destination_file = freefile( )
 	if( open( destination_path, for binary, access write, as #destination_file ) <> 0 ) then
 		close #source_file
 		errReportEx( FB_ERRMSG_FILEACCESSERROR, destination_path, -1 )
 		return FALSE
 	end if
 
-	dim as ulongint remaining = lof( source_file )
+	dim as longint remaining = lof( source_file )
+	if( remaining < 0 ) then
+		close #destination_file
+		close #source_file
+		errReportEx( FB_ERRMSG_FILEACCESSERROR, source_path, -1 )
+		return FALSE
+	end if
 
 	while( remaining > 0 )
 		dim as integer chunk_size = COPY_BLOCK_SIZE
@@ -385,16 +390,19 @@ private function fbcDarwinPlatformCopyExecutable _
 
 		dim as string buffer = space( chunk_size )
 
-		get #source_file, , buffer
-		if( err( ) <> 0 ) then
+		'' GET can succeed at EOF after reading only part of the buffer.
+		'' A file truncated during packaging must not be padded and published.
+		dim as uinteger bytes_read
+		if( (len(buffer) <> chunk_size) orelse _
+		    (get( #source_file, , buffer, , bytes_read ) <> 0) orelse _
+		    (bytes_read <> cuint( chunk_size )) ) then
 			close #destination_file
 			close #source_file
 			errReportEx( FB_ERRMSG_FILEACCESSERROR, source_path, -1 )
 			return FALSE
 		end if
 
-		put #destination_file, , buffer
-		if( err( ) <> 0 ) then
+		if( put( #destination_file, , buffer ) <> 0 ) then
 			close #destination_file
 			close #source_file
 			errReportEx( FB_ERRMSG_FILEACCESSERROR, destination_path, -1 )
@@ -404,8 +412,17 @@ private function fbcDarwinPlatformCopyExecutable _
 		remaining -= chunk_size
 	wend
 
-	close #destination_file
-	close #source_file
+	'' Close both handles even if the destination reports a flush failure.
+	dim as long write_status = close( #destination_file )
+	dim as long read_status = close( #source_file )
+	if( write_status <> 0 ) then
+		errReportEx( FB_ERRMSG_FILEACCESSERROR, destination_path, -1 )
+		return FALSE
+	end if
+	if( read_status <> 0 ) then
+		errReportEx( FB_ERRMSG_FILEACCESSERROR, source_path, -1 )
+		return FALSE
+	end if
 
 #if defined( __FB_UNIX__ )
 	if( exec( "chmod", "+x " + QUOTE + destination_path + QUOTE ) <> 0 ) then
@@ -414,7 +431,7 @@ private function fbcDarwinPlatformCopyExecutable _
 	end if
 #endif
 
-	function = TRUE
+	return TRUE
 end function
 
 private function fbcDarwinPlatformWriteInfoPlist _
@@ -424,7 +441,7 @@ private function fbcDarwinPlatformWriteInfoPlist _
 		byref executable_name as string _
 	) as integer
 
-	dim as integer f = freefile( )
+	dim as long f = freefile( )
 
 	if( open( plist_path, for output, as #f ) <> 0 ) then
 		errReportEx( FB_ERRMSG_FILEACCESSERROR, plist_path, -1 )
@@ -456,13 +473,16 @@ private function fbcDarwinPlatformWriteInfoPlist _
 	print #f, "</dict>"
 	print #f, "</plist>"
 
-	close #f
+	if( close( #f ) <> 0 ) then
+		errReportEx( FB_ERRMSG_FILEACCESSERROR, plist_path, -1 )
+		return FALSE
+	end if
 
-	function = TRUE
+	return TRUE
 end function
 
 private function fbcDarwinPlatformWritePkgInfo( byref pkginfo_path as string ) as integer
-	dim as integer f = freefile( )
+	dim as long f = freefile( )
 
 	if( open( pkginfo_path, for output, as #f ) <> 0 ) then
 		errReportEx( FB_ERRMSG_FILEACCESSERROR, pkginfo_path, -1 )
@@ -470,9 +490,12 @@ private function fbcDarwinPlatformWritePkgInfo( byref pkginfo_path as string ) a
 	end if
 
 	print #f, "APPL????";
-	close #f
+	if( close( #f ) <> 0 ) then
+		errReportEx( FB_ERRMSG_FILEACCESSERROR, pkginfo_path, -1 )
+		return FALSE
+	end if
 
-	function = TRUE
+	return TRUE
 end function
 
 function fbcDarwinPlatformBuildGuiAppBundle( ) as integer
@@ -602,7 +625,7 @@ function fbcDarwinPlatformGetFrameworkName _
 	) as string
 
 	if( fbcDarwinPlatformIsSelected( ) = FALSE ) then
-		exit function
+		return ""
 	end if
 
 	''
@@ -613,7 +636,9 @@ function fbcDarwinPlatformGetFrameworkName _
 	''
 	select case libname
 	case "OpenGL", "GLUT", "OpenAL", "Cocoa"
-		function = libname
+		return libname
+	case else
+		return ""
 	end select
 end function
 

@@ -193,7 +193,8 @@ emission. The record contract is in `doc/compiler-semantic-model.md`.
 native source graph on GCC, LLVM, and Clang. It freezes sources and Make policy,
 validates full and compact exports, and requires the emitted code to match
 export-disabled compilation. `make compiler-semantic-corpus-test` runs the
-same export checks against the maintained OMA programs.
+same export checks against the maintained OMA programs when the runner is in
+`local_build_scripts/`.
 
 `tooling/semantic-output.bas` owns checked sidecar staging and publication.
 `tooling/semantic-source-file.bas` hashes and verifies the actual opened source

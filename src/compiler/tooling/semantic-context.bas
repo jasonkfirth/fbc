@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - semantic configuration contexts
 '' File: tooling/semantic-context.bas
+'' The module owns a snapshot of the current options. A reset invalidates that
+'' snapshot before the next set of options is compared.
 '' Purpose: Preserve effective compiler configuration and its committed changes.
 '' Responsibilities: Observe option snapshots and attach facts to their context.
 '' This file intentionally does NOT contain: option parsing or policy decisions.

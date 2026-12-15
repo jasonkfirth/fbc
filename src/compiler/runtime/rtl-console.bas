@@ -31,7 +31,7 @@
 #define FB_COLOR_FG_DEFAULT     (&h00000001)
 #define FB_COLOR_BG_DEFAULT     (&h00000002)
 
-	dim shared as FB_RTL_PROCDEF funcdata( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata( 0 to ... ) = _
 	{ _
 		/' function fb_ConsoleView _
 			( _
@@ -306,8 +306,8 @@ end function
 '':::::
 function rtlColor _
 	( _
-		byval fexpr as ASTNODE ptr, _
-		byval bexpr as ASTNODE ptr, _
+		byval fore_color as ASTNODE ptr, _
+		byval back_color as ASTNODE ptr, _
 		byval isfunc as integer _
 	) as ASTNODE ptr
 
@@ -321,20 +321,20 @@ function rtlColor _
 	proc = astNewCALL( PROCLOOKUP( COLOR ) )
 
 	'' byval fore_color as integer
-	if( fexpr = NULL ) then
-		fexpr = astNewCONSTi( 0, FB_DATATYPE_INTEGER )
+	if( fore_color = NULL ) then
+		fore_color = astNewCONSTi( 0, FB_DATATYPE_INTEGER )
 		flags or= FB_COLOR_FG_DEFAULT
 	end if
-	if( astNewARG( proc, fexpr ) = NULL ) then
+	if( astNewARG( proc, fore_color ) = NULL ) then
 		exit function
 	end if
 
 	'' byval back_color as integer
-	if( bexpr = NULL ) then
-		bexpr = astNewCONSTi( 0, FB_DATATYPE_INTEGER )
+	if( back_color = NULL ) then
+		back_color = astNewCONSTi( 0, FB_DATATYPE_INTEGER )
 		flags or= FB_COLOR_BG_DEFAULT
 	end if
-	if( astNewARG( proc, bexpr ) = NULL ) then
+	if( astNewARG( proc, back_color ) = NULL ) then
 		exit function
 	end if
 

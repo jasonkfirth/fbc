@@ -71,24 +71,24 @@ private function astNewOFFSET( byval l as ASTNODE ptr ) as ASTNODE ptr
 		end if
 	end if
 
-	function = n
+	return n
 end function
 
-function astLoadOFFSET( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadOFFSET( byref n as ASTNODE ) as IRVREG ptr
 	dim as IRVREG ptr vr = NULL
 	dim as FBSYMBOL ptr sym = any
 	dim as ASTNODE ptr l = any
 
-	sym = n->sym
+	sym = n.sym
 	if( sym <> NULL ) then
 		symbSetIsAccessed( sym )
 	end if
 
 	if( ast.doemit ) then
-		vr = irAllocVROFS( astGetFullType( n ), n->subtype, sym, n->ofs.ofs )
+		vr = irAllocVROFS( n.dtype, n.subtype, sym, n.ofs.ofs )
 	end if
 
-	l = n->l
+	l = n.l
 
 	'' array?
 	if( astIsIDX( l ) ) then
@@ -253,14 +253,14 @@ function astNewADDROF( byval l as ASTNODE ptr ) as ASTNODE ptr
 	n->op.op = AST_OP_ADDROF
 	n->l = l
 
-	function = n
+	return n
 end function
 
-function astLoadADDROF( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadADDROF( byref n as ASTNODE ) as IRVREG ptr
 	dim as ASTNODE ptr p = any
 	dim as IRVREG ptr v1 = any, vr = NULL
 
-	p  = n->l
+	p  = n.l
 	if( p = NULL ) then
 		return NULL
 	end if
@@ -273,7 +273,7 @@ function astLoadADDROF( byval n as ASTNODE ptr ) as IRVREG ptr
 			(typeGetClass(v1->dtype) <> FB_DATACLASS_INTEGER) or _
 			(typeGetSize(v1->dtype) <> env.pointersize) ) then
 
-			vr = irAllocVREG( astGetFullType( n ), n->subtype )
+			vr = irAllocVREG( n.dtype, n.subtype )
 			irEmitADDR( AST_OP_ADDROF, v1, vr )
 
 		else
@@ -283,7 +283,7 @@ function astLoadADDROF( byval n as ASTNODE ptr ) as IRVREG ptr
 
 	astDelNode( p )
 
-	function = vr
+	return vr
 end function
 
 '' end of ast/nodes/ast-node-addr.bas

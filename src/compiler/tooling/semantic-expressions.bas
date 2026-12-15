@@ -12,6 +12,7 @@
 #include once "tooling/semantic-constructs.bi"
 #include once "tooling/semantic-source.bi"
 #include once "tooling/semantic-coordinates.bi"
+#include once "tooling/semantic-location-store.bi"
 #include once "tooling/semantic-macros.bi"
 #include once "tooling/semantic-math-constant.bi"
 #include once "tooling/semantic-preprocessor.bi"
@@ -43,7 +44,8 @@ declare function fbSemanticModelExpressionsOnlyEnabled( ) as integer
 sub fbSemanticModelPPIdentifier _
 	( byval expr as ASTNODE ptr, byval sym as FBSYMBOL ptr, byref spelling as const string, _
 	  byref source as LEX_LOCATION, byval nonphysical_tokens as longint )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (expr = NULL) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( expr = NULL ) then exit sub
 	if( lex.ctx->semantic_probe or (fbGetIsPP( ) = FALSE) ) then exit sub
 	dim as longint branch = fbSemanticModelPPCurrentBranch( )
 	if( branch = 0 ) then exit sub
@@ -63,12 +65,14 @@ end sub
 sub fbSemanticModelConstantExpression _
 	( byval expr as ASTNODE ptr, byval sym as FBSYMBOL ptr, byref source as LEX_LOCATION, _
 	  byval nonphysical_tokens as longint )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (expr = NULL) or (sym = NULL) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( expr = NULL ) then exit sub
+	if( sym = NULL ) then exit sub
 	if( lex.ctx->semantic_probe or (sym->class <> FB_SYMBCLASS_CONST) ) then exit sub
 	fbSemanticModelExportExpressionDistinct(expr, source, source, nonphysical_tokens, nonphysical_tokens)
 	dim as longint identity = expr->semantic_expression
 	dim as longint symbol_id = fbSemanticModelSymbolId(sym)
-	if( (identity = 0) or (symbol_id = 0) ) then
+	if( (identity = 0) orelse (symbol_id = 0) ) then
 		fbSemanticModelFailAt("constant atom identity unavailable")
 		exit sub
 	end if
@@ -87,21 +91,25 @@ end sub
 '' value here. Consumers must inspect EX before treating later folded results
 '' as atoms; this receipt does not declare enclosing operations transparent.
 sub fbSemanticModelExportBoundExpression(byval node as ASTNODE ptr, byval identity as longint)
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (node = NULL) or (identity = 0) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( node = NULL ) then exit sub
+	if( identity = 0 ) then exit sub
 	dim as FBSYMBOL ptr sym = NULL
 	select case node->class
 	case AST_NODECLASS_VAR, AST_NODECLASS_FIELD
 		sym = node->sym
 	case AST_NODECLASS_DEREF
 		if( node->l = NULL ) then exit sub
-		if( (node->l->class <> AST_NODECLASS_VAR) or (node->l->sym = NULL) ) then exit sub
+		if( node->l->class <> AST_NODECLASS_VAR ) then exit sub
 		sym = node->l->sym
-		if( sym->typ <> node->dtype ) then exit sub
-		if( (symbIsParamVarByRef(sym) = FALSE) and (symbIsRef(sym) = FALSE) and (symbIsImport(sym) = FALSE) ) then exit sub
 	case else
 		exit sub
 	end select
 	if( sym = NULL ) then exit sub
+	if( node->class = AST_NODECLASS_DEREF ) then
+		if( sym->typ <> node->dtype ) then exit sub
+		if( (symbIsParamVarByRef(sym) = FALSE) andalso (symbIsRef(sym) = FALSE) andalso (symbIsImport(sym) = FALSE) ) then exit sub
+	end if
 	'' A string literal has backing VAR storage, but does not name a variable
 	'' in the caller. Named string constants have a separate constant receipt.
 	if( (sym->attrib and FB_SYMBATTRIB_LITERAL) <> 0 ) then exit sub
@@ -123,7 +131,8 @@ end sub
 '' -------------------------------------------------------------------------
 
 sub fbSemanticModelNumericLiteral( byval token as FBTOKEN ptr )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (token = NULL) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( token = NULL ) then exit sub
 	if( lex.ctx->semantic_probe or (len(token->numeric_suffix) = 0) ) then exit sub
 	'' Canonical numeric token text drops the suffix and can fold leading zeros.
 	'' Record only the suffix actually consumed by the native number lexer, and
@@ -134,7 +143,7 @@ sub fbSemanticModelNumericLiteral( byval token as FBTOKEN ptr )
 	'' with existing schema-27 readers, while CAP advertises complete retention.
 	dim as longint owner = fbSemanticModelSymbolId(@symbGetGlobalNamespc( ))
 	dim as longint identity = fbSemanticModelNextDetailIdentity( )
-	if( (owner = 0) or (identity = 0) ) then
+	if( (owner = 0) orelse (identity = 0) ) then
 		fbSemanticModelFailAt("semantic-expressions.bas:37")
 		exit sub
 	end if
@@ -163,13 +172,14 @@ type SEMANTIC_LITERAL_LINK
 end type
 const SEMANTIC_LITERAL_SCOPE_LIMIT = 128
 const SEMANTIC_LITERAL_LINK_LIMIT = 1000000
+const SEMANTIC_NUMBER_LITERAL_LIMIT = 1000000
 dim shared as SEMANTIC_LITERAL_SCOPE literal_scopes(0 to SEMANTIC_LITERAL_SCOPE_LIMIT - 1)
 dim shared as integer literal_scope_depth, literal_link_count, literal_link_capacity
 dim shared as SEMANTIC_LITERAL_LINK ptr literal_links
 
 function fbSemanticModelBeginLiteralInitializer(byval kind as integer) as integer
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then return 0
-	if( (kind <> FB_SEM_LITERAL_CONSTANT) and (kind <> FB_SEM_LITERAL_STATIC) and (kind <> FB_SEM_LITERAL_VARIABLE) ) then
+	if( (kind <> FB_SEM_LITERAL_CONSTANT) andalso (kind <> FB_SEM_LITERAL_STATIC) andalso (kind <> FB_SEM_LITERAL_VARIABLE) ) then
 		fbSemanticModelFailAt("invalid float literal initializer kind"): return 0
 	end if
 	if( literal_scope_depth >= SEMANTIC_LITERAL_SCOPE_LIMIT ) then
@@ -208,7 +218,7 @@ sub fbSemanticModelEndLiteralInitializer(byval scope_id as integer, byval subjec
 				end if
 			end if
 			while( link > 0 )
-				if( (link > literal_link_count) or (literal_links[link - 1].previous >= link) ) then
+				if( (link > literal_link_count) orelse (literal_links[link - 1].previous >= link) ) then
 					fbSemanticModelFailAt("invalid float literal initializer chain"): exit while
 				end if
 				hFloatLiteralInitializer(literal_links[link - 1].expression, kind, symbol_id)
@@ -227,9 +237,8 @@ private sub hFloatLiteralContext(byval identity as longint)
 		fbSemanticModelFailAt("float literal initializer link limit exceeded"): exit sub
 	end if
 	if( literal_link_count = literal_link_capacity ) then
-		dim as integer capacity = iif(literal_link_capacity = 0, 64, literal_link_capacity * 2)
-		if( capacity > SEMANTIC_LITERAL_LINK_LIMIT ) then capacity = SEMANTIC_LITERAL_LINK_LIMIT
-		dim as SEMANTIC_LITERAL_LINK ptr resized = reallocate(literal_links, capacity * sizeof(SEMANTIC_LITERAL_LINK))
+		dim as integer capacity = fbSemanticModelNextCapacity( literal_link_capacity, SEMANTIC_LITERAL_LINK_LIMIT, FB_SEM_SMALL_TABLE_INITIAL )
+		dim as SEMANTIC_LITERAL_LINK ptr resized = reallocate(literal_links, cuint(capacity) * sizeof(SEMANTIC_LITERAL_LINK))
 		if( resized = NULL ) then
 			fbSemanticModelFailAt("float literal initializer allocation failed"): exit sub
 		end if
@@ -246,14 +255,16 @@ end sub
 '' not become direct literals. Canonical token text excludes type suffixes;
 '' the completeness flag prevents exact-decimal proofs on truncated text.
 sub fbSemanticModelNumericLiteralExpression(byval expr as ASTNODE ptr, byval token as FBTOKEN ptr)
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (expr = NULL) or (token = NULL) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( expr = NULL ) then exit sub
+	if( token = NULL ) then exit sub
 	if( lex.ctx->semantic_probe ) then exit sub
 	if( (token->class <> FB_TKCLASS_NUMLITERAL) or (expr->class <> AST_NODECLASS_CONST) ) then exit sub
 	dim as longint counter = lex.ctx->nonphysical_token_count
 	fbSemanticModelExportExpression(expr, token->source, token->source, counter, counter)
 	dim as longint identity = expr->semantic_expression
 	if( identity = 0 ) then exit sub
-	if( semantic_number_literal_count >= 1000000 ) then
+	if( semantic_number_literal_count >= SEMANTIC_NUMBER_LITERAL_LIMIT ) then
 		fbSemanticModelFailAt("number literal observation limit exceeded"): exit sub
 	end if
 	semantic_number_literal_count += 1
@@ -261,18 +272,24 @@ sub fbSemanticModelNumericLiteralExpression(byval expr as ASTNODE ptr, byval tok
 
 	dim as string token_text = token->text
 	if( (len(token_text) = 0) or (len(token_text) > FB_MAXLITLEN) ) then
-		fbSemanticModelFailAt("semantic-expressions.bas:65")
+		fbSemanticModelFailAt("invalid numeric literal token length")
 		exit sub
 	end if
-	if( typeGetClass(token->dtype) = FB_DATACLASS_FPOINT ) then fbSemanticModelMathConstantInputs(identity)
 	dim as string literal_kind = "integer"
 	dim as string literal_base = "decimal"
-	if( typeGetClass(token->dtype) = FB_DATACLASS_FPOINT ) then literal_kind = "float"
-	select case ucase(left(token_text, 2))
-	case "&H": literal_base = "hex"
-	case "&O": literal_base = "octal"
-	case "&B": literal_base = "binary"
-	end select
+	if( typeGetClass(token->dtype) = FB_DATACLASS_FPOINT ) then
+		fbSemanticModelMathConstantInputs(identity)
+		literal_kind = "float"
+	end if
+	'' Decimal tokens are the common case. Avoid allocating two temporary
+	'' strings to inspect an optional radix prefix.
+	if( (token_text[0] = CHAR_AMP) andalso (len(token_text) > 1) ) then
+		select case token_text[1]
+		case CHAR_HUPP, CHAR_HLOW: literal_base = "hex"
+		case CHAR_OUPP, CHAR_OLOW: literal_base = "octal"
+		case CHAR_BUPP, CHAR_BLOW: literal_base = "binary"
+		end select
+	end if
 	dim as string prefix = "K" + TABCHAR + "expression" + TABCHAR + fbSemanticModelNumber(identity) + TABCHAR
 	fbSemanticModelAppendDetail(prefix + "numeric-literal-kind" + TABCHAR + literal_kind)
 	fbSemanticModelAppendDetail(prefix + "numeric-literal-base" + TABCHAR + literal_base)
@@ -287,7 +304,7 @@ sub fbSemanticModelNumericLiteralExpression(byval expr as ASTNODE ptr, byval tok
 		if( len(original_text) = 0 ) then original_text = "0"
 		fbSemanticModelAppendDetail(prefix + "original-float-text" + TABCHAR + fbSemanticModelEscape(original_text))
 		fbSemanticModelAppendDetail(prefix + "original-float-text-complete" + TABCHAR + _
-			fbSemanticModelNumber(abs(token->numeric_original_length <= 1024)))
+			fbSemanticModelNumber(abs(token->numeric_original_length <= FB_MAXNUMSPELLING)))
 		'' Retained separately by the lexer; textual precision must not lose it.
 		fbSemanticModelAppendDetail(prefix + "original-float-leading-zeros" + TABCHAR + fbSemanticModelNumber(token->numeric_original_leading_zeros))
 		fbSemanticModelAppendDetail(prefix + "original-float-digits" + TABCHAR + fbSemanticModelNumber(token->numeric_original_digits))
@@ -297,7 +314,8 @@ sub fbSemanticModelNumericLiteralExpression(byval expr as ASTNODE ptr, byval tok
 			'' generated payload describes only newly re-lexed replacement text;
 			'' consumers must not mistake its complete prefix for original text.
 			dim as string provenance = "source"
-			dim as longint expansion = token->source.macro_identity, offset = 0
+			dim as longint expansion = token->source.macro_identity
+			dim as longint offset = 0
 			if( expansion <> 0 ) then
 				provenance = iif(token->numeric_payload > 0, "transported", "generated")
 				if( token->source.macro_unit_valid ) then offset = token->source.macro_start_unit
@@ -325,27 +343,40 @@ end type
 const SEMANTIC_EXPRESSION_MAX_LINKS = 4000000
 dim shared as SEMANTIC_EXPRESSION_LINK ptr expression_links
 dim shared as integer expression_link_count, expression_link_capacity
+'' A new identity above this maximum cannot occur in any existing chain.
+'' Clones can share old links and transfers can replay older IDs out of order.
+dim shared as longint highest_linked_expression
+
+'' Operand records borrow both filenames and operator codes from this store.
+dim shared as SEMANTIC_LOCATION_STORE operator_text
 
 '' AST builders can consume or rewrite both operands, including folding a
 '' complete operation into an existing constant allocation. Keep their typed
-'' source identities before entering the builder. Fixed buffers make this
-'' observation array safe to relocate without BASIC string ownership changes.
+'' source identities before entering the builder.
+const SEMANTIC_KIND_CAPACITY = 24
+const SEMANTIC_OPCODE_CAPACITY = 64
+enum SEMANTIC_COMPOUND_SELECTION
+	SEMANTIC_COMPOUND_NONE
+	SEMANTIC_COMPOUND_BUILTIN
+	SEMANTIC_COMPOUND_OVERLOAD
+end enum
+
 type SEMANTIC_EXPRESSION_OPERANDS
 	left as longint
 	right as longint
 	result as longint
 	group_input_operands as longint
 	group_context as integer
-	kind as zstring * 24
-	code as zstring * 64
-	source as LEX_LOCATION
+	kind as zstring * SEMANTIC_KIND_CAPACITY
+	code as const zstring ptr
+	source as SEMANTIC_STORED_LOCATION
 	numeric_inputs as integer
 	selected_left_dtype as integer
 	selected_right_dtype as integer
 	selected_numeric as integer
 	selected_left_expression as longint
 	selected_right_expression as longint
-	compound_selection as integer
+	compound_selection as SEMANTIC_COMPOUND_SELECTION
 	compound_target as longint
 
 	logical_storage as integer
@@ -383,7 +414,7 @@ dim shared as longint logical_storage_bytes
 type SEMANTIC_SELECT_OPERANDS
 	generation as longint
 	source as LEX_LOCATION
-	kind as zstring * 16
+	kind as zstring * (len("unclassified") + 1)
 	left_dtype as integer
 	right_dtype as integer
 	left_expression as longint
@@ -408,6 +439,16 @@ dim shared as longint expression_transfer_work_left
 '' The index owns no ASTs and uses at most one byte per expression. A cloned
 '' TYPEINI can select more than one copy contract; keep that ambiguity instead
 '' of letting the last lowering overwrite the first observation.
+'' Each byte belongs to one expression. A declaration sets the first bit.
+'' Clones can select different lowering paths. Only a single distinct path
+'' has a definite copy contract, regardless of the number of visits.
+const COPY_DECLARED as ubyte = 1
+const COPY_RUNTIME_TERMINATED as ubyte = 2
+const COPY_RUNTIME_COUNTED as ubyte = 4
+const COPY_RUNTIME_WIDE as ubyte = 8
+const COPY_STATIC_BYTES as ubyte = 16
+const COPY_STATIC_WIDE as ubyte = 32
+const COPY_UNKNOWN as ubyte = 64
 dim shared as ubyte ptr string_initializer_copies
 dim shared as integer string_initializer_copy_capacity
 
@@ -432,15 +473,16 @@ sub fbSemanticModelNativeByteInput _
 	  byval token_id as integer, byval byte_width as integer, _
 	  byref kind as const string, byref source_start as LEX_LOCATION, _
 	  byval nonphysical_start as longint )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (result = NULL) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( result = NULL ) then exit sub
 	if( fbSemanticExtraFactsEnabled(FB_SEMEXTRA_NATIVE_BYTES) = FALSE ) then exit sub
 	if( lex.ctx->semantic_probe ) then exit sub
 	dim as LEX_LOCATION source_end = lexGetLastLocation( )
 	fbSemanticModelExportExpressionDistinct(result, source_start, source_end, _
 		nonphysical_start, lexGetNonphysicalTokenCount( ))
 	dim as longint identity = result->semantic_expression
-	if( (operand_id <= 0) or (identity <= operand_id) or _
-		((byte_width <> 2) and (byte_width <> 4) and (byte_width <> 8)) ) then
+	if( (operand_id <= 0) orelse (identity <= operand_id) orelse _
+		((byte_width <> sizeof(short)) andalso (byte_width <> sizeof(long)) andalso (byte_width <> sizeof(longint))) ) then
 		fbSemanticModelFailAt("native byte conversion inputs")
 		exit sub
 	end if
@@ -501,10 +543,12 @@ sub fbSemanticModelResetExpressions( )
 	string_initializer_copy_capacity = 0
 	deallocate(expression_links)
 	expression_links = NULL
+	highest_linked_expression = 0
 	expression_link_count = 0
 	expression_link_capacity = 0
 	deallocate(expression_operands)
 	expression_operands = NULL
+	fbSemanticResetLocationStore(operator_text)
 	expression_operand_count = 0
 	expression_operand_capacity = 0
 	deallocate(size_query_ids)
@@ -547,9 +591,8 @@ private sub hRememberSizeQuery(byval identity as longint)
 		exit sub
 	end if
 	if( size_query_count = size_query_capacity ) then
-		dim as integer capacity = iif(size_query_capacity = 0, 128, size_query_capacity * 2)
-		if( capacity > SEMANTIC_EXPRESSION_MAX_OPERANDS ) then capacity = SEMANTIC_EXPRESSION_MAX_OPERANDS
-		dim as longint ptr storage = reallocate(size_query_ids, capacity * sizeof(longint))
+		dim as integer capacity = fbSemanticModelNextCapacity( size_query_capacity, SEMANTIC_EXPRESSION_MAX_OPERANDS )
+		dim as longint ptr storage = reallocate(size_query_ids, cuint(capacity) * sizeof(longint))
 		if( storage = NULL ) then
 			fbSemanticModelFailAt("semantic-expressions.bas:182")
 			exit sub
@@ -562,11 +605,13 @@ private sub hRememberSizeQuery(byval identity as longint)
 end sub
 
 sub fbSemanticModelExportSizeQuerySources(byval node as ASTNODE ptr, byval identity as longint)
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (node = NULL) or (size_query_count = 0) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( node = NULL ) then exit sub
+	if( size_query_count = 0 ) then exit sub
 	dim as longint link = node->semantic_expressions
 	while( link <> 0 )
 		size_query_work_left -= 1
-		if( (link < 1) or (link > expression_link_count) or (size_query_work_left < 0) ) then
+		if( (link < 1) orelse (link > expression_link_count) orelse (size_query_work_left < 0) ) then
 			fbSemanticModelFailAt("semantic-expressions.bas:198")
 			exit sub
 		end if
@@ -586,10 +631,11 @@ end sub
 '' This is parser provenance. Reusing an operand during folding can change
 '' the value and type, so the relationship is never an equivalence claim.
 sub fbSemanticModelExportExpressionSource(byval node as ASTNODE ptr, byval identity as longint)
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (node = NULL) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( node = NULL ) then exit sub
 	dim as longint link = node->semantic_expressions
 	if( link = 0 ) then exit sub
-	if( (link < 1) or (link > expression_link_count) ) then
+	if( (link < 1) orelse (link > expression_link_count) ) then
 		fbSemanticModelFailAt("semantic-expressions.bas:221")
 		exit sub
 	end if
@@ -600,25 +646,41 @@ sub fbSemanticModelExportExpressionSource(byval node as ASTNODE ptr, byval ident
 		TABCHAR + "parsed-expression-source" + TABCHAR + "0")
 end sub
 
-sub fbSemanticModelAttachExpression(byval node as ASTNODE ptr, byval identity as longint)
-	if( (node = NULL) or (identity = 0) ) then exit sub
-	dim as longint prior_expression = node->semantic_expression
-	node->semantic_expression = identity
-	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	dim as longint link = node->semantic_expressions
-	while( link <> 0 )
-		if( (link < 1) or (link > expression_link_count) ) then
-			fbSemanticModelFailAt("semantic-expressions.bas:238")
-			exit sub
-		end if
-		if( expression_links[link - 1].expression = identity ) then exit sub
-		link = expression_links[link - 1].previous
-	wend
+'' Return the exact link so a merge can annotate it without searching again.
+'' The link index stays valid even when growing the array moves its storage.
+private function hAttachExpression _
+	( byref node as ASTNODE, byval identity as longint, byval merging as integer ) as longint
+	dim as longint prior_expression = node.semantic_expression
+	node.semantic_expression = identity
+	dim as longint link = node.semantic_expressions
+	if( (link < 0) orelse (link > expression_link_count) ) then
+		fbSemanticModelFailAt("invalid expression association head")
+		return 0
+	end if
+	if( identity <= highest_linked_expression ) then
+		while( link <> 0 )
+			if( merging ) then
+				expression_transfer_work_left -= 1
+				if( expression_transfer_work_left < 0 ) then
+					fbSemanticModelFailAt("expression association merge exceeds its bounds")
+					return 0
+				end if
+			end if
+			with expression_links[link - 1]
+				if( .expression = identity ) then return link
+				if( (.previous < 0) or (.previous >= link) ) then
+					fbSemanticModelFailAt("invalid expression association predecessor")
+					return 0
+				end if
+				link = .previous
+			end with
+		wend
+	end if
 	'' A BYREF call's value is represented by a dereference around the
 	'' selected CALL. Record that source relationship while both nodes still
 	'' exist; later unused-result optimization may discard the dereference.
-	if( (prior_expression = 0) andalso (node->class = AST_NODECLASS_DEREF) ) then
-		dim as ASTNODE ptr call_node = node->l
+	if( (prior_expression = 0) andalso (node.class = AST_NODECLASS_DEREF) ) then
+		dim as ASTNODE ptr call_node = node.l
 		if( call_node <> NULL ) then
 			if( (call_node->class = AST_NODECLASS_CALL) andalso (call_node->sym <> NULL) ) then
 				if( symbIsReturnByRef(call_node->sym) andalso (call_node->semantic_binding > 0) ) then
@@ -629,26 +691,37 @@ sub fbSemanticModelAttachExpression(byval node as ASTNODE ptr, byval identity as
 		end if
 	end if
 	if( expression_link_count >= SEMANTIC_EXPRESSION_MAX_LINKS ) then
-		fbSemanticModelFailAt("semantic-expressions.bas:245")
-		exit sub
+		fbSemanticModelFailAt("expression association limit exceeded")
+		return 0
 	end if
 	if( expression_link_count = expression_link_capacity ) then
-		dim as integer capacity = iif(expression_link_capacity = 0, 128, expression_link_capacity * 2)
-		if( capacity > SEMANTIC_EXPRESSION_MAX_LINKS ) then capacity = SEMANTIC_EXPRESSION_MAX_LINKS
-		dim as SEMANTIC_EXPRESSION_LINK ptr storage = reallocate(expression_links, capacity * sizeof(SEMANTIC_EXPRESSION_LINK))
+		dim as integer capacity = fbSemanticModelNextCapacity( expression_link_capacity, SEMANTIC_EXPRESSION_MAX_LINKS )
+		dim as SEMANTIC_EXPRESSION_LINK ptr storage = reallocate(expression_links, cuint(capacity) * sizeof(SEMANTIC_EXPRESSION_LINK))
 		if( storage = NULL ) then
-			fbSemanticModelFailAt("semantic-expressions.bas:253")
-			exit sub
+			fbSemanticModelFailAt("expression association allocation failed")
+			return 0
 		end if
 		expression_links = storage
 		expression_link_capacity = capacity
 	end if
 	expression_links[expression_link_count].expression = identity
-	expression_links[expression_link_count].previous = node->semantic_expressions
+	expression_links[expression_link_count].previous = node.semantic_expressions
 	expression_links[expression_link_count].array_symbol = 0
 	expression_links[expression_link_count].array_receiver = 0
 	expression_link_count += 1
-	node->semantic_expressions = expression_link_count
+	node.semantic_expressions = expression_link_count
+	if( identity > highest_linked_expression ) then highest_linked_expression = identity
+	return expression_link_count
+end function
+
+sub fbSemanticModelAttachExpression(byval node as ASTNODE ptr, byval identity as longint)
+	if( node = NULL ) then exit sub
+	if( identity = 0 ) then exit sub
+	if( fbSemanticModelFullEnabled( ) ) then
+		hAttachExpression(*node, identity, FALSE)
+	else
+		node->semantic_expression = identity
+	end if
 end sub
 
 '' The optimizer calls this before deleting an equivalent scalar wrapper.
@@ -656,7 +729,9 @@ end sub
 '' an empty destination's chain allocates nothing; otherwise merge identities
 '' and their storage annotations without losing either node's provenance.
 sub fbSemanticModelTransferExpressionLinks(byval source_node as ASTNODE ptr, byval result_node as ASTNODE ptr)
-	if( (source_node = NULL) or (result_node = NULL) or (source_node = result_node) ) then exit sub
+	if( source_node = NULL ) then exit sub
+	if( result_node = NULL ) then exit sub
+	if( source_node = result_node ) then exit sub
 	if( fbSemanticModelFullEnabled( ) ) then
 		if( result_node->semantic_expressions = 0 ) then
 			result_node->semantic_expressions = source_node->semantic_expressions
@@ -664,7 +739,7 @@ sub fbSemanticModelTransferExpressionLinks(byval source_node as ASTNODE ptr, byv
 			dim as longint link = source_node->semantic_expressions
 			while( link <> 0 )
 				expression_transfer_work_left -= 1
-				if( (link < 1) or (link > expression_link_count) or (expression_transfer_work_left < 0) ) then
+				if( (link < 1) orelse (link > expression_link_count) orelse (expression_transfer_work_left < 0) ) then
 					fbSemanticModelFailAt("expression association transfer exceeds its bounds")
 					exit sub
 				end if
@@ -673,30 +748,19 @@ sub fbSemanticModelTransferExpressionLinks(byval source_node as ASTNODE ptr, byv
 					fbSemanticModelFailAt("expression association transfer has a cyclic predecessor")
 					exit sub
 				end if
-				fbSemanticModelAttachExpression(result_node, observation.expression)
-				dim as longint target_link = result_node->semantic_expressions
-				while( target_link <> 0 )
-					expression_transfer_work_left -= 1
-					if( (target_link < 1) or (target_link > expression_link_count) or (expression_transfer_work_left < 0) ) then
-						fbSemanticModelFailAt("expression association merge exceeds its bounds")
-						exit sub
-					end if
+				dim as longint target_link = hAttachExpression(*result_node, observation.expression, TRUE)
+				if( target_link = 0 ) then exit sub
+				if( observation.array_symbol <> 0 ) then
 					with expression_links[target_link - 1]
-						if( .expression = observation.expression ) then
-							if( observation.array_symbol <> 0 ) then
-								if( (.array_symbol <> 0) and ((.array_symbol <> observation.array_symbol) or _
-								    (.array_receiver <> observation.array_receiver)) ) then
-									fbSemanticModelFailAt("expression association merge changes array storage")
-									exit sub
-								end if
-								.array_symbol = observation.array_symbol
-								.array_receiver = observation.array_receiver
-							end if
-							exit while
+						if( (.array_symbol <> 0) and ((.array_symbol <> observation.array_symbol) or _
+						    (.array_receiver <> observation.array_receiver)) ) then
+							fbSemanticModelFailAt("expression association merge changes array storage")
+							exit sub
 						end if
-						target_link = .previous
+						.array_symbol = observation.array_symbol
+						.array_receiver = observation.array_receiver
 					end with
-				wend
+				end if
 				link = observation.previous
 			wend
 		end if
@@ -706,10 +770,11 @@ end sub
 
 sub fbSemanticModelExportExpressionLinks(byval node as ASTNODE ptr, byval identity as longint)
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( node = NULL ) then exit sub
 	dim as longint link = node->semantic_expressions
 	while( link <> 0 )
-		if( (link < 1) or (link > expression_link_count) ) then
-			fbSemanticModelFailAt("semantic-expressions.bas:270")
+		if( (link < 1) orelse (link > expression_link_count) orelse (expression_links[link - 1].previous >= link) ) then
+			fbSemanticModelFailAt("invalid expression association during export")
 			exit sub
 		end if
 		fbSemanticModelAppendDetail("H" + TABCHAR + "node" + TABCHAR + fbSemanticModelNumber(identity) + _
@@ -736,7 +801,7 @@ private function hSelectedNumericSource(byval dtype as integer, byval subtype as
 	'' An enum is a source domain, not a selected arithmetic representation.
 	'' Permit its original typed input here; the selected-operand observer still
 	'' requires primitive converted types after the builder chooses coercions.
-	if( (typeGetPtrCnt(dtype) = 0) and (typeGetDtOnly(dtype) = FB_DATATYPE_ENUM) ) then
+	if( (typeGetPtrCnt(dtype) = 0) andalso (typeGetDtOnly(dtype) = FB_DATATYPE_ENUM) ) then
 		if( subtype <> NULL ) then return (subtype->class = FB_SYMBCLASS_ENUM)
 		return FALSE
 	end if
@@ -756,26 +821,26 @@ function fbSemanticModelCaptureOperands _
 		'' the EX receipt remains complete without claiming their exact spans.
 		dim as LEX_LOCATION anchor = source
 		anchor.is_physical = FALSE
-		if( (left_expr <> NULL) and (left_id = 0) ) then
+		if( (left_expr <> NULL) andalso (left_id = 0) ) then
 			fbSemanticModelExportSelectedExpression(left_expr, anchor)
 			left_id = left_expr->semantic_expression
 		end if
-		if( (right_expr <> NULL) and (right_id = 0) ) then
+		if( (right_expr <> NULL) andalso (right_id = 0) ) then
 			fbSemanticModelExportSelectedExpression(right_expr, anchor)
 			right_id = right_expr->semantic_expression
 		end if
 	end if
-	fbSemanticModelStatementOperandCapture((left_id > 0) and _
-		((right_expr = NULL) or (right_id > 0)))
+	fbSemanticModelStatementOperandCapture((left_id > 0) andalso _
+		((right_expr = NULL) orelse (right_id > 0)))
 	'' Bindings-only exports never assign expression IDs. Missing observations
 	'' remain zero instead of being guessed from a node address or source range.
-	if( (left_id = 0) and (right_id = 0) ) then return 0
+	if( (left_id = 0) andalso (right_id = 0) ) then return 0
 	dim as string code = fbSemanticModelOperatorCode(op)
 	select case kind
 	case "group": code = "parentheses"
 	case "cast": code = "cast"
 	end select
-	if( (len(kind) >= 24) or (len(code) >= 64) or (len(code) = 0) ) then
+	if( (len(kind) >= SEMANTIC_KIND_CAPACITY) orelse (len(code) >= SEMANTIC_OPCODE_CAPACITY) orelse (len(code) = 0) ) then
 		fbSemanticModelFailAt("semantic-expressions.bas:307")
 		return 0
 	end if
@@ -784,9 +849,8 @@ function fbSemanticModelCaptureOperands _
 		return 0
 	end if
 	if( expression_operand_count = expression_operand_capacity ) then
-		dim as integer capacity = iif(expression_operand_capacity = 0, 128, expression_operand_capacity * 2)
-		if( capacity > SEMANTIC_EXPRESSION_MAX_OPERANDS ) then capacity = SEMANTIC_EXPRESSION_MAX_OPERANDS
-		dim as SEMANTIC_EXPRESSION_OPERANDS ptr storage = reallocate(expression_operands, capacity * sizeof(SEMANTIC_EXPRESSION_OPERANDS))
+		dim as integer capacity = fbSemanticModelNextCapacity( expression_operand_capacity, SEMANTIC_EXPRESSION_MAX_OPERANDS )
+		dim as SEMANTIC_EXPRESSION_OPERANDS ptr storage = reallocate(expression_operands, cuint(capacity) * sizeof(SEMANTIC_EXPRESSION_OPERANDS))
 		if( storage = NULL ) then
 			fbSemanticModelFailAt("semantic-expressions.bas:319")
 			return 0
@@ -804,7 +868,10 @@ function fbSemanticModelCaptureOperands _
 		.group_input_operands = 0
 		.group_context = 0
 		if( kind = "group" ) then
-			if( op < 0 or op > 15 ) then fbSemanticModelFailAt("invalid parser grouping context"): return 0
+			if( (op and not FB_SEM_GROUP_MASK) <> 0 ) then
+				fbSemanticModelFailAt("invalid parser grouping context")
+				return 0
+			end if
 			.group_context = op
 			if( fbSemanticModelFullEnabled() ) then semantic_group_input_count += 1
 		end if
@@ -812,8 +879,9 @@ function fbSemanticModelCaptureOperands _
 			.group_input_operands = left_expr->semantic_operands
 		end if
 		.kind = kind
-		.code = code
-		.source = source
+		.code = fbSemanticKeepText(operator_text, code)
+		if( .code = NULL ) then return 0
+		if( fbSemanticSaveLocation(operator_text, .source, source) = FALSE ) then return 0
 		.source.is_physical = fbSemanticModelLocationIsPhysical(source)
 		.numeric_inputs = FALSE
 		.selected_left_dtype = 0
@@ -821,13 +889,13 @@ function fbSemanticModelCaptureOperands _
 		.selected_numeric = FALSE
 		.selected_left_expression = 0
 		.selected_right_expression = 0
-		.compound_selection = 0
+		.compound_selection = SEMANTIC_COMPOUND_NONE
 		.compound_target = 0
 		.logical_storage = 0
 		.comparison_storage = 0
 		.string_storage = 0
-		if( fbSemanticModelFullEnabled( ) and (kind = "binary") and _
-		    ((op = AST_OP_ANDALSO) or (op = AST_OP_ORELSE)) ) then
+		if( fbSemanticModelFullEnabled( ) andalso (kind = "binary") andalso _
+		    ((op = AST_OP_ANDALSO) orelse (op = AST_OP_ORELSE)) ) then
 			.logical_storage = fbSemanticModelCaptureLogicalStorage(left_expr, right_expr)
 		end if
 		if( fbSemanticModelFullEnabled( ) and (kind = "binary") ) then
@@ -838,18 +906,18 @@ function fbSemanticModelCaptureOperands _
 		end if
 		if( fbSemanticModelFullEnabled( ) and (kind = "binary") and _
 		    ((code = "add") or (code = "concatenate")) ) then
-			if( (left_expr <> NULL) and (right_expr <> NULL) ) then
+			if( (left_expr <> NULL) andalso (right_expr <> NULL) ) then
 				dim as integer left_type = typeGetDtAndPtrOnly(astGetFullType(left_expr))
 				dim as integer right_type = typeGetDtAndPtrOnly(astGetFullType(right_expr))
-				if( ((left_type = FB_DATATYPE_STRING) or (left_type = FB_DATATYPE_FIXSTR) or _
-				     (left_type = FB_DATATYPE_CHAR) or (left_type = FB_DATATYPE_WCHAR)) and _
-				    ((right_type = FB_DATATYPE_STRING) or (right_type = FB_DATATYPE_FIXSTR) or _
-				     (right_type = FB_DATATYPE_CHAR) or (right_type = FB_DATATYPE_WCHAR)) ) then
+				if( ((left_type = FB_DATATYPE_STRING) orelse (left_type = FB_DATATYPE_FIXSTR) orelse _
+				     (left_type = FB_DATATYPE_CHAR) orelse (left_type = FB_DATATYPE_WCHAR)) andalso _
+				    ((right_type = FB_DATATYPE_STRING) orelse (right_type = FB_DATATYPE_FIXSTR) orelse _
+				     (right_type = FB_DATATYPE_CHAR) orelse (right_type = FB_DATATYPE_WCHAR)) ) then
 					.string_storage = fbSemanticModelCaptureLogicalStorage(left_expr, right_expr)
 				end if
 			end if
 		end if
-		if( (left_expr <> NULL) and (right_expr <> NULL) and (.left > 0) and (.right > 0) ) then
+		if( (left_expr <> NULL) andalso (right_expr <> NULL) andalso (.left > 0) andalso (.right > 0) ) then
 			.numeric_inputs = hSelectedNumericSource(astGetFullType(left_expr), astGetSubType(left_expr)) and _
 				hSelectedNumericSource(astGetFullType(right_expr), astGetSubType(right_expr))
 		end if
@@ -864,7 +932,9 @@ end function
 function fbSemanticModelCaptureCompoundOperands _
 	( byval left_expr as ASTNODE ptr, byval right_expr as ASTNODE ptr, byval op as integer, _
 	  byref source as LEX_LOCATION ) as longint
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (left_expr = NULL) or (right_expr = NULL) ) then return 0
+if( fbSemanticModelFullEnabled( ) = FALSE ) then return 0
+	if( left_expr = NULL ) then return 0
+	if( right_expr = NULL ) then return 0
 	if( lex.ctx->semantic_probe ) then return 0
 	if( left_expr->semantic_expression = 0 ) then
 		dim as LEX_LOCATION anchor = source
@@ -877,24 +947,25 @@ end function
 sub fbSemanticModelSelectedNumericOperands _
 	( byval operands as longint, byval left_expr as ASTNODE ptr, byval right_expr as ASTNODE ptr, _
 	  byval left_dtype as integer, byval right_dtype as integer )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (operands = 0) ) then exit sub
-	if( (operands < 1) or (operands > expression_operand_count) ) then
+	if( (fbSemanticModelFullEnabled( ) = FALSE) orelse (operands = 0) ) then exit sub
+	if( (operands < 1) orelse (operands > expression_operand_count) ) then
 		fbSemanticModelFailAt("semantic-expressions.bas:369")
 		exit sub
 	end if
-	if( (left_expr = NULL) or (right_expr = NULL) ) then exit sub
-	if( (expression_operands[operands - 1].numeric_inputs = FALSE) or _
+	if( (left_expr = NULL) orelse (right_expr = NULL) ) then exit sub
+	if( (expression_operands[operands - 1].numeric_inputs = FALSE) orelse _
 		(hPrimitiveNumeric(left_dtype) = FALSE) or (hPrimitiveNumeric(right_dtype) = FALSE) ) then exit sub
 	'' Reuse typed E/C observations for selected constants too. This preserves
 	'' conversions such as a floating shift count before its later normalization.
 	'' Logical operator anchors do not claim editable operand source extents.
-	dim as LEX_LOCATION anchor = expression_operands[operands - 1].source
+	dim as LEX_LOCATION anchor
+	fbSemanticRestoreLocation(anchor, expression_operands[operands - 1].source)
 	anchor.is_physical = FALSE
 	fbSemanticModelExportSelectedExpression(left_expr, anchor)
 	dim as longint left_identity = left_expr->semantic_expression
 	fbSemanticModelExportSelectedExpression(right_expr, anchor)
 	dim as longint right_identity = right_expr->semantic_expression
-	if( (left_identity = 0) or (right_identity = 0) ) then exit sub
+	if( (left_identity = 0) orelse (right_identity = 0) ) then exit sub
 	with expression_operands[operands - 1]
 		.selected_left_dtype = left_dtype
 		.selected_right_dtype = right_dtype
@@ -907,7 +978,7 @@ end sub
 function fbSemanticModelCaptureSelectOperands(byref source as LEX_LOCATION) as longint
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then return 0
 	if( lex.ctx->semantic_probe ) then return 0
-	if( (select_operands.generation <> 0) or (select_operand_generation >= SEMANTIC_EXPRESSION_MAX_OPERANDS) ) then
+	if( (select_operands.generation <> 0) orelse (select_operand_generation >= SEMANTIC_EXPRESSION_MAX_OPERANDS) ) then
 		fbSemanticModelFailAt("invalid select operand snapshot lifetime")
 		return 0
 	end if
@@ -929,7 +1000,7 @@ sub fbSemanticModelSelectedCaseOperands _
 	( byval generation as longint, byval left_expr as ASTNODE ptr, byval right_expr as ASTNODE ptr, _
 	  byval left_dtype as integer, byval right_dtype as integer, byref kind as const string )
 	if( generation = 0 ) then exit sub
-	if( (generation <> select_operands.generation) or (left_expr = NULL) or (right_expr = NULL) ) then
+	if( (generation <> select_operands.generation) orelse (left_expr = NULL) orelse (right_expr = NULL) ) then
 		fbSemanticModelFailAt("invalid selected case operands")
 		exit sub
 	end if
@@ -945,7 +1016,7 @@ sub fbSemanticModelSelectedCaseOperands _
 	dim as longint left_identity = left_expr->semantic_expression
 	fbSemanticModelExportSelectedExpression(right_expr, anchor)
 	dim as longint right_identity = right_expr->semantic_expression
-	if( (left_identity <= 0) or (right_identity <= 0) ) then
+	if( (left_identity <= 0) orelse (right_identity <= 0) ) then
 		fbSemanticModelFailAt("unavailable selected case operand identity")
 		exit sub
 	end if
@@ -974,12 +1045,15 @@ function fbSemanticModelSelectOperandSnapshot(byval generation as longint) as st
 end function
 
 sub fbSemanticModelCompoundResult(byval result as ASTNODE ptr, byval operands as longint)
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (result = NULL) or (operands = 0) ) then exit sub
-	if( (operands < 1) or (operands > expression_operand_count) ) then
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( result = NULL ) then exit sub
+	if( operands = 0 ) then exit sub
+	if( (operands < 1) orelse (operands > expression_operand_count) ) then
 		fbSemanticModelFailAt("semantic-expressions.bas:397")
 		exit sub
 	end if
-	dim as LEX_LOCATION anchor = expression_operands[operands - 1].source
+	dim as LEX_LOCATION anchor
+	fbSemanticRestoreLocation(anchor, expression_operands[operands - 1].source)
 	anchor.is_physical = FALSE
 	'' A compound update can lower through an overloaded arithmetic call and
 	'' then a different LET overload. Preserve the arithmetic selection here,
@@ -987,7 +1061,7 @@ sub fbSemanticModelCompoundResult(byval result as ASTNODE ptr, byval operands as
 	dim as string kind
 	with expression_operands[operands - 1]
 		.compound_target = fbSemanticModelSelectedOperationTarget(result, kind)
-		.compound_selection = iif(kind = "overloaded", 2, 1)
+		.compound_selection = iif(kind = "overloaded", SEMANTIC_COMPOUND_OVERLOAD, SEMANTIC_COMPOUND_BUILTIN)
 	end with
 	fbSemanticModelAttachOperands(result, operands)
 	fbSemanticModelExportExpression(result, anchor, anchor, 0, 0)
@@ -995,16 +1069,20 @@ end sub
 
 function fbSemanticModelCompoundTarget(byval operands as longint, byref kind as string) as longint
 	kind = ""
-	if( (operands < 1) or (operands > expression_operand_count) ) then
+	if( (operands < 1) orelse (operands > expression_operand_count) ) then
 		fbSemanticModelFailAt("invalid compound operation selection identity")
 		return 0
 	end if
 	with expression_operands[operands - 1]
-		if( (.compound_selection < 1) or (.compound_selection > 2) ) then
+		select case .compound_selection
+		case SEMANTIC_COMPOUND_BUILTIN
+			kind = "builtin"
+		case SEMANTIC_COMPOUND_OVERLOAD
+			kind = "overloaded"
+		case else
 			fbSemanticModelFailAt("compound operation selection is missing")
 			return 0
-		end if
-		kind = iif(.compound_selection = 2, "overloaded", "builtin")
+		end select
 		return .compound_target
 	end with
 end function
@@ -1015,17 +1093,44 @@ sub fbSemanticModelAttachOperands(byval node as ASTNODE ptr, byval identity as l
 		node->semantic_operands = 0
 		exit sub
 	end if
-	if( (identity < 1) or (identity > expression_operand_count) ) then
+	if( (identity < 1) orelse (identity > expression_operand_count) ) then
 		fbSemanticModelFailAt("semantic-expressions.bas:413")
 		exit sub
 	end if
 	node->semantic_operands = identity
 end sub
 
+private sub hExportLogicalStorage _
+	( byval expression as longint, byref storage_kind as const string, byval snapshot as integer )
+	if( (expression <= 0) orelse (snapshot <= 0) orelse (snapshot > logical_storage_count) ) then
+		fbSemanticModelFailAt("original logical storage has an invalid observation ticket")
+		exit sub
+	end if
+	with logical_storage_snapshots(snapshot - 1)
+		dim as string prefix = "K" + TABCHAR + "expression" + TABCHAR + fbSemanticModelNumber(expression) + TABCHAR
+		fbSemanticModelAppendDetail(prefix + storage_kind + "-storage" + TABCHAR + fbSemanticModelEscape( _
+			fbSemanticModelNumber(.left_root) + TABCHAR + fbSemanticModelNumber(.right_root) + TABCHAR + fbSemanticModelNumber(.node_count)))
+		dim as integer first = 1
+		dim as integer count = 0
+		while( first <= len(.records) )
+			dim as integer ending = instr(first, .records, LFCHAR)
+			dim as integer separator = instr(first, .records, TABCHAR)
+			if( (ending = 0) orelse (separator = 0) orelse (separator >= ending) ) then
+				fbSemanticModelFailAt("original logical storage has an invalid node record")
+				exit sub
+			end if
+			fbSemanticModelAppendDetail(prefix + storage_kind + "-tree:" + mid(.records, first, separator - first) + TABCHAR + _
+				fbSemanticModelEscape(mid(.records, separator + 1, ending - separator - 1)))
+			first = ending + 1: count += 1
+		wend
+		if( count <> .node_count ) then fbSemanticModelFailAt("original logical storage has an incomplete forest")
+	end with
+end sub
+
 sub fbSemanticModelExportOperands(byval node as ASTNODE ptr, byval identity as longint)
-	if( (node = NULL) or (node->semantic_operands = 0) ) then exit sub
+	if( (node = NULL) orelse (node->semantic_operands = 0) ) then exit sub
 	dim as longint index = node->semantic_operands - 1
-	if( (index < 0) or (index >= expression_operand_count) ) then
+	if( (index < 0) orelse (index >= expression_operand_count) ) then
 		fbSemanticModelFailAt("semantic-expressions.bas:423")
 		exit sub
 	end if
@@ -1036,7 +1141,7 @@ sub fbSemanticModelExportOperands(byval node as ASTNODE ptr, byval identity as l
 		if( .result <> 0 ) then exit sub
 		.result = identity
 		fbSemanticModelStatementOperandExport( )
-		if( .kind = "group" and fbSemanticModelFullEnabled() ) then
+		if( .kind = "group" andalso fbSemanticModelFullEnabled() ) then
 			fbSemanticModelAppendDetail("K" + TABCHAR + "expression" + TABCHAR + fbSemanticModelNumber(identity) + _
 				TABCHAR + "group-parse-context" + TABCHAR + fbSemanticModelNumber(.group_context))
 		end if
@@ -1050,19 +1155,21 @@ sub fbSemanticModelExportOperands(byval node as ASTNODE ptr, byval identity as l
 			fbSemanticModelAppendDetail("K" + TABCHAR + "expression" + TABCHAR + fbSemanticModelNumber(identity) + _
 				TABCHAR + "numeric-selected-right-expression" + TABCHAR + fbSemanticModelNumber(.selected_right_expression))
 		end if
-		dim as longint source_id = .source.source_context
+		dim as LEX_LOCATION site
+		fbSemanticRestoreLocation(site, .source)
+		dim as longint source_id = site.source_context
 		if( source_id = 0 ) then source_id = fbSemanticModelCurrentSource( )
 		fbSemanticModelAppendProvenance("EX" + TABCHAR + fbSemanticModelNumber(identity) + TABCHAR + .kind + _
-			TABCHAR + .code + TABCHAR + fbSemanticModelNumber(.left) + TABCHAR + fbSemanticModelNumber(.right) + _
-			TABCHAR + fbSemanticModelNumber(source_id) + TABCHAR + fbSemanticModelNumber(abs(.source.is_physical)) + _
-			TABCHAR + fbSemanticModelEscape(.source.source_file) + TABCHAR + fbSemanticModelNumber(.source.start_line) + _
-			TABCHAR + fbSemanticModelNumber(.source.start_column) + TABCHAR + fbSemanticModelNumber(.source.end_line) + _
-			TABCHAR + fbSemanticModelNumber(.source.end_column))
-		fbSemanticModelExportCoordinates("expression", identity, "operator", .source, .source)
-		fbSemanticModelMacroOrigin("expression", identity, .source.macro_identity, "operator")
-		if( .logical_storage ) then fbSemanticModelExportLogicalStorage(identity, .logical_storage)
-		if( .comparison_storage ) then fbSemanticModelExportLogicalStorage(identity, .comparison_storage, TRUE)
-		if( .string_storage ) then fbSemanticModelExportLogicalStorage(identity, .string_storage, FALSE, TRUE)
+			TABCHAR + *.code + TABCHAR + fbSemanticModelNumber(.left) + TABCHAR + fbSemanticModelNumber(.right) + _
+			TABCHAR + fbSemanticModelNumber(source_id) + TABCHAR + fbSemanticModelNumber(abs(site.is_physical)) + _
+			TABCHAR + fbSemanticModelEscape(site.source_file) + TABCHAR + fbSemanticModelNumber(site.start_line) + _
+			TABCHAR + fbSemanticModelNumber(site.start_column) + TABCHAR + fbSemanticModelNumber(site.end_line) + _
+			TABCHAR + fbSemanticModelNumber(site.end_column))
+		fbSemanticModelExportCoordinates("expression", identity, "operator", site, site)
+		fbSemanticModelMacroOrigin("expression", identity, site.macro_identity, "operator")
+		if( .logical_storage ) then hExportLogicalStorage(identity, "logical", .logical_storage)
+		if( .comparison_storage ) then hExportLogicalStorage(identity, "comparison", .comparison_storage)
+		if( .string_storage ) then hExportLogicalStorage(identity, "string", .string_storage)
 	end with
 end sub
 
@@ -1114,7 +1221,7 @@ const SEMANTIC_ASSIGNMENT_TREE_NODES = 65536
 private function hAssignmentValueOperands(byval node as ASTNODE ptr) as longint
 	dim as longint identity = node->semantic_operands
 	for depth as integer = 0 to SEMANTIC_ASSIGNMENT_TREE_DEPTH
-		if( (identity < 1) or (identity > expression_operand_count) ) then return 0
+		if( (identity < 1) orelse (identity > expression_operand_count) ) then return 0
 		with expression_operands[identity - 1]
 			if( .kind <> "group" ) then return identity
 			if( (.group_input_operands < 1) or (.group_input_operands >= identity) ) then return 0
@@ -1132,11 +1239,16 @@ private function hAssignmentTree _
 		return 0
 	end if
 	count += 1
-	dim as integer identity = count, complete = (depth < SEMANTIC_ASSIGNMENT_TREE_DEPTH)
+	dim as integer identity = count
+	dim as integer complete = (depth < SEMANTIC_ASSIGNMENT_TREE_DEPTH)
 	dim as longint left_id = 0, right_id = 0, options = 0, offset = 0, scale = 0
 	dim as integer conversion = 0, narrowing = 0, const_conversion = 0
-	dim as ASTNODE ptr left_child = node->l, right_child = node->r, implicit_index = NULL
-	dim as string code, value_kind = "none", value_text
+	dim as ASTNODE ptr left_child = node->l
+	dim as ASTNODE ptr right_child = node->r
+	dim as ASTNODE ptr implicit_index = NULL
+	dim as string code
+	dim as string value_kind = "none"
+	dim as string value_text
 	select case node->class
 	case AST_NODECLASS_CONST
 		fbSemanticModelFormatValue(node->dtype, @node->val.value, value_kind, value_text)
@@ -1177,8 +1289,9 @@ private function hAssignmentTree _
 		dim as longint value_operands = hAssignmentValueOperands(node)
 		if( node->call.isrtl and (node->call.args = 2) and (value_operands > 0) ) then
 			with expression_operands[value_operands - 1]
-				if( (.kind = "binary") and (.code = "power") and .selected_numeric ) then
-					dim as ASTNODE ptr first_arg = node->r, second_arg
+				if( (.kind = "binary") and (*.code = "power") and .selected_numeric ) then
+					dim as ASTNODE ptr first_arg = node->r
+					dim as ASTNODE ptr second_arg
 					if( first_arg <> NULL ) then second_arg = first_arg->r
 					if( (first_arg <> NULL) andalso (second_arg <> NULL) ) then
 						if( (first_arg->class = AST_NODECLASS_ARG) and (second_arg->class = AST_NODECLASS_ARG) and _
@@ -1213,7 +1326,7 @@ private function hAssignmentTree _
 		TABCHAR + fbSemanticModelNumber(conversion) + TABCHAR + fbSemanticModelNumber(narrowing) + TABCHAR + fbSemanticModelNumber(const_conversion) + _
 		TABCHAR + value_kind + TABCHAR + value_text + TABCHAR + fbSemanticModelNumber(left_id) + TABCHAR + fbSemanticModelNumber(right_id) + _
 		TABCHAR + iif(complete, "complete", "opaque")
-	records += fbSemanticModelNumber(identity) + TABCHAR + payload + chr(10)
+	records += fbSemanticModelNumber(identity) + TABCHAR + payload + LFCHAR
 	return identity
 end function
 
@@ -1224,7 +1337,7 @@ function fbSemanticModelCaptureLogicalStorage _
 	( byval left_expr as ASTNODE ptr, byval right_expr as ASTNODE ptr ) as integer
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then return 0
 	if( lex.ctx->semantic_probe ) then return 0
-	if( (left_expr = NULL) or (right_expr = NULL) ) then return 0
+	if( (left_expr = NULL) orelse (right_expr = NULL) ) then return 0
 	if( logical_storage_count >= SEMANTIC_EXPRESSION_MAX_OPERANDS ) then
 		fbSemanticModelFailAt("original logical storage exceeds its observation bound")
 		return 0
@@ -1234,8 +1347,7 @@ function fbSemanticModelCaptureLogicalStorage _
 	observation.right_root = hAssignmentTree(right_expr, observation.node_count, observation.records)
 	dim as integer capacity = logical_storage_capacity
 	if( logical_storage_count = capacity ) then
-		capacity = iif(capacity = 0, 64, capacity * 2)
-		if( capacity > SEMANTIC_EXPRESSION_MAX_OPERANDS ) then capacity = SEMANTIC_EXPRESSION_MAX_OPERANDS
+		capacity = fbSemanticModelNextCapacity( capacity, SEMANTIC_EXPRESSION_MAX_OPERANDS, FB_SEM_SMALL_TABLE_INITIAL )
 	end if
 	dim as longint bytes = len(observation.records) + _
 		clngint(capacity - logical_storage_capacity) * sizeof(SEMANTIC_LOGICAL_STORAGE)
@@ -1255,38 +1367,11 @@ function fbSemanticModelCaptureLogicalStorage _
 	return logical_storage_count
 end function
 
-sub fbSemanticModelExportLogicalStorage _
-	( byval expression as longint, byval snapshot as integer, byval comparison as integer, byval string_inputs as integer )
-	if( (expression <= 0) or (snapshot <= 0) or (snapshot > logical_storage_count) ) then
-		fbSemanticModelFailAt("original logical storage has an invalid observation ticket")
-		exit sub
-	end if
-	with logical_storage_snapshots(snapshot - 1)
-		dim as string prefix = "K" + TABCHAR + "expression" + TABCHAR + fbSemanticModelNumber(expression) + TABCHAR
-		dim as string storage_kind = iif(comparison, "comparison", "logical")
-		if( string_inputs ) then storage_kind = "string"
-		fbSemanticModelAppendDetail(prefix + storage_kind + "-storage" + TABCHAR + fbSemanticModelEscape( _
-			fbSemanticModelNumber(.left_root) + TABCHAR + fbSemanticModelNumber(.right_root) + TABCHAR + fbSemanticModelNumber(.node_count)))
-		dim as integer first = 1, count = 0
-		while( first <= len(.records) )
-			dim as integer ending = instr(first, .records, chr(10)), separator = instr(first, .records, TABCHAR)
-			if( (ending = 0) or (separator = 0) or (separator >= ending) ) then
-				fbSemanticModelFailAt("original logical storage has an invalid node record")
-				exit sub
-			end if
-			fbSemanticModelAppendDetail(prefix + storage_kind + "-tree:" + mid(.records, first, separator - first) + TABCHAR + _
-				fbSemanticModelEscape(mid(.records, separator + 1, ending - separator - 1)))
-			first = ending + 1: count += 1
-		wend
-		if( count <> .node_count ) then fbSemanticModelFailAt("original logical storage has an incomplete forest")
-	end with
-end sub
-
 function fbSemanticModelCaptureAssignmentInputs _
 	( byval left_expr as ASTNODE ptr, byval right_expr as ASTNODE ptr, byref source as LEX_LOCATION ) as string
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then return ""
 	if( lex.ctx->semantic_probe ) then return ""
-	if( (left_expr = NULL) or (right_expr = NULL) ) then return ""
+	if( (left_expr = NULL) orelse (right_expr = NULL) ) then return ""
 	dim as LEX_LOCATION anchor = source
 	anchor.is_physical = FALSE
 	anchor.raw_valid = FALSE
@@ -1307,7 +1392,7 @@ function fbSemanticModelCaptureAssignmentInputs _
 	dim as integer left_id = hAssignmentTree(left_expr, count, records)
 	dim as integer right_id = hAssignmentTree(right_expr, count, records)
 	return fbSemanticModelNumber(left_expr->semantic_expression) + TABCHAR + fbSemanticModelNumber(right_expr->semantic_expression) + _
-		TABCHAR + fbSemanticModelNumber(left_id) + TABCHAR + fbSemanticModelNumber(right_id) + TABCHAR + fbSemanticModelNumber(count) + chr(10) + records
+		TABCHAR + fbSemanticModelNumber(left_id) + TABCHAR + fbSemanticModelNumber(right_id) + TABCHAR + fbSemanticModelNumber(count) + LFCHAR + records
 end function
 
 '' Record accepted source assignments before their original operand types are
@@ -1384,7 +1469,7 @@ sub fbSemanticModelArrayInitializer _
 	end if
 	if( fbSemanticModelSymbolOrigin(target) <> "source" ) then exit sub
 	dim as integer rank = symbGetArrayDimensions(target)
-	if( (rank < 1) or (rank > FB_MAXARRAYDIMS) or (dimension <> rank - 1) ) then
+	if( (rank < 1) orelse (rank > FB_MAXARRAYDIMS) orelse (dimension <> rank - 1) ) then
 		fbSemanticModelFailAt("array initializer has invalid element dimension")
 		exit sub
 	end if
@@ -1415,7 +1500,7 @@ end sub
 sub fbSemanticModelParameterDefault _
 	( byval parameter as FBSYMBOL ptr, byval expression_id as longint )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (parameter = NULL) or (expression_id <= 0) ) then exit sub
+	if( (parameter = NULL) orelse (expression_id <= 0) ) then exit sub
 	if( parameter->class <> FB_SYMBCLASS_PARAM ) then
 		fbSemanticModelFailAt("invalid formal default parameter")
 		exit sub
@@ -1437,7 +1522,8 @@ end sub
 sub fbSemanticModelStringInitializer _
 	( byval expression_id as longint, byval target as FBSYMBOL ptr, byval dtype as integer, byval initializer as ASTNODE ptr )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( lex.ctx->semantic_probe or (expression_id <= 0) or (target = NULL) ) then exit sub
+	if( target = NULL ) then exit sub
+	if( lex.ctx->semantic_probe or (expression_id <= 0) ) then exit sub
 	if( typeGetPtrCnt(dtype) <> 0 ) then exit sub
 	select case typeGetDtOnly(dtype)
 	case FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR, FB_DATATYPE_FIXSTR
@@ -1445,27 +1531,28 @@ sub fbSemanticModelStringInitializer _
 	end select
 	if( (symbIsVar(target) = FALSE) and (symbIsField(target) = FALSE) ) then exit sub
 	if( symbIsRef(target) ) then exit sub
-	if( (initializer = NULL) or (initializer->class <> AST_NODECLASS_TYPEINI_ASSIGN) ) then exit sub
+	if( initializer = NULL ) then exit sub
+	if( initializer->class <> AST_NODECLASS_TYPEINI_ASSIGN ) then exit sub
 	if( expression_id > SEMANTIC_EXPRESSION_MAX_OPERANDS ) then
 		fbSemanticModelFailAt("string initializer copy identity limit")
 		exit sub
 	end if
 	if( expression_id >= string_initializer_copy_capacity ) then
-		dim as integer capacity = iif(string_initializer_copy_capacity = 0, 128, string_initializer_copy_capacity)
-		while( capacity <= expression_id )
-			capacity *= 2
-		wend
-		if( capacity > SEMANTIC_EXPRESSION_MAX_OPERANDS + 1 ) then capacity = SEMANTIC_EXPRESSION_MAX_OPERANDS + 1
-		dim as ubyte ptr storage = reallocate(string_initializer_copies, capacity)
+		dim as integer capacity = string_initializer_copy_capacity
+		'' Slot zero is reserved. The largest permitted identity needs one extra slot.
+		do
+			capacity = fbSemanticModelNextCapacity( capacity, SEMANTIC_EXPRESSION_MAX_OPERANDS + 1 )
+		loop while( capacity <= expression_id )
+		dim as ubyte ptr storage = reallocate(string_initializer_copies, cuint(capacity))
 		if( storage = NULL ) then
 			fbSemanticModelFailAt("string initializer copy allocation")
 			exit sub
 		end if
-		clear storage[string_initializer_copy_capacity], 0, capacity - string_initializer_copy_capacity
+		clear storage[string_initializer_copy_capacity], 0, cuint(capacity - string_initializer_copy_capacity)
 		string_initializer_copies = storage
 		string_initializer_copy_capacity = capacity
 	end if
-	string_initializer_copies[expression_id] or= 1
+	string_initializer_copies[expression_id] or= COPY_DECLARED
 	'' TYPEINI_ASSIGN already carries the parser result in the common semantic
 	'' field. This association remains separate from the initializer RHS chains.
 	initializer->semantic_expression = expression_id
@@ -1489,14 +1576,14 @@ sub fbSemanticModelStringInitializerCopy(byval initializer as ASTNODE ptr, byval
 	if( initializer = NULL ) then exit sub
 	if( initializer->class <> AST_NODECLASS_TYPEINI_ASSIGN ) then exit sub
 	dim as longint identity = initializer->semantic_expression
-	if( (identity <= 0) or (identity >= string_initializer_copy_capacity) ) then exit sub
-	if( (string_initializer_copies[identity] and 1) = 0 ) then exit sub
-	dim as integer kind = 64
+	if( (identity <= 0) orelse (identity >= string_initializer_copy_capacity) ) then exit sub
+	if( (string_initializer_copies[identity] and COPY_DECLARED) = 0 ) then exit sub
+	dim as ubyte kind = COPY_UNKNOWN
 	if( initializer->l <> NULL ) then
 		select case astGetFullType(initializer->l)
-		case FB_DATATYPE_CHAR: kind = iif(is_static, 16, 2)
-		case FB_DATATYPE_STRING, FB_DATATYPE_FIXSTR: if( is_static = FALSE ) then kind = 4
-		case FB_DATATYPE_WCHAR: kind = iif(is_static, 32, 8)
+		case FB_DATATYPE_CHAR: kind = iif(is_static, COPY_STATIC_BYTES, COPY_RUNTIME_TERMINATED)
+		case FB_DATATYPE_STRING, FB_DATATYPE_FIXSTR: if( is_static = FALSE ) then kind = COPY_RUNTIME_COUNTED
+		case FB_DATATYPE_WCHAR: kind = iif(is_static, COPY_STATIC_WIDE, COPY_RUNTIME_WIDE)
 		end select
 	end if
 	string_initializer_copies[identity] or= kind
@@ -1505,15 +1592,15 @@ end sub
 sub fbSemanticModelExportStringInitializerCopies( )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
 	for identity as integer = 1 to string_initializer_copy_capacity - 1
-		if( (string_initializer_copies[identity] and 1) = 0 ) then continue for
+		if( (string_initializer_copies[identity] and COPY_DECLARED) = 0 ) then continue for
 		dim as string kind = "ambiguous"
 		select case string_initializer_copies[identity]
-		case 1: kind = "unselected"
-		case 3: kind = "runtime-terminated"
-		case 5: kind = "runtime-counted"
-		case 9: kind = "runtime-wide"
-		case 17: kind = "static-bytes"
-		case 33: kind = "static-wide"
+		case COPY_DECLARED: kind = "unselected"
+		case COPY_DECLARED or COPY_RUNTIME_TERMINATED: kind = "runtime-terminated"
+		case COPY_DECLARED or COPY_RUNTIME_COUNTED: kind = "runtime-counted"
+		case COPY_DECLARED or COPY_RUNTIME_WIDE: kind = "runtime-wide"
+		case COPY_DECLARED or COPY_STATIC_BYTES: kind = "static-bytes"
+		case COPY_DECLARED or COPY_STATIC_WIDE: kind = "static-wide"
 		end select
 		fbSemanticModelAppendDetail("K" + TABCHAR + "expression" + TABCHAR + fbSemanticModelNumber(identity) + _
 			TABCHAR + "string-initializer-copy" + TABCHAR + kind)
@@ -1560,7 +1647,7 @@ function fbSemanticModelAddressIsTemporary(byval node as ASTNODE ptr) as integer
 	while( node <> NULL )
 		pointer_observation_work_left -= 1
 		depth += 1
-		if( (pointer_observation_work_left < 0) or (depth > 128) ) then
+		if( (pointer_observation_work_left < 0) orelse (depth > 128) ) then
 			fbSemanticModelFailAt("semantic-expressions.bas:548")
 			return FALSE
 		end if
@@ -1620,7 +1707,8 @@ end function
 sub fbSemanticModelPointerAddress _
 	( byval result as ASTNODE ptr, byval operand_id as longint, byval dtype as integer, _
 	  byval subtype as FBSYMBOL ptr, byval temporary_input as integer, byref address_kind as const string )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (result = NULL) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( result = NULL ) then exit sub
 	if( lex.ctx->semantic_probe ) then exit sub
 	if( (address_kind <> "address-of") and (lexGetToken( ) = CHAR_RPRNT) ) then
 		'' VARPTR and STRPTR/SADD build their result before their closing token.
@@ -1631,7 +1719,7 @@ sub fbSemanticModelPointerAddress _
 		fbSemanticModelExportCurrentExpressionPrefix(result)
 	end if
 	dim as longint identity = result->semantic_expression
-	if( (identity <= 0) or (operand_id <= 0) ) then
+	if( (identity <= 0) orelse (operand_id <= 0) ) then
 		fbSemanticModelFailAt("semantic-expressions.bas:601")
 		exit sub
 	end if
@@ -1651,12 +1739,13 @@ end sub
 '' its own source range; no AST pointer survives this observation.
 sub fbSemanticModelPointerDereference _
 	( byval result as ASTNODE ptr, byval operand_id as longint, byval dereferences as integer )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (result = NULL) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( result = NULL ) then exit sub
 	if( lex.ctx->semantic_probe ) then exit sub
 	dim as longint identity = result->semantic_expression
 	'' @ on a maximum-depth declaration creates one additional temporary
 	'' pointer level. Its accepted dereference must remain exportable too.
-	if( (identity <= 0) or (operand_id <= 0) or (dereferences < 1) or (dereferences > FB_DT_PTRLEVELS + 1) ) then
+	if( (identity <= 0) orelse (operand_id <= 0) orelse (dereferences < 1) orelse (dereferences > FB_DT_PTRLEVELS + 1) ) then
 		fbSemanticModelFailAt("semantic-expressions.bas:623")
 		exit sub
 	end if
@@ -1676,7 +1765,7 @@ end sub
 function fbSemanticModelPointerIndexPrefix _
 	( byval expr as ASTNODE ptr, byref source_start as LEX_LOCATION, _
 	  byval nonphysical_tokens as longint ) as longint
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (expr = NULL) ) then
+	if( (fbSemanticModelFullEnabled( ) = FALSE) orelse (expr = NULL) ) then
 		return 0
 	end if
 	if( lex.ctx->semantic_probe ) then
@@ -1700,7 +1789,8 @@ end function
 sub fbSemanticModelStringIndex _
 	( byval result as ASTNODE ptr, byval operand_id as longint, byval index_id as longint, _
 	  byval selected_id as longint, byref source_start as LEX_LOCATION, byval nonphysical_start as longint )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (result = NULL) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( result = NULL ) then exit sub
 	if( lex.ctx->semantic_probe ) then exit sub
 	'' Folding can reuse the operand AST for the indexed result. Give the
 	'' result its own occurrence after the selected index was recorded.
@@ -1710,7 +1800,7 @@ sub fbSemanticModelStringIndex _
 			nonphysical_start, lexGetNonphysicalTokenCount( ))
 	end if
 	dim as longint identity = result->semantic_expression
-	if( (identity <= 0) or (operand_id <= 0) or (index_id <= 0) ) then
+	if( (identity <= 0) orelse (operand_id <= 0) orelse (index_id <= 0) ) then
 		fbSemanticModelFailAt("string subscript original inputs")
 		exit sub
 	end if
@@ -1725,11 +1815,12 @@ end sub
 
 sub fbSemanticModelPointerIndex _
 	( byval result as ASTNODE ptr, byval operand_id as longint, byval index_id as longint )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (result = NULL) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( result = NULL ) then exit sub
 	if( lex.ctx->semantic_probe ) then exit sub
 	dim as longint identity = result->semantic_expression
-	if( (identity <= 0) or (operand_id <= 0) or (index_id <= 0) ) then
-		fbSemanticModelFailAt("semantic-expressions.bas:657")
+	if( (identity <= 0) orelse (operand_id <= 0) orelse (index_id <= 0) ) then
+		fbSemanticModelFailAt("invalid numeric literal token length7")
 		exit sub
 	end if
 	dim as string prefix = "K" + TABCHAR + "expression" + TABCHAR + fbSemanticModelNumber(identity) + TABCHAR
@@ -1747,7 +1838,8 @@ end sub
 function fbSemanticModelSelectedArrayIndex _
 	( byval expr as ASTNODE ptr, byref source_start as LEX_LOCATION, byref source_end as LEX_LOCATION, _
 	  byval nonphysical_start as longint, byval nonphysical_end as longint ) as longint
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (expr = NULL) ) then return 0
+if( fbSemanticModelFullEnabled( ) = FALSE ) then return 0
+	if( expr = NULL ) then return 0
 	if( lex.ctx->semantic_probe ) then return 0
 	'' This is the compiler-selected value after integer conversion. The source
 	'' range identifies its original operand, not a separately written value.
@@ -1786,7 +1878,7 @@ end function
 private sub hArrayStorageDetails _
 	( byval identity as longint, byval array_symbol as FBSYMBOL ptr, byval receiver_id as longint )
 	dim as longint symbol_id = fbSemanticModelSymbolId(array_symbol)
-	if( (identity <= 0) or (symbol_id <= 0) or (receiver_id < 0) ) then
+	if( (identity <= 0) orelse (symbol_id <= 0) orelse (receiver_id < 0) ) then
 		fbSemanticModelFailAt("array storage lacks its selected expression")
 		exit sub
 	end if
@@ -1825,7 +1917,7 @@ sub fbSemanticModelArrayStoragePrefix _
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
 	hArrayStorageDetails(result->semantic_expression, array_symbol, receiver_id)
 	dim as longint link = result->semantic_expressions
-	if( (link < 1) or (link > expression_link_count) ) then
+	if( (link < 1) orelse (link > expression_link_count) ) then
 		fbSemanticModelFailAt("array storage prefix lacks its association")
 		exit sub
 	end if
@@ -1835,13 +1927,15 @@ end sub
 
 function fbSemanticModelArrayStorageInput _
 	( byval result as ASTNODE ptr, byval array_symbol as FBSYMBOL ptr ) as longint
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (result = NULL) or (array_symbol = NULL) ) then return 0
+if( fbSemanticModelFullEnabled( ) = FALSE ) then return 0
+	if( result = NULL ) then return 0
+	if( array_symbol = NULL ) then return 0
 	if( lex.ctx->semantic_probe ) then return 0
 	if( array_symbol->class <> FB_SYMBCLASS_FIELD ) then return 0
 	dim as longint symbol_id = fbSemanticModelSymbolId(array_symbol)
 	dim as longint link = result->semantic_expressions
 	while( link <> 0 )
-		if( (link < 1) or (link > expression_link_count) ) then exit while
+		if( (link < 1) orelse (link > expression_link_count) ) then exit while
 		if( expression_links[link - 1].array_symbol = symbol_id ) then
 			return expression_links[link - 1].array_receiver
 		end if
@@ -1856,7 +1950,9 @@ sub fbSemanticModelArraySubscripts _
 	  indices() as longint, selected_indices() as longint, byval rank as integer, _
 	  byref source_start as LEX_LOCATION, byval nonphysical_start as longint, _
 	  byval receiver_id as longint )
-	if( (fbSemanticModelEnabled( ) = FALSE) or (result = NULL) or (rank = 0) ) then exit sub
+if( fbSemanticModelEnabled( ) = FALSE ) then exit sub
+	if( result = NULL ) then exit sub
+	if( rank = 0 ) then exit sub
 	if( lex.ctx->semantic_probe ) then exit sub
 	'' Assignment-side array elements still need a typed source expression when
 	'' expressions-only output intentionally omits symbol and subscript details.
@@ -1866,7 +1962,7 @@ sub fbSemanticModelArraySubscripts _
 			nonphysical_start, lexGetNonphysicalTokenCount( ))
 		exit sub
 	end if
-	if( (array_symbol = NULL) or (rank < 1) or (rank > FB_MAXARRAYDIMS) ) then
+	if( (array_symbol = NULL) orelse (rank < 1) orelse (rank > FB_MAXARRAYDIMS) ) then
 		fbSemanticModelFailAt("semantic-expressions.bas:686")
 		exit sub
 	end if
@@ -1888,7 +1984,7 @@ sub fbSemanticModelArraySubscripts _
 	fbSemanticModelExportExpression(result, source_start, source_end, nonphysical_start, lexGetNonphysicalTokenCount( ))
 	dim as longint identity = result->semantic_expression
 	dim as longint symbol_id = fbSemanticModelSymbolId(array_symbol)
-	if( (identity <= 0) or (symbol_id <= 0) ) then
+	if( (identity <= 0) orelse (symbol_id <= 0) ) then
 		fbSemanticModelFailAt("semantic-expressions.bas:708")
 		exit sub
 	end if
@@ -1914,10 +2010,11 @@ sub fbSemanticModelArrayBound _
 	  byval original_dimension as longint, byval selected_dimension as longint, _
 	  byref source_start as LEX_LOCATION, byval nonphysical_start as longint, _
 	  byval receiver_id as longint )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (result = NULL) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( result = NULL ) then exit sub
 	if( lex.ctx->semantic_probe ) then exit sub
-	if( (array_symbol = NULL) or (original_dimension < 0) or (selected_dimension <= 0) or _
-		((tk <> FB_TK_LBOUND) and (tk <> FB_TK_UBOUND)) ) then
+	if( (array_symbol = NULL) orelse (original_dimension < 0) orelse (selected_dimension <= 0) orelse _
+		((tk <> FB_TK_LBOUND) andalso (tk <> FB_TK_UBOUND)) ) then
 		fbSemanticModelFailAt("semantic-expressions.bas:734")
 		exit sub
 	end if
@@ -1927,7 +2024,7 @@ sub fbSemanticModelArrayBound _
 	fbSemanticModelExportExpressionDistinct(result, source_start, source_end, nonphysical_start, lexGetNonphysicalTokenCount( ))
 	dim as longint identity = result->semantic_expression
 	dim as longint symbol_id = fbSemanticModelSymbolId(array_symbol)
-	if( (identity <= 0) or (symbol_id <= 0) ) then
+	if( (identity <= 0) orelse (symbol_id <= 0) ) then
 		fbSemanticModelFailAt("semantic-expressions.bas:742")
 		exit sub
 	end if
@@ -1950,7 +2047,8 @@ sub fbSemanticModelNewStorage _
 	( byval temporary as FBSYMBOL ptr, byval dtype as integer, byval subtype as FBSYMBOL ptr, _
 	  byval elements as ASTNODE ptr, byval do_clear as integer, byval is_array as integer, _
 	  byval placement as ASTNODE ptr )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (temporary = NULL) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( temporary = NULL ) then exit sub
 	if( lex.ctx->semantic_probe ) then exit sub
 	dim as longint identity = fbSemanticModelSymbolId(temporary)
 	dim as longint subtype_id = fbSemanticModelSymbolId(subtype)
@@ -1980,7 +2078,8 @@ sub fbSemanticModelNewStorage _
 end sub
 
 sub fbSemanticModelDeleteStorage(byval operand as ASTNODE ptr, byval is_array as integer)
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (operand = NULL) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( operand = NULL ) then exit sub
 	if( lex.ctx->semantic_probe ) then exit sub
 	if( operand->semantic_expression = 0 ) then fbSemanticModelExportCurrentExpressionPrefix(operand)
 	if( operand->semantic_expression = 0 ) then
@@ -1997,7 +2096,8 @@ end sub
 '' String overloads transfer character contents; this receipt alone never
 '' asserts that a descriptor or a pointed-to allocation was transferred.
 function fbSemanticModelFileTransferInput( byval operand as ASTNODE ptr ) as longint
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (operand = NULL) ) then return 0
+if( fbSemanticModelFullEnabled( ) = FALSE ) then return 0
+	if( operand = NULL ) then return 0
 	if( lex.ctx->semantic_probe ) then return 0
 	if( operand->semantic_expression = 0 ) then fbSemanticModelExportCurrentExpressionPrefix(operand)
 	if( operand->semantic_expression = 0 ) then
@@ -2010,7 +2110,8 @@ end function
 sub fbSemanticModelFileTransfer _
 	( byval call_expr as ASTNODE ptr, byval operand_id as longint, _
 	  byref transfer_kind as const string, byval is_array as integer )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (call_expr = NULL) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( call_expr = NULL ) then exit sub
 	if( lex.ctx->semantic_probe ) then exit sub
 	if( operand_id <= 0 ) then
 		fbSemanticModelFailAt("semantic-expressions.bas:822")
@@ -2041,7 +2142,8 @@ function fbSemanticModelOriginalExpression _
 	( byval operand as ASTNODE ptr, byref source_start as LEX_LOCATION, _
 	  byval nonphysical_tokens_at_start as longint, byref source_end as LEX_LOCATION, _
 	  byval nonphysical_tokens_at_end as longint ) as longint
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (operand = NULL) ) then return 0
+if( fbSemanticModelFullEnabled( ) = FALSE ) then return 0
+	if( operand = NULL ) then return 0
 	if( lex.ctx->semantic_probe ) then return 0
 	if( operand->semantic_expression = 0 ) then _
 		fbSemanticModelExportExpression(operand, source_start, source_end, _
@@ -2071,11 +2173,11 @@ sub fbSemanticModelStringIntrinsic _
 	( byval result as ASTNODE ptr, byref kind as const string, byval count as integer, _
 	  arguments() as longint, byval is_any as integer, byref source_start as LEX_LOCATION, _
 	  byval nonphysical_start as longint )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (result = NULL) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( result = NULL ) then exit sub
 	if( lex.ctx->semantic_probe ) then exit sub
-	'' The grammar permits at most 32 CHR arguments, two TRIM arguments, and
-	'' three MID arguments.
-	if( (count < 1) or (count > 32) or (lbound(arguments) <> 0) or (ubound(arguments) < count - 1) ) then
+	'' CHR has the widest argument list among these string intrinsics.
+	if( (count < 1) orelse (count > FB_MAXCHRARGS) orelse (lbound(arguments) <> 0) orelse (ubound(arguments) < count - 1) ) then
 		fbSemanticModelFailAt("semantic-expressions.bas:865")
 		exit sub
 	end if
@@ -2118,10 +2220,11 @@ sub fbSemanticModelIifInputs _
 	( byval result as ASTNODE ptr, byval condition_id as longint, byval true_id as longint, _
 	  byval false_id as longint, byref source_start as LEX_LOCATION, byref source_end as LEX_LOCATION, _
 	  byval nonphysical_start as longint, byval nonphysical_end as longint )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (result = NULL) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( result = NULL ) then exit sub
 	if( lex.ctx->semantic_probe ) then exit sub
 	fbSemanticModelStatementIifInput( )
-	if( (condition_id <= 0) or (true_id <= condition_id) or (false_id <= true_id) ) then
+	if( (condition_id <= 0) orelse (true_id <= condition_id) orelse (false_id <= true_id) ) then
 		fbSemanticModelFailAt("original IIf operands unavailable")
 		exit sub
 	end if
@@ -2130,7 +2233,7 @@ sub fbSemanticModelIifInputs _
 	fbSemanticModelExportExpressionDistinct(result, source_start, source_end, nonphysical_start, nonphysical_end)
 	dim as longint identity = result->semantic_expression
 	dim as longint module_owner = fbSemanticModelSymbolId(@symbGetGlobalNamespc( ))
-	if( (identity <= false_id) or (module_owner = 0) ) then
+	if( (identity <= false_id) orelse (module_owner = 0) ) then
 		fbSemanticModelFailAt("completed IIf expression unavailable")
 		exit sub
 	end if
@@ -2154,7 +2257,8 @@ private dim shared as longint semantic_numeric_conversion_count
 sub fbSemanticModelNumericConversion _
 	( byval expr as ASTNODE ptr, byval target_dtype as integer, _
 	byval target_subtype as FBSYMBOL ptr, byval options as AST_CONVOPT )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (expr = NULL) ) then exit sub
+if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
+	if( expr = NULL ) then exit sub
 	if( fbSemanticExtraFactsEnabled(FB_SEMEXTRA_NUMERIC_CONVERSIONS) = FALSE ) then exit sub
 	if( lex.ctx->semantic_probe ) then exit sub
 	if( (options and AST_CONVOPT_SEMANTIC_TRANSPORT) <> 0 ) then exit sub
@@ -2218,7 +2322,8 @@ sub fbSemanticModelNumericConversionSource _
 	( byval expr as ASTNODE ptr, byval target_dtype as integer, _
 	  byval target_subtype as FBSYMBOL ptr, byval options as AST_CONVOPT, _
 	  byval original_expression as longint )
-	if( (expr = NULL) or (original_expression <= 0) ) then exit sub
+	if( expr = NULL ) then exit sub
+	if( original_expression <= 0 ) then exit sub
 	'' A generated scalar cast can borrow its written operand's provenance.
 	'' The actual snapshot still supplies type/value. Restore the call's own
 	'' identity before any later AST export observes executable associations.

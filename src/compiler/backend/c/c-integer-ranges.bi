@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-integer-ranges.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Fold comparisons determined by scalar integer ranges.
 	Responsibilities: Track value-preserving casts, apply C integer promotions,
 	and retain the source tree's boolean and conditional-branch conventions.
@@ -185,9 +186,9 @@ private function hCRangeIntervalsTruth _
 	var upper_lower = hCRangeCompare(left_range.upper, right_range.lower)
 	select case as const op
 	case AST_OP_EQ, AST_OP_NE
-		if( lower_upper > 0 or upper_lower < 0 ) then
+		if( lower_upper > 0 orelse upper_lower < 0 ) then
 			truth = FALSE
-		elseif( lower_upper = 0 and upper_lower = 0 ) then
+		elseif( lower_upper = 0 andalso upper_lower = 0 ) then
 			truth = TRUE
 		else
 			return FALSE

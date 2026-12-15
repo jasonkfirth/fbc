@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler driver
 '' File: driver/fbc-semantic.bas
+'' The driver owns the shared state for the selected XPM source. Keep the
+'' filename alive across individual module exports.
 '' Purpose: Observe selected driver inputs before compiling a source module.
 '' Responsibilities: Copy module roles, input order, and effective path policy.
 '' This file intentionally does NOT contain: option parsing or serialization.

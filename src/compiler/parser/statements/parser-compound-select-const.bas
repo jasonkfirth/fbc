@@ -64,9 +64,6 @@ sub cSelConstStmtBegin()
 	'' early by astScopeBegin() because that flushes the AST dtor list.
 	''
 	dim as ASTNODE ptr outerscopenode = astScopeBegin( )
-	if( outerscopenode = NULL ) then
-		errReport( FB_ERRMSG_RECLEVELTOODEEP )
-	end if
 
 	'' Expression
 	expr = cExpression( )
@@ -182,7 +179,7 @@ private function hSelConstAddCase _
 	var low  = -1
 
 	do while( high - low > 1 )
-		dim as integer probe = cunsg(high + low) \ 2
+		dim as integer probe = low + (high - low) \ 2
 		var v = ctx.casevalues(swtbase+probe)
 		if( v < value ) then
 			low = probe
@@ -204,13 +201,18 @@ private function hSelConstAddCase _
 	ctx.caselabels(swtbase+high) = label
 	ctx.base += 1
 
-	function = TRUE
+	return TRUE
 end function
 
 '' cSelConstStmtNext  =  CASE (ELSE | (ConstExpression{int} (',' ConstExpression{int})*)) .
 sub cSelConstStmtNext( byval stk as FB_CMPSTMTSTK ptr )
 	'' CASE
 	lexSkipToken( LEXCHECK_POST_SUFFIX )
+
+	if( stk = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	'' end scope
 	if( stk->scopenode <> NULL ) then
@@ -251,7 +253,8 @@ sub cSelConstStmtNext( byval stk as FB_CMPSTMTSTK ptr )
 		dim as longint first_expression = 0, last_expression = 0
 		if( first_input <> NULL ) then first_expression = first_input->semantic_expression
 		dim as ulongint value = cConstIntExprRanged( first_input, stk->select.const_.dtype )
-		dim as ulongint selected_first = value, selected_last = value
+		dim as ulongint selected_first = value
+		dim as ulongint selected_last = value
 		dim as string semantic_kind = "value"
 
 		'' first case?
@@ -301,8 +304,10 @@ sub cSelConstStmtNext( byval stk as FB_CMPSTMTSTK ptr )
 		fbSemanticModelSelectConstant(stk->semantic_identity, semantic_alternatives, stk->select.const_.dtype, _
 			selected_first, selected_last, stk->select.const_.bias)
 
-		'' not possible to fit case value range in the jump table?
-		if( (tovalue - value + 1) > (FB_MAXJUMPTBSLOTS - ctx.base) ) then
+		'' The range includes both endpoints. Compare the distance so even
+		'' a full-width range cannot wrap while computing its slot count.
+		if( (ctx.base >= FB_MAXJUMPTBSLOTS) orelse _
+		    ((tovalue - value) >= culngint( FB_MAXJUMPTBSLOTS - ctx.base )) ) then
 			errReport( FB_ERRMSG_RANGETOOLARGE )
 			continue do
 		end if
@@ -313,7 +318,7 @@ sub cSelConstStmtNext( byval stk as FB_CMPSTMTSTK ptr )
 		'' emitter can still build a valid jump table, as it will fill in gaps
 		'' between ranges, however we limit the size here, as it might end up
 		''  unreasonably large.
-		if( (value >= FB_MAXJUMPTBSLOTS*2) or (tovalue >= FB_MAXJUMPTBSLOTS*2) ) then
+		if( (value >= FB_MAXJUMPTBSLOTS*2) orelse (tovalue >= FB_MAXJUMPTBSLOTS*2) ) then
 			errReport( FB_ERRMSG_RANGETOOLARGE )
 			continue do
 		end if
@@ -356,6 +361,11 @@ sub cSelConstStmtEnd( byval stk as FB_CMPSTMTSTK ptr )
 	lexSkipToken( LEXCHECK_POST_SUFFIX )
 	lexSkipToken( LEXCHECK_POST_SUFFIX )
 
+	if( stk = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+
 	deflabel = stk->select.const_.deflabel
 	if( deflabel = NULL ) then
 		deflabel = stk->select.endlabel
@@ -373,9 +383,16 @@ sub cSelConstStmtEnd( byval stk as FB_CMPSTMTSTK ptr )
 	astAdd( astNewLABEL( stk->select.cmplabel ) )
 
 	'' re-bias case values and set max value
+	'' An empty inner SELECT can start one past the last slot when its
+	'' parent used the entire table.  astNewJMPTB copies only live slots.
+	dim as ulongint ptr values = NULL
+	dim as FBSYMBOL ptr ptr labels = NULL
+	var labelcount = ctx.base - stk->select.const_.base
 	dim as ulongint span = 0
-	if( ctx.base > stk->select.const_.base ) then
-		dim as ulongint adjust_bias = ctx.casevalues(stk->select.const_.base)
+	if( labelcount > 0 ) then
+		values = @ctx.casevalues(stk->select.const_.base)
+		labels = @ctx.caselabels(stk->select.const_.base)
+		dim as ulongint adjust_bias = *values
 		for i as integer = stk->select.const_.base to ctx.base - 1
 			ctx.casevalues(i) -= adjust_bias
 			if( ctx.casevalues(i) > span ) then
@@ -393,11 +410,9 @@ sub cSelConstStmtEnd( byval stk as FB_CMPSTMTSTK ptr )
 	end if
 
 	fbSemanticModelSelectTable(stk->semantic_identity, stk->select.const_.dtype, stk->select.sym, _
-		stk->select.const_.bias, span, ctx.base - stk->select.const_.base)
+		stk->select.const_.bias, span, labelcount)
 	astAdd( astBuildJMPTB( stk->select.sym, _
-	                       @ctx.casevalues(stk->select.const_.base), _
-	                       @ctx.caselabels(stk->select.const_.base), _
-	                       ctx.base - stk->select.const_.base, _
+	                       values, labels, labelcount, _
 	                       deflabel, _
 	                       stk->select.const_.bias, span ) )
 

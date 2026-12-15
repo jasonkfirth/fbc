@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-generated-storage.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Omit unobserved private global storage from generated C.
 	Responsibilities: Record C and ASM uses, close static initializer dependencies,
 	and retain public, owned, thread-local and debugger-visible storage.
@@ -34,9 +35,9 @@ end sub
 
 private sub hCGlobalStorageInit()
 	hCGlobalStorageFinish()
-	listInit(@c_global_storage_nodes, 32, sizeof(CGLOBALSTORAGE), LIST_FLAGS_CLEAR)
-	listInit(@c_global_initializer_work, 32, sizeof(CGLOBALINITIALIZERWORK), LIST_FLAGS_CLEAR)
-	hashInit(@c_global_storage_names, 128, FALSE)
+	listInit(@c_global_storage_nodes, C_POOL_NODES, sizeof(CGLOBALSTORAGE), LIST_FLAGS_CLEAR)
+	listInit(@c_global_initializer_work, C_POOL_NODES, sizeof(CGLOBALINITIALIZERWORK), LIST_FLAGS_CLEAR)
+	hashInit(@c_global_storage_names, C_PROC_HASH_BUCKETS, FALSE)
 	c_global_storage_ready = TRUE
 end sub
 
@@ -181,7 +182,7 @@ private function hCGlobalStorageNeeded(byval sym as FBSYMBOL ptr) as integer
 end function
 
 private function hCGlobalStorageDebugRetained(byval sym as FBSYMBOL ptr) as integer
-	if( env.clopt.debuginfo = FALSE or c_global_storage_prepared = FALSE ) then return FALSE
+	if( env.clopt.debuginfo = FALSE orelse c_global_storage_prepared = FALSE ) then return FALSE
 	if( hCGlobalStorageCandidate(sym) = FALSE ) then return FALSE
 	var entry = hCGlobalStorageGet(sym)
 	return (entry <> NULL) andalso entry->debug_retained

@@ -67,7 +67,8 @@ end function
 
 private function hSymbol( byval sym as FBSYMBOL ptr ) as string
 	dim as integer symbol_class = 0
-	dim as longint dtype = FB_DATATYPE_INVALID, attrib, pattrib, identity
+	dim as longint dtype = FB_DATATYPE_INVALID
+	dim as longint attrib, pattrib, identity
 	dim as FBSYMBOL ptr owner = NULL
 	if( sym <> NULL ) then
 		symbol_class = sym->class
@@ -91,8 +92,8 @@ function fbSemanticModelLookupBegin( byref kind as const string, byval spelling 
 	byval namespc as FBSYMBOL ptr, byval preserve_case as integer, byval search_imports as integer ) as longint
 	lookup_last = 0
 	if( hEnabled( ) = FALSE ) then return 0
-	if( (spelling = NULL) or (lookup_depth >= LOOKUP_DEPTH_LIMIT) or _
-		((kind <> "unqualified") and (kind <> "qualified")) ) then
+	if( (spelling = NULL) orelse (lookup_depth >= LOOKUP_DEPTH_LIMIT) orelse _
+		((kind <> "unqualified") andalso (kind <> "qualified")) ) then
 		fbSemanticModelFailAt("invalid native lookup entry")
 		return 0
 	end if
@@ -121,7 +122,7 @@ end function
 
 function fbSemanticModelLookupProbe( byref phase as const string, byval namespc as FBSYMBOL ptr, _
 	byval found as FBSYMBOL ptr ) as FBSYMBOL ptr
-	if( hEnabled( ) = FALSE or lookup_depth = 0 ) then return found
+	if( hEnabled( ) = FALSE orelse lookup_depth = 0 ) then return found
 	lookup_probes += 1
 	with lookup_stack(lookup_depth - 1)
 		.ordinal += 1
@@ -133,7 +134,7 @@ end function
 
 sub fbSemanticModelLookupDecision( byref reason as const string, byval namespc as FBSYMBOL ptr, _
 	byval found as FBSYMBOL ptr )
-	if( hEnabled( ) = FALSE or lookup_depth = 0 ) then exit sub
+	if( hEnabled( ) = FALSE orelse lookup_depth = 0 ) then exit sub
 	lookup_decisions += 1
 	with lookup_stack(lookup_depth - 1)
 		.ordinal += 1

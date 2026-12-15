@@ -1,6 +1,7 @@
 /'
 Project: FreeBASIC C backend local storage
 File: backend/c/c-overaligned-locals.bi
+Private implementation include for ir-hlc.bas.
 Purpose: Preserve automatic-object alignment above the Wii EABI stack boundary.
 Responsibilities: Allocate once at procedure entry and retain typed local access.
 This file intentionally does NOT change record layout, heap allocation or other targets.

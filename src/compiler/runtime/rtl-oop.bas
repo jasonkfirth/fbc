@@ -27,7 +27,7 @@
 #include once "ast/ast.bi"
 #include once "runtime/rtl.bi"
 
-	dim shared as FB_RTL_PROCDEF funcdata( 0 to 3 ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata( 0 to 3 ) = _
 	{ _
 		/' function fb_IsTypeOf( byref obj as any, byref rtti as fb_RTTI$ ) as long '/ _
 		( _
@@ -72,15 +72,15 @@ function rtlOOPIsTypeOf _
 
 	'' byref obj as any ptr
 	if( astNewARG( proc, inst ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' byref rtti as any ptr
 	if( astNewARG( proc, rtti ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
-	function = proc
+	return proc
 
 end function
 

@@ -2,6 +2,8 @@
 '' File: tooling/semantic-namespace-visibility.bas
 '' Purpose: Retain source import order and native relationship lifetime.
 '' Responsibilities: Copy live identities, observe applied chains and order import lifetimes.
+'' Ownership: Visibility reset deletes the import records for this module.
+''            The symbol table owns the namespaces themselves.
 '' This file intentionally does NOT contain: independent resolution or inferred global visibility.
 
 #include once "tooling/semantic-private.bi"
@@ -11,25 +13,23 @@
 #include once "tooling/semantic-source.bi"
 #include once "tooling/semantic-coordinates.bi"
 #include once "tooling/semantic-macros.bi"
-#include once "support/containers/hash.bi"
 
-'' Module compilation is serial. The hash borrows immutable keys owned by
-'' these entries; entries retain semantic IDs only, never native symbol pointers.
-'' End the hash before releasing its keys, including on abandoned transactions.
+'' Imports live until module reset, even after their native symbols disappear.
+'' Chain array indexes by semantic symbol ID. Growing the array preserves the
+'' creation order used to pair each removal with its original import.
 private type SEMANTIC_NAMESPACE_IMPORT
-	key as string
-	identity as longint
+	symbol_id as longint
+	next_import as long
 	removed as integer
-	next_import as SEMANTIC_NAMESPACE_IMPORT ptr
 end type
 
 '' Match the reader's source-event bound. The staging budget also bounds
 '' total output. Four thousand buckets keep ordinary import sets inexpensive.
 private const NAMESPACE_VISIBILITY_LIMIT = 1000000
 private const NAMESPACE_VISIBILITY_BUCKETS = 4096
-private dim shared as THASH namespace_imports
-private dim shared as integer namespace_imports_ready
-private dim shared as SEMANTIC_NAMESPACE_IMPORT ptr namespace_import_head, namespace_import_tail
+private const INITIAL_IMPORTS = 32
+private dim shared as long namespace_heads(0 to NAMESPACE_VISIBILITY_BUCKETS - 1)
+private dim shared as SEMANTIC_NAMESPACE_IMPORT namespace_imports()
 private dim shared as longint namespace_using_count, namespace_import_count, namespace_remove_count, namespace_refresh_count
 private dim shared as longint namespace_active_using, namespace_using_import_start, namespace_active_refresh
 private dim shared as longint namespace_refresh_import_start
@@ -37,16 +37,10 @@ private dim shared as longint namespace_binding_count
 private dim shared as longint namespace_applied_count, namespace_candidate_count, namespace_event_count
 
 sub fbSemanticModelResetNamespaceVisibility( )
-	if( namespace_imports_ready ) then hashEnd(@namespace_imports)
-	namespace_imports_ready = FALSE
-	dim as SEMANTIC_NAMESPACE_IMPORT ptr item = namespace_import_head
-	while( item <> NULL )
-		dim as SEMANTIC_NAMESPACE_IMPORT ptr following = item->next_import
-		delete item
-		item = following
-	wend
-	namespace_import_head = NULL
-	namespace_import_tail = NULL
+	if( namespace_import_count > 0 ) then
+		erase namespace_imports
+		erase namespace_heads
+	end if
 	namespace_using_count = 0
 	namespace_import_count = 0
 	namespace_remove_count = 0
@@ -109,11 +103,12 @@ function fbSemanticModelNamespaceLookupApplied _
 	else
 		native_lookup = fbSemanticModelLastLookup( )
 	end if
-	dim as longint identity = hNext(namespace_applied_count), count = 0
+	dim as longint identity = hNext(namespace_applied_count)
+	dim as longint count = 0
 	if( identity = 0 ) then exit function
 	dim as FBSYMCHAIN ptr item = chain_
 	while( item <> NULL )
-		if( (item->sym = NULL) or (count >= CHAINPOOL_SIZE) ) then
+		if( (item->sym = NULL) orelse (count >= CHAINPOOL_SIZE) ) then
 			fbSemanticModelFailAt("applied namespace chain exceeds its native bounds")
 			exit function
 		end if
@@ -133,13 +128,13 @@ function fbSemanticModelUsingBegin _
 	  byval first_nonphysical as longint, byval last_nonphysical as longint, _
 	  byval first_binding as longint, byval last_binding as longint ) as longint
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then return 0
-	if( (namespace_active_using <> 0) or (namespace_active_refresh <> 0) or (ns = NULL) ) then
+	if( (namespace_active_using <> 0) orelse (namespace_active_refresh <> 0) orelse (ns = NULL) ) then
 		fbSemanticModelFailAt("overlapping or missing USING observation")
 		return 0
 	end if
 	dim as FBSYMBOLTB ptr table = symbGetCurrentSymTb( )
-	if( (table = NULL) or (fbSemanticModelCurrentStatement( ) = 0) or _
-	    (fbSemanticModelCurrentSource( ) = 0) or (ns->class <> FB_SYMBCLASS_NAMESPACE) ) then
+	if( (table = NULL) orelse (fbSemanticModelCurrentStatement( ) = 0) orelse _
+	    (fbSemanticModelCurrentSource( ) = 0) orelse (ns->class <> FB_SYMBCLASS_NAMESPACE) ) then
 		fbSemanticModelFailAt("USING observation has no accepted parser context")
 		return 0
 	end if
@@ -176,53 +171,49 @@ sub fbSemanticModelUsingEnd( byval identity as longint, byval native_result as i
 	namespace_active_using = 0
 end sub
 
-private function hImport( byval imported as FBSYMBOL ptr, byref origin as const string ) as SEMANTIC_NAMESPACE_IMPORT ptr
+private function hImport( byval imported as FBSYMBOL ptr, byref origin as const string ) as longint
 	if( (imported = NULL) orElse (imported->class <> FB_SYMBCLASS_NSIMPORT) ) then
 		fbSemanticModelFailAt("invalid native namespace import")
-		return NULL
+		return 0
 	end if
-	dim as string key = fbSemanticModelNumber(fbSemanticModelSymbolId(imported))
-	if( namespace_imports_ready ) then
-		dim as SEMANTIC_NAMESPACE_IMPORT ptr existing = hashLookup(@namespace_imports, strptr(key))
-		if( existing <> NULL ) then return existing
-	end if
+	dim as longint symbol_id = fbSemanticModelSymbolId(imported)
+	if( symbol_id <= 0 ) then return 0
+	dim as integer bucket = cint(symbol_id mod NAMESPACE_VISIBILITY_BUCKETS)
+	dim as long item = namespace_heads(bucket)
+	while( item <> 0 )
+		with namespace_imports(item)
+			if( .symbol_id = symbol_id ) then return item
+			item = .next_import
+		end with
+	wend
 	dim as longint identity = hNext(namespace_import_count)
-	if( identity = 0 ) then return NULL
-	dim as SEMANTIC_NAMESPACE_IMPORT ptr item = new SEMANTIC_NAMESPACE_IMPORT
-	if( item = NULL ) then
-		fbSemanticModelFailAt("namespace import observation allocation failed")
-		return NULL
+	if( identity = 0 ) then return 0
+	if( identity > ubound(namespace_imports) ) then
+		dim as integer capacity = ubound(namespace_imports) * 2
+		if( capacity < INITIAL_IMPORTS ) then capacity = INITIAL_IMPORTS
+		if( capacity > NAMESPACE_VISIBILITY_LIMIT ) then capacity = NAMESPACE_VISIBILITY_LIMIT
+		redim preserve namespace_imports(1 to capacity)
+		if( ubound(namespace_imports) < identity ) then
+			fbSemanticModelFailAt("namespace import observation allocation failed")
+			return 0
+		end if
 	end if
-	item->key = key
-	item->identity = identity
-	item->removed = FALSE
-	item->next_import = NULL
-	if( namespace_import_tail = NULL ) then
-		namespace_import_head = item
-	else
-		namespace_import_tail->next_import = item
-	end if
-	namespace_import_tail = item
-	if( namespace_imports_ready = FALSE ) then
-		hashInit(@namespace_imports, NAMESPACE_VISIBILITY_BUCKETS, FALSE)
-		namespace_imports_ready = TRUE
-	end if
-	if( hashAdd(@namespace_imports, strptr(item->key), item, hashHash(strptr(item->key))) = NULL ) then
-		fbSemanticModelFailAt("namespace import observation index allocation failed")
-		return NULL
-	end if
+	item = clng(identity)
+	namespace_imports(item).symbol_id = symbol_id
+	namespace_imports(item).next_import = namespace_heads(bucket)
+	namespace_heads(bucket) = item
 	dim as longint owner = 0
 	if( imported->symtb <> NULL ) then owner = fbSemanticModelSymbolId(imported->symtb->owner)
 	'' The import's lexical table owns removal. exp_ns instead owns the native
 	'' namespace import list; procedure/block USING can therefore have distinct
 	'' lexical and lookup owners. Neither one alone implies global visibility.
 	fbSemanticModelExportSymbolDetails(imported)
-	hProperty("namespace-import:" + fbSemanticModelNumber(identity), item->key + TABCHAR + _
+	hProperty("namespace-import:" + fbSemanticModelNumber(identity), fbSemanticModelNumber(symbol_id) + TABCHAR + _
 		fbSemanticModelNumber(fbSemanticModelSymbolId(imported->nsimp.imp_ns)) + TABCHAR + _
 		fbSemanticModelNumber(fbSemanticModelSymbolId(imported->nsimp.exp_ns)) + TABCHAR + _
 		fbSemanticModelNumber(owner) + TABCHAR + fbSemanticModelNumber(namespace_active_using) + TABCHAR + _
 		fbSemanticModelNumber(namespace_active_refresh) + TABCHAR + hObservationContext( ) + TABCHAR + origin)
-	return item
+	return identity
 end function
 
 sub fbSemanticModelNamespaceImportAdded( byval imported as FBSYMBOL ptr )
@@ -234,22 +225,22 @@ sub fbSemanticModelNamespaceImportRemoved( byval imported as FBSYMBOL ptr, byval
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
 	'' Some compiler-initialized relationships can predate module capture.
 	'' Snapshot those before removal without inventing an earlier creation.
-	dim as SEMANTIC_NAMESPACE_IMPORT ptr item = hImport(imported, "preexisting")
-	if( item = NULL ) then exit sub
-	if( item->removed ) then
+	dim as longint identity = hImport(imported, "preexisting")
+	if( identity = 0 ) then exit sub
+	if( namespace_imports(identity).removed ) then
 		fbSemanticModelFailAt("namespace import removed twice")
 		exit sub
 	end if
-	item->removed = TRUE
+	namespace_imports(identity).removed = TRUE
 	namespace_remove_count += 1
-	hProperty("namespace-import-remove:" + fbSemanticModelNumber(item->identity), _
+	hProperty("namespace-import-remove:" + fbSemanticModelNumber(identity), _
 		hObservationContext( ) + TABCHAR + fbSemanticModelNumber(abs(hashonly <> FALSE)))
 end sub
 
 sub fbSemanticModelNamespaceRefresh( byval ns as FBSYMBOL ptr, byval entering as integer )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
 	if( entering ) then
-		if( (namespace_active_refresh <> 0) or (namespace_active_using <> 0) or (ns = NULL) ) then
+		if( (namespace_active_refresh <> 0) orelse (namespace_active_using <> 0) orelse (ns = NULL) ) then
 			fbSemanticModelFailAt("overlapping namespace refresh observation")
 			exit sub
 		end if
@@ -291,14 +282,13 @@ end sub
 
 sub fbSemanticModelFinishNamespaceVisibility( byval commit as integer )
 	if( commit and fbSemanticModelFullEnabled( ) ) then
-		if( (namespace_active_using <> 0) or (namespace_active_refresh <> 0) ) then
+		if( (namespace_active_using <> 0) orelse (namespace_active_refresh <> 0) ) then
 			fbSemanticModelFailAt("namespace visibility observation remains open")
 		end if
-		dim as SEMANTIC_NAMESPACE_IMPORT ptr item = namespace_import_head
-		while( item <> NULL )
-			hProperty("namespace-import-state:" + fbSemanticModelNumber(item->identity), iif(item->removed, "removed", "retained"))
-			item = item->next_import
-		wend
+		for identity as longint = 1 to namespace_import_count
+			hProperty("namespace-import-state:" + fbSemanticModelNumber(identity), _
+				iif(namespace_imports(identity).removed, "removed", "retained"))
+		next
 		hProperty("namespace-visibility-counts:" + fbSemanticModelNumber(fbSemanticModelModuleIdentity( )), _
 			fbSemanticModelNumber(namespace_using_count) + TABCHAR + fbSemanticModelNumber(namespace_import_count) + _
 			TABCHAR + fbSemanticModelNumber(namespace_remove_count) + TABCHAR + fbSemanticModelNumber(namespace_refresh_count))

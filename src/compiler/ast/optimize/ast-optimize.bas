@@ -40,6 +40,7 @@ private sub hOptConstRemNeg( byval n as ASTNODE ptr )
 	dim as ASTNODE ptr l = any, r = any, ll = any
 
 	'' walk
+	if( n = NULL ) then exit sub
 	l = n->l
 	if( l <> NULL ) then
 		hOptConstRemNeg( l )
@@ -60,18 +61,15 @@ private sub hOptConstRemNeg( byval n as ASTNODE ptr )
 	''    VAR
 	''
 
-	if( astIsBOP( n, AST_OP_ADD ) ) then
-		l = n->l
-		r = n->r
-		if( astIsUOP( l, AST_OP_NEG ) and astIsCONST( r ) ) then
-			ll = n->l->l
-			if( astIsVAR( ll ) ) then
-				'' BOP(+) -> BOP(-)
-				n->op.op = AST_OP_SUB
-				n->l = r
-				n->r = ll
-				astDelNode( l )
-			end if
+	if( (l = NULL) orelse (r = NULL) ) then exit sub
+	if( astIsBOP( n, AST_OP_ADD ) = FALSE ) then exit sub
+	if( astIsUOP( l, AST_OP_NEG ) andalso astIsCONST( r ) ) then
+		ll = l->l
+		if( (ll <> NULL) andalso astIsVAR( ll ) ) then
+			n->op.op = AST_OP_SUB
+			n->l = r
+			n->r = ll
+			astDelNode( l )
 		end if
 	end if
 
@@ -142,7 +140,7 @@ private function hConstAccumADDSUB _
 		end if
 	end select
 
-	function = n
+	return n
 end function
 
 '':::::
@@ -182,7 +180,7 @@ private function hConstAccumMUL _
 		end if
 	end if
 
-	function = n
+	return n
 end function
 
 private function hOptConstAccum1( byval n as ASTNODE ptr ) as ASTNODE ptr
@@ -319,7 +317,7 @@ private function hConstDistMUL _
 		end if
 	end if
 
-	function = n
+	return n
 end function
 
 private function hOptConstDistMUL( byval n as ASTNODE ptr ) as ASTNODE ptr
@@ -414,12 +412,14 @@ private function hOptConstDistMUL( byval n as ASTNODE ptr ) as ASTNODE ptr
 		end if
 	end if
 
-	function = n
+	return n
 end function
 
 private sub hOptConstIdxMult( byval n as ASTNODE ptr )
-	dim as integer optimize = any, c = any
+	dim as integer optimize = any
+	if( n = NULL ) then exit sub
 	dim as ASTNODE ptr l = n->l
+	if( l = NULL ) then exit sub
 
 	''
 	'' If top of tree = idx * lgt, and lgt is in the 1..9 range,
@@ -432,7 +432,7 @@ private sub hOptConstIdxMult( byval n as ASTNODE ptr )
 
 	if( astIsBOP(l, AST_OP_MUL ) ) then
 		dim as ASTNODE ptr lr = l->r
-		if( astIsCONST( lr ) ) then
+		if( (lr <> NULL) andalso astIsCONST( lr ) ) then
 			'' ASM backend?
 			if( irGetOption( IR_OPT_ADDRCISC ) ) then
 				const X86_LEA_MAX_MULTIPLIER = 9
@@ -440,9 +440,9 @@ private sub hOptConstIdxMult( byval n as ASTNODE ptr )
 				'' (just casting to 32bit could break if 64bit
 				'' values are given)
 				'' x86 LEA multiplication supports the scale factors 1, 2, 4 and 8.
-				c = astConstGetInt( lr )
-				if( (c >= 1) and (c <= X86_LEA_MAX_MULTIPLIER) ) then
-					select case as const( c )
+				dim as longint c = astConstGetInt( lr )
+				if( (c >= 1) andalso (c <= X86_LEA_MAX_MULTIPLIER) ) then
+					select case as const( cint(c) )
 					case 1, 2, 4, 8
 						'' The main multipliers supported by x86
 						optimize = TRUE
@@ -450,13 +450,11 @@ private sub hOptConstIdxMult( byval n as ASTNODE ptr )
 					case 3, 5, 9
 						'' The x86 ASM backend additionally supports 3, 5, 9,
 						'' but only when accessing a global symbol, instead of one on stack.
-						optimize = TRUE
-						dim as FBSYMBOL ptr s = astGetSymbol( n->r )
-						if( symbIsParamVar( s ) ) then
-							optimize = FALSE
-						elseif( symbIsLocal( s ) ) then
-							if( symbIsStatic( s ) = FALSE ) then
-								optimize = FALSE
+						optimize = FALSE
+						if( n->r <> NULL ) then
+							var s = astGetSymbol( n->r )
+							if( (s <> NULL) andalso (symbIsParamVar( s ) = FALSE) ) then
+								optimize = (symbIsLocal( s ) = FALSE) orelse symbIsStatic( s )
 							end if
 						end if
 
@@ -465,7 +463,7 @@ private sub hOptConstIdxMult( byval n as ASTNODE ptr )
 					end select
 
 					if( optimize ) then
-						n->idx.mult = c
+						n->idx.mult = cint(c)
 
 						'' relink
 						n->l = l->l
@@ -489,33 +487,46 @@ private sub hOptConstIdxMult( byval n as ASTNODE ptr )
 
 end sub
 
+'' Constant folding is optional. Leave the original address expression in
+'' place when its displacement would overflow the AST's signed field.
+const AST_OFFSET_MAX = &h7FFFFFFFFFFFFFFFLL
+const AST_OFFSET_MIN = -AST_OFFSET_MAX - 1
+
+private function hAddOffset( byref value as longint, byval delta as longint ) as integer
+	if( delta > 0 ) then
+		if( value > AST_OFFSET_MAX - delta ) then return FALSE
+	elseif( delta < 0 ) then
+		if( value < AST_OFFSET_MIN - delta ) then return FALSE
+	end if
+	value += delta
+	return TRUE
+end function
+
 function astIncOffset( byval n as ASTNODE ptr, byval ofs as longint ) as integer
+	if( n = NULL ) then return FALSE
 	select case as const n->class
 	case AST_NODECLASS_VAR
-		n->var_.ofs += ofs
-		function = TRUE
+		return hAddOffset( n->var_.ofs, ofs )
 
 	case AST_NODECLASS_IDX
-		n->idx.ofs += ofs
-		function = TRUE
+		return hAddOffset( n->idx.ofs, ofs )
 
 	case AST_NODECLASS_DEREF
-		n->ptr.ofs += ofs
-		function = TRUE
+		return hAddOffset( n->ptr.ofs, ofs )
 
 	case AST_NODECLASS_LINK
 		select case n->link.ret
 		case AST_LINK_RETURN_LEFT
-			function = astIncOffset( n->l, ofs )
+			return astIncOffset( n->l, ofs )
 		case AST_LINK_RETURN_RIGHT
-			function = astIncOffset( n->r, ofs )
+			return astIncOffset( n->r, ofs )
 		case else
 			'' A LINK without a result child has no address to adjust.
-			function = FALSE
+			return FALSE
 		end select
 
 	case AST_NODECLASS_FIELD, AST_NODECLASS_IIF
-		function = astIncOffset( n->l, ofs )
+		return astIncOffset( n->l, ofs )
 
 	case AST_NODECLASS_CONV
 		'' There can be CONV nodes here, in cases like:
@@ -532,25 +543,31 @@ function astIncOffset( byval n as ASTNODE ptr, byval ofs as longint ) as integer
 		'' if foo's offset is <> 0.
 
 		if (n->cast.doconv = FALSE) then
-			function = astIncOffset( n->l, ofs )
+			return astIncOffset( n->l, ofs )
 		else
-			function = FALSE
+			return FALSE
 		end if
 
 	case else
-		function = FALSE
+		return FALSE
 	end select
 end function
 
 private function hOptDerefAddr( byval n as ASTNODE ptr ) as ASTNODE ptr
+	if( n = NULL ) then return NULL
 	dim as ASTNODE ptr l = n->l
+	if( (l = NULL) orelse (l->l = NULL) ) then return n
 	dim as longint ofs = 0
 
 	select case l->class
 	case AST_NODECLASS_OFFSET
 		'' newBOP() will optimize ofs + const nodes, but we can't use the full
 		'' ofs.ofs value because it has computed already the child's (var/idx) ofs
-		ofs = l->ofs.ofs - astGetOFFSETChildOfs( l->l )
+		'' Subtract without negating LONGINT_MIN.
+		var childofs = astGetOFFSETChildOfs( l->l )
+		ofs = l->ofs.ofs
+		if( childofs = AST_OFFSET_MIN ) then return n
+		if( hAddOffset( ofs, -childofs ) = FALSE ) then return n
 
 	case AST_NODECLASS_ADDROF
 		exit select
@@ -560,7 +577,7 @@ private function hOptDerefAddr( byval n as ASTNODE ptr ) as ASTNODE ptr
 	end select
 
 	assert( astIsDEREF(n) )
-	ofs += n->ptr.ofs
+	if( hAddOffset( ofs, n->ptr.ofs ) = FALSE ) then return n
 
 	'' DEREF(ADDROF(VAR(x, ofs=A)       ), ofs=B)    =>    VAR(x, ofs=A+B)
 	'' DEREF(OFFSET(VAR(x, ofs=A), ofs=C), ofs=B)    =>    VAR(x, ofs=A+B+C)
@@ -584,7 +601,7 @@ private function hOptDerefAddr( byval n as ASTNODE ptr ) as ASTNODE ptr
 
 	astSetType( n, dtype, subtype )
 
-	function = n
+	return n
 end function
 
 private function hOptConstIDX( byval n as ASTNODE ptr ) as ASTNODE ptr
@@ -643,7 +660,7 @@ private function hOptConstIDX( byval n as ASTNODE ptr ) as ASTNODE ptr
 		end if
 	end select
 
-	function = n
+	return n
 end function
 
 '':::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
@@ -725,7 +742,7 @@ private function hOptAssocADD _
 		n->r = hOptAssocADD( r )
 	end if
 
-	function = n
+	return n
 
 end function
 
@@ -772,7 +789,7 @@ private function hOptAssocMUL _
 		n->r = hOptAssocMUL( r )
 	end if
 
-	function = n
+	return n
 
 end function
 
@@ -782,27 +799,27 @@ end function
 
 private function hDivToShift_Signed _
 	( _
-		byval n as ASTNODE ptr, _
+		byref n as ASTNODE, _
 		byval const_val as integer _
 	) as ASTNODE ptr
 
 	dim as ASTNODE ptr l = any, l_cpy = any, prefix = NULL
 	dim as integer dtype = any, bits = any
 
-	l = n->l
+	l = n.l
 
 	'' The shift form references the dividend twice. Materialize non-variable
 	'' expressions once so calls and other side effects are not duplicated.
 	if( l->class <> AST_NODECLASS_VAR ) then
 		prefix = astRemSideFx( l )
-		n->l = l
+		n.l = l
 	end if
 
 	dtype = astGetFullType( l )
 
 	bits = typeGetBits( dtype ) - 1
 	'' bytes are converted to int's..
-	if( bits = 7 ) then
+	if( bits = typeGetBits( FB_DATATYPE_BYTE ) - 1 ) then
 		bits = typeGetBits( FB_DATATYPE_INTEGER ) - 1
 	end if
 
@@ -810,7 +827,7 @@ private function hDivToShift_Signed _
 
 	if( const_val = 1 ) then
 		'' n + ( cunsg(n) shr bits )
-		n->l = astNewCONV( dtype, NULL, _
+		n.l = astNewCONV( dtype, NULL, _
 				astNewBOP( AST_OP_ADD, _
 					l_cpy, _
 					astNewBOP( AST_OP_SHR, _
@@ -819,36 +836,38 @@ private function hDivToShift_Signed _
 				AST_CONVOPT_SIGNCONV )
 	else
 		'' n + ( (n shr bits) and (1 shl const_val - 1) )
-		n->l = astNewCONV( dtype, NULL, _
+		n.l = astNewCONV( dtype, NULL, _
 				astNewBOP( AST_OP_ADD, _
 					l_cpy, _
 					astNewBOP( AST_OP_AND, _
 						astNewBOP( AST_OP_SHR, _
 							l, _
 							astNewCONSTi( bits ) ), _
-						astNewCONSTi( 1 shl const_val - 1 ) ) ), _
+						astNewCONSTi( clngint( (1ull shl const_val) - 1ull ), dtype ) ) ), _
 				AST_CONVOPT_SIGNCONV )
 	end if
 
-	n->op.op = AST_OP_SHR
-	astConstGetInt( n->r ) = const_val
+	n.op.op = AST_OP_SHR
+	astConstGetInt( n.r ) = const_val
 
 	if( prefix <> NULL ) then
-		function = astNewLINK( prefix, n, AST_LINK_RETURN_RIGHT )
+		function = astNewLINK( prefix, @n, AST_LINK_RETURN_RIGHT )
 	else
-		function = n
+		function = @n
 	end if
 end function
 
 private function hToPow2( byval v as ulongint ) as integer
-	'' Is it a power of 2? (2/4/8/16/32/...)
-	for i as integer = 1 to 63
-		if( v = (1ull shl i) ) then
-			'' return the exponent of the power of 2 (1/2/3/4/5/...)
-			return i
-		end if
-	next
-	function = 0
+	'' A signed AST constant can hold the top bit of an unsigned operand.
+	if( v < 2 ) then return 0
+	if( (v and (v - 1ull)) <> 0 ) then return 0
+
+	dim as integer exponent = 0
+	do
+		v shr= 1
+		exponent += 1
+	loop while( v > 1 )
+	return exponent
 end function
 
 private function hOptToShift( byval n as ASTNODE ptr ) as ASTNODE ptr
@@ -870,6 +889,7 @@ private function hOptToShift( byval n as ASTNODE ptr ) as ASTNODE ptr
 		select case op
 		case AST_OP_MUL, AST_OP_INTDIV, AST_OP_MOD
 			r = n->r
+			if( (r = NULL) orelse (n->l = NULL) ) then exit select
 
 			'' BOP result must be an integer, so no floats are involved
 			if( typeGetClass( n->dtype ) <> FB_DATACLASS_INTEGER ) then
@@ -888,7 +908,7 @@ private function hOptToShift( byval n as ASTNODE ptr ) as ASTNODE ptr
 			end if
 
 			'' Get the exponent if it's a power of 2
-			exponent = hToPow2( value )
+			exponent = hToPow2( culngint( value ) )
 			if( exponent <= 0 ) then
 				exit select
 			end if
@@ -911,7 +931,7 @@ private function hOptToShift( byval n as ASTNODE ptr ) as ASTNODE ptr
 					n->op.op = AST_OP_SHR
 					astConstGetInt( r ) = exponent
 				else
-					n = hDivToShift_Signed( n, exponent )
+					n = hDivToShift_Signed( *n, exponent )
 				end if
 
 			case AST_OP_MOD
@@ -937,13 +957,13 @@ private function hOptToShift( byval n as ASTNODE ptr ) as ASTNODE ptr
 		n->r = hOptToShift( r )
 	end if
 
-	function = n
+	return n
 end function
 
 private function hTryRemoveCAST( byval n as ASTNODE ptr, byval dtype as FB_DATATYPE ) as ASTNODE ptr
 	dim as ASTNODE ptr l = any
 
-	assert( n <> NULL )
+	if( n = NULL ) then return NULL
 
 	'' convert 'clng(a<long>)' -> 'a'
 	'' convert 'cint(a<long>)' -> 'a'
@@ -969,6 +989,7 @@ private function hTryRemoveCAST( byval n as ASTNODE ptr, byval dtype as FB_DATAT
 	end select
 
 	l = n->l
+	if( l = NULL ) then return n
 
 	'' if operand is already [U]LONG, just remove the CONV node
 	select case astGetDataType( l )
@@ -1162,42 +1183,19 @@ private function hOptConstCONV _
 		byval n as ASTNODE ptr _
 	) as ASTNODE ptr
 
-	dim as ASTNODE ptr l = any, n_old = any
-	dim as longint v = any
+	'' hOptNullOp() has already visited both children. Fold only an
+	'' integer zero whose conversion has no remaining side effects.
+	if( (n = NULL) orelse (n->class <> AST_NODECLASS_CONV) ) then return n
+	var l = n->l
+	if( (l = NULL) orelse (astIsCONST( l ) = FALSE) ) then return n
+	if( typeGetClass( astGetDataType( n ) ) <> FB_DATACLASS_INTEGER ) then return n
+	if( typeGetClass( astGetDataType( l ) ) <> FB_DATACLASS_INTEGER ) then return n
+	if( astConstGetInt( l ) <> 0 ) then return n
 
-	if( n = NULL ) then
-		return NULL
-	end if
-
-	'' hOptNullOp() might leave behind some conversion nodes
-	'' after elimintating the NULL operations
-	''
-	'' convert CAST( <int-type2>, <int-type1>0 ) to ( <int-type2>0 )
-	''
-	'' no need to call recursively since hOptNullOp() will do that
-
-	if( n->class = AST_NODECLASS_CONV ) then
-		l = n->l
-		if( l->class = AST_NODECLASS_CONST ) then
-			if( typeGetClass( astGetDataType( n ) ) = FB_DATACLASS_INTEGER ) then
-				if( typeGetClass( astGetDataType( l ) ) = FB_DATACLASS_INTEGER ) then
-					if( astIsCONST( l ) ) then
-						v = astConstGetInt( l )
-
-						if( v = 0 ) then
-							n_old = n
-
-							n = astNewCONSTi( v, n->dtype, n->subtype )
-
-							astDelNode( l )
-							astDelNode( n_old )
-						end if
-					end if
-				end if
-			end if
-		end if
-	end if
-	function = n
+	var result = astNewCONSTi( 0, n->dtype, n->subtype )
+	astDelNode( l )
+	astDelNode( n )
+	return result
 
 end function
 
@@ -1250,6 +1248,7 @@ private function hOptNullOp _
 		op = n->op.op
 		l = n->l
 		r = n->r
+		if( (l = NULL) orelse (r = NULL) ) then return n
 
 		'' don't allow exprs with side-effects to be deleted
 		keep_l = astHasSideFx( l )
@@ -1363,7 +1362,7 @@ private function hOptNullOp _
 		end if
 	end if
 
-	function = hOptConstCONV( n )
+	return hOptConstCONV( n )
 end function
 
 ''::::
@@ -1522,12 +1521,11 @@ private function hOptLogic _
 		end if
 	end if
 
-	function = n
+	return n
 end function
 
 private function hDoOptRemConv( byval n as ASTNODE ptr ) as ASTNODE ptr
 	dim as ASTNODE ptr l = any, r = any
-	dim as integer dorem = any
 
 	if( n = NULL ) then
 		return NULL
@@ -1552,46 +1550,30 @@ private function hDoOptRemConv( byval n as ASTNODE ptr ) as ASTNODE ptr
 	'' do the cast, ensure we're getting the behaviour we want, and let
 	'' gcc/llvm worry about good code generation.
 
-	if( n->class = AST_NODECLASS_BOP ) then
+	if( (n->class = AST_NODECLASS_BOP) andalso (n->l <> NULL) ) then
 		select case astGetDataType( n )
 		case FB_DATATYPE_SINGLE, FB_DATATYPE_DOUBLE
 			r = n->r
-			if( r->class = AST_NODECLASS_CONV ) then
-				'' left node can't be a cast() too
-				if( n->l->class <> AST_NODECLASS_CONV ) then
-					select case astGetDataType( r )
-					case FB_DATATYPE_SINGLE, FB_DATATYPE_DOUBLE
-						l = r->l
-
-						'' Note: should not skip noconv CASTs here,
-						'' because it could be a sign conversion such as
-						'' from integer VAR to uinteger. Without that CAST
-						'' to unsigned, it would pass the signed check below,
-						'' and then a signed operation would be done while
-						'' an unsigned one was intended.
-
-						'' Disallow BYTEs and LONGINTs
-						select case( typeGetSize( astGetDataType( l ) ) )
-						case 2, 4
-							dorem = FALSE
-
-							select case( l->class )
-							case AST_NODECLASS_VAR, AST_NODECLASS_IDX, _
-								 AST_NODECLASS_FIELD, AST_NODECLASS_DEREF
-								'' can't be unsigned either
-								if( typeIsSigned( astGetDataType( l ) ) ) then
-									dorem = TRUE
-								end if
-							end select
-
-							if( dorem ) then
-								astDelNode( r )
-								n->r = l
-							end if
+			if( (r = NULL) orelse (r->class <> AST_NODECLASS_CONV) ) then exit select
+			if( n->l->class = AST_NODECLASS_CONV ) then exit select
+			select case astGetDataType( r )
+			case FB_DATATYPE_SINGLE, FB_DATATYPE_DOUBLE
+				l = r->l
+				if( l = NULL ) then exit select
+				'' Keep no-op sign casts. Looking through one could make an
+				'' unsigned operand appear suitable for a signed x87 load.
+				select case l->class
+				case AST_NODECLASS_VAR, AST_NODECLASS_IDX, AST_NODECLASS_FIELD, AST_NODECLASS_DEREF
+					var dtype = astGetDataType( l )
+					if( typeIsSigned( dtype ) ) then
+						select case typeGetSize( dtype )
+						case sizeof(short), sizeof(long)
+							n->r = l
+							astDelNode( r )
 						end select
-					end select
-				end if
-			end if
+					end if
+				end select
+			end select
 		end select
 	end if
 
@@ -1599,7 +1581,7 @@ private function hDoOptRemConv( byval n as ASTNODE ptr ) as ASTNODE ptr
 	n->l = hDoOptRemConv( n->l )
 	n->r = hDoOptRemConv( n->r )
 
-	function = n
+	return n
 end function
 
 '':::::
@@ -1688,117 +1670,75 @@ private function hOptStrMultConcat _
 		end if
 	end if
 
-	function = lnk
+	return lnk
 
 end function
 
 ''::::
-private function hIsMultStrConcat _
+'' Check the destination once for the two string rewrites below.
+'' A chain of appends must be independent of the whole source tree.
+'' For a = a + b, the repeated first operand is expected and only b
+'' must be independent. A dereference also needs the runtime alias check.
+private function hCanConcatInPlace _
 	( _
 		byval l as ASTNODE ptr, _
-		byval r as ASTNODE ptr _
+		byval r as ASTNODE ptr, _
+		byval self_append as integer, _
+		byref is_byref as integer _
 	) as integer
 
-	dim as FBSYMBOL ptr sym = any
+	if( (l = NULL) orelse (r = NULL) orelse (r->class <> AST_NODECLASS_BOP) ) then return FALSE
+	if( (r->l = NULL) orelse (r->r = NULL) ) then return FALSE
 
-	function = FALSE
+	dim as FBSYMBOL ptr sym
+	is_byref = FALSE
+	select case l->class
+	case AST_NODECLASS_VAR, AST_NODECLASS_IDX
+		sym = astGetSymbol( l )
+		if( (sym = NULL) orelse symbIsParamVarBydescOrByref( sym ) ) then return FALSE
 
-	if( r->class = AST_NODECLASS_BOP ) then
-		select case l->class
+	case AST_NODECLASS_DEREF
+		if( (self_append = FALSE) orelse (l->l = NULL) ) then return FALSE
+		if( typeIsDynamicString( astGetDataType( l ) ) = FALSE ) then return FALSE
+		sym = astGetSymbol( l->l )
+		is_byref = TRUE
+
+	case AST_NODECLASS_FIELD, AST_NODECLASS_IIF
+		if( l->l = NULL ) then return FALSE
+		select case l->l->class
 		case AST_NODECLASS_VAR, AST_NODECLASS_IDX
 			sym = astGetSymbol( l )
-			if( sym <> NULL ) then
-				if (symbIsParamVarBydescOrByref(sym) = FALSE) then
-					function = (astIsSymbolOnTree( sym, r ) = FALSE)
-				end if
-			end if
-
-		case AST_NODECLASS_FIELD, AST_NODECLASS_IIF
-			select case l->l->class
-			case AST_NODECLASS_VAR, AST_NODECLASS_IDX
-
-				'' byref params would be AST_NODECLASS_DEREF
-
-				sym = astGetSymbol( l )
-				if( sym <> NULL ) then
-					function = (astIsSymbolOnTree( sym, r ) = FALSE)
-				end if
-			end select
+			is_byref = typeIsDynamicString( astGetDataType( l ) )
+		case else
+			return FALSE
 		end select
-	end if
 
+	case else
+		return FALSE
+	end select
+
+	if( sym = NULL ) then return FALSE
+	if( self_append ) then
+		if( astIsTreeEqual( l, r->l ) = FALSE ) then return FALSE
+		r = r->r
+	end if
+	return astIsSymbolOnTree( sym, r ) = FALSE
 end function
 
-private function hOptStrAssignment _
-	( _
-		byval n as ASTNODE ptr, _
-		byval l as ASTNODE ptr, _
-		byval r as ASTNODE ptr _
-	) as ASTNODE ptr
+private function hIsMultStrConcat( byval l as ASTNODE ptr, byval r as ASTNODE ptr ) as integer
+	dim as integer unused
+	return hCanConcatInPlace( l, r, FALSE, unused )
+end function
 
-	dim as integer optimize = any, is_byref = any, is_wstr = any
+private function hOptStrAssignment( byval n as ASTNODE ptr ) as ASTNODE ptr
+	if( n = NULL ) then return NULL
+	dim as ASTNODE ptr result = any
+	var l = n->l
+	var r = n->r
+	dim as integer is_byref = FALSE
+	dim as integer is_wstr = (astGetDataType( n ) = FB_DATATYPE_WCHAR)
 
-	optimize = FALSE
-	is_byref = FALSE
-
-	'' is right side a bin operation?
-	if( r->class = AST_NODECLASS_BOP ) then
-		dim as FBSYMBOL ptr sym
-
-		'' is left side a var?
-		select case as const l->class
-		case AST_NODECLASS_VAR, AST_NODECLASS_IDX
-			'' General dereferences cannot use symbol-only alias checks.
-			'' The stricter dereference case below requires identical trees
-			'' and verifies that the other operand does not reuse the symbol.
-
-			if( astIsTreeEqual( l, r->l ) ) then
-				sym = astGetSymbol( l )
-				if( sym <> NULL ) then
-					if (symbIsParamVarBydescOrByref(sym) = FALSE) then
-						optimize = astIsSymbolOnTree( sym, r->r ) = FALSE
-					end if
-				end if
-			end if
-
-		case AST_NODECLASS_DEREF
-			'' check if we can optimize to fb_StrConcatByref()
-			'' - look specifically for a = a + b where both a & b are STRINGS where we
-			''   won't necessarily know until run time if a & b could be the same descriptor
-			'' - but don't optimize a = a + a since we must make a copy anyway
-			''
-			''
-			if( astIsTreeEqual( l, r->l ) ) then
-				sym = astGetSymbol( l->l )
-				if( sym <> NULL ) then
-					if( typeIsDynamicString( astGetDataType( l ) ) ) then
-						optimize = astIsSymbolOnTree( sym, r->r ) = FALSE
-						is_byref = TRUE
-					end if
-				end if
-			end if
-
-		case AST_NODECLASS_FIELD, AST_NODECLASS_IIF
-			select case as const l->l->class
-			case AST_NODECLASS_VAR, AST_NODECLASS_IDX
-
-				if( astIsTreeEqual( l, r->l ) ) then
-					sym = astGetSymbol( l )
-					if( sym <> NULL ) then
-						if( typeIsDynamicString( astGetDataType( l ) ) ) then
-							is_byref = TRUE
-						end if
-						optimize = astIsSymbolOnTree( sym, r->r ) = FALSE
-					end if
-				end if
-
-			end select
-		end select
-	end if
-
-	is_wstr = ( astGetDataType( n ) = FB_DATATYPE_WCHAR )
-
-	if( optimize ) then
+	if( hCanConcatInPlace( l, r, TRUE, is_byref ) ) then
 		astDelNode( n )
 		n = r
 		astDelTree( l )
@@ -1806,7 +1746,7 @@ private function hOptStrAssignment _
 		r = n->r
 
 		if( hIsMultStrConcat( l, r ) ) then
-			function = hOptStrMultConcat( l, l, r, is_wstr )
+			result = hOptStrMultConcat( l, l, r, is_wstr )
 		else
 			''  =            f() -- concatassign | concatbyref
 			'' / \           / \
@@ -1814,15 +1754,14 @@ private function hOptStrAssignment _
 			''   / \
 			''  a   expr
 			if( is_wstr = FALSE ) then
-				function = rtlStrConcatAssign( l, astUpdStrConcat( r ), is_byref )
+				result = rtlStrConcatAssign( l, astUpdStrConcat( r ), is_byref )
 			else
-				function = rtlWstrConcatAssign( l, astUpdStrConcat( r ) )
+				result = rtlWstrConcatAssign( l, astUpdStrConcat( r ) )
 			end if
 		end if
 	else
-		select case astGetDataType( l )
-		case FB_DATATYPE_FIXSTR
-			if( hIsMultStrConcat( l, r ) ) then
+		if( hIsMultStrConcat( l, r ) ) then
+			if( astGetDataType( l ) = FB_DATATYPE_FIXSTR ) then
 				'' Repeated concat-assign directly into a fixed string would
 				'' pad the first fragment before appending the next one. Build
 				'' in a dynamic temporary, then truncate and pad only once.
@@ -1836,18 +1775,13 @@ private function hOptStrAssignment _
 				n->r = NULL
 				astDelNode( n )
 
-				function = astNewLINK( concat_tree, _
+				return astNewLINK( concat_tree, _
 					rtlStrAssign( l, astNewVAR( tmp ) ), _
 					AST_LINK_RETURN_NONE )
-				exit function
 			end if
-		case else
-			optimize = hIsMultStrConcat( l, r )
-		end select
 
-		'' convert "a = b + c + d" to "a = b: a += c: a += d"
-		if( optimize ) then
-			function = hOptStrMultConcat( NULL, l, r, is_wstr )
+			'' convert "a = b + c + d" to "a = b: a += c: a += d"
+			result = hOptStrMultConcat( NULL, l, r, is_wstr )
 		else
 			''  =            f() -- assign
 			'' / \           / \
@@ -1855,24 +1789,23 @@ private function hOptStrAssignment _
 			''   / \           / \
 			''  b   expr      b   expr
 			if( is_wstr = FALSE ) then
-				function = rtlStrAssign( l, astUpdStrConcat( r ) )
+				result = rtlStrAssign( l, astUpdStrConcat( r ) )
 			else
-				function = rtlWstrAssign( l, astUpdStrConcat( r ) )
+				result = rtlWstrAssign( l, astUpdStrConcat( r ) )
 			end if
 		end if
 	end if
 
 	astDelNode( n )
+	return result
 end function
 
 function astOptAssignment( byval n as ASTNODE ptr ) as ASTNODE ptr
 	dim as ASTNODE ptr l = any, r = any
 	dim as integer dtype = any, dclass = any
 
-	function = n
-
 	if( n = NULL ) then
-		exit function
+		return n
 	end if
 
 	'' try to convert "foo = foo op expr" to "foo op= expr" (including unary ops)
@@ -1886,14 +1819,15 @@ function astOptAssignment( byval n as ASTNODE ptr ) as ASTNODE ptr
 	case AST_NODECLASS_LINK, AST_NODECLASS_LOOP
 		n->l = astOptAssignment( n->l )
 		n->r = astOptAssignment( n->r )
-		exit function
+		return n
 
 	case else
-		exit function
+		return n
 	end select
 
 	l = n->l
 	r = n->r
+	if( (l = NULL) orelse (r = NULL) ) then exit function
 
 	dtype = astGetFullType( n )
 
@@ -1901,13 +1835,13 @@ function astOptAssignment( byval n as ASTNODE ptr ) as ASTNODE ptr
 	select case typeGet( dtype )
 	case FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_FIXSTR, _
 		 FB_DATATYPE_WCHAR
-		return hOptStrAssignment( n, l, r )
+		return hOptStrAssignment( n )
 	end select
 
 	dclass = typeGetClass( dtype )
 	if( dclass = FB_DATACLASS_INTEGER ) then
 		if( irGetOption( IR_OPT_CPUSELFBOPS ) = FALSE ) then
-			exit function
+			return n
 		end if
 	else
 		if( irGetOption( IR_OPT_FPUSELFBOPS ) = FALSE ) then
@@ -1920,13 +1854,13 @@ function astOptAssignment( byval n as ASTNODE ptr ) as ASTNODE ptr
 				end if
 			end if
 
-			exit function
+			return n
 		end if
 	end if
 
 	'' can't be byte either, as BOP will do cint(byte) op cint(byte)
 	if( typeGetSize( dtype ) = 1 ) then
-		exit function
+		return n
 	end if
 
 	'' is left side a var, idx or ptr?
@@ -1951,11 +1885,11 @@ function astOptAssignment( byval n as ASTNODE ptr ) as ASTNODE ptr
 	case AST_NODECLASS_FIELD
 		'' isn't it a bitfield?
 		if( symbFieldIsBitfield( lnocast->sym ) ) then
-			exit function
+			return n
 		end if
 
 	case else
-		exit function
+		return n
 	end select
 
 	'' is right side an unary or binary operation?
@@ -1967,23 +1901,23 @@ function astOptAssignment( byval n as ASTNODE ptr ) as ASTNODE ptr
 		'' can't be a relative op -- unless EMIT is changed to not assume
 		'' the res operand is a reg
 		if( astOpIsRelational( rnocast->op.op ) ) then
-			exit function
+			return n
 		end if
 
 	case else
-		exit function
+		return n
 	end select
 
 	'' node result is an integer too?
 	if( typeGetClass( astGetDataType( rnocast ) ) <> FB_DATACLASS_INTEGER ) then
-		exit function
+		return n
 	end if
 
 	'' is the UOP/BOP's lhs operand the same as the ASSIGN's lhs?
 	'' There may be a noconv cast here too, for example:
 	''    i = cuint(i) + 1
 	if( astIsTreeEqual( lnocast, astSkipNoConvCAST( rnocast->l ) ) = FALSE ) then
-		exit function
+		return n
 	end if
 
 	'' delete assign node and alert UOP/BOP to not allocate a result (IR is aware)
@@ -2003,7 +1937,7 @@ function astOptAssignment( byval n as ASTNODE ptr ) as ASTNODE ptr
 		r = rnocast
 	end if
 
-	function = r
+	return r
 
 end function
 
@@ -2120,9 +2054,10 @@ private function hOptReciprocal _
 	'' first check if the op is a divide
 	if( astIsBOP( n, AST_OP_DIV ) ) then
 		l = n->l
-		if( astIsCONST( l ) ) then
+		if( (l <> NULL) andalso astIsCONST( l ) ) then
 			if( (astGetDataType( l ) = FB_DATATYPE_SINGLE) andalso (astConstGetFloat( l ) = 1.0) ) then
 				r = n->r
+				if( r = NULL ) then return n
 				select case as const astGetDataClass( r )
 				case FB_DATACLASS_INTEGER, FB_DATACLASS_FPOINT
 					if( astIsUOP( r, AST_OP_SQRT ) ) then
@@ -2154,7 +2089,7 @@ private function hOptReciprocal _
 		n->r = hOptReciprocal( r )
 	end if
 
-	function = n
+	return n
 
 end function
 

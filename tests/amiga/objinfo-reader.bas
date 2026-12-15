@@ -65,10 +65,16 @@ code += LongWord(1004) + LongWord(1) + LongWord(0) + LongWord(0) + LongWord(0)
 code += LongWord(1007) + LongWord(&h01000001) + Padded("def") + LongWord(0)
 code += LongWord(&h81000002) + Padded("external") + LongWord(1) + LongWord(0)
 code += LongWord(&h82000002) + Padded("common") + LongWord(16) + LongWord(1) + LongWord(0)
+code += LongWord(&h89000002) + Padded("relative") + LongWord(8) + LongWord(1) + LongWord(0)
+code += LongWord(&h8b000001) + Padded("ref") + LongWord(1) + LongWord(0)
 code += LongWord(0)
 code += LongWord(1008) + LongWord(2) + Padded("local") + LongWord(0) + LongWord(0)
 code += LongWord(1009) + LongWord(2) + string(8, 0)
 code += LongWord(1020) + string(4, 0)
+'' A single short relocation ends on a longword boundary, while two
+'' offsets need a padding word after the terminating zero count.
+code += LongWord(1020) + LongWord(&h00010000) + LongWord(0)
+code += LongWord(1020) + LongWord(&h00020000) + LongWord(&h00000002) + LongWord(0)
 code += LongWord(1010)
 dim combined as string = LongWord(999) + LongWord(0) + code + metadata
 Accepted(combined, payload)

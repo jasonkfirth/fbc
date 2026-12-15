@@ -29,7 +29,7 @@
 #include once "runtime/rtl.bi"
 #include once "tooling/semantic-procedure-state.bi"
 
-	dim shared as FB_RTL_PROCDEF funcdata( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata( 0 to ... ) = _
 	{ _
 		/' function fb_ErrorThrowAt cdecl _
 			( _
@@ -674,11 +674,12 @@ function rtlErrorSetModName _
 		with sym->proc.ext->err
 			.lastmod = symbAddTempVar( typeAddrOf( FB_DATATYPE_CHAR ) )
 			expr = astNewVAR( .lastmod )
-			function = astNewASSIGN( expr, proc )
+			var save_name = astNewASSIGN( expr, proc )
 			fbSemanticModelProcedureState(sym, "module-name-save")
+			return save_name
 		end with
 	else
-		function = proc
+		return proc
 	end if
 
 end function
@@ -703,11 +704,12 @@ function rtlErrorSetFuncName _
 		with sym->proc.ext->err
 			.lastfun = symbAddTempVar( typeAddrOf( FB_DATATYPE_CHAR ) )
 			expr = astNewVAR( .lastfun )
-			function = astNewASSIGN( expr, proc )
+			var save_name = astNewASSIGN( expr, proc )
 			fbSemanticModelProcedureState(sym, "function-name-save")
+			return save_name
 		end with
 	else
-		function = proc
+		return proc
 	end if
 
 end function

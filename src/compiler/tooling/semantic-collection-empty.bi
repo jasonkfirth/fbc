@@ -6,9 +6,12 @@
 #ifndef __FB_SEMANTIC_COLLECTION_EMPTY_BI__
 #define __FB_SEMANTIC_COLLECTION_EMPTY_BI__
 
+'' Each receiver produces one payload for each of EMPTY, ISEMPTY and IS_EMPTY.
+const FB_COLLECTION_EMPTY_GETTERS = 3
+
 type FB_SEMANTIC_COLLECTION_EMPTY
 	receiver_id as longint
-	payload(0 to 2) as string
+	payload(0 to FB_COLLECTION_EMPTY_GETTERS - 1) as string
 	comparison_side as integer
 end type
 

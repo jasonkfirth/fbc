@@ -112,11 +112,11 @@ function fbSemanticModelCallAbiBegin( byval proc as FBSYMBOL ptr, byref stage as
 		fbSemanticModelFailAt("selected call ABI has another target class")
 		return 0
 	end if
-	if( (active_call <> 0) or (call_count >= CALL_ABI_LIMIT) or (level < 0) or (level > CALL_ABI_LIMIT) or (bytestopop < 0) or _
-		((stage <> "c") and (stage <> "llvm")) or (len(result_type) > CALL_ABI_BYTES) or _
-		(len(convention) > CALL_ABI_BYTES) or ((stage = "llvm") <> (env.clopt.backend = FB_BACKEND_LLVM)) or _
-		((stage = "c") and ((len(result_type) <> 0) or (len(convention) <> 0))) or _
-		((stage = "llvm") and ((len(result_type) = 0) or (dtype = FB_DATATYPE_INVALID))) ) then
+	if( (active_call <> 0) orelse (call_count >= CALL_ABI_LIMIT) orelse (level < 0) orelse (level > CALL_ABI_LIMIT) orelse (bytestopop < 0) orelse _
+		((stage <> "c") andalso (stage <> "llvm")) orelse (len(result_type) > CALL_ABI_BYTES) orelse _
+		(len(convention) > CALL_ABI_BYTES) orelse ((stage = "llvm") <> (env.clopt.backend = FB_BACKEND_LLVM)) orelse _
+		((stage = "c") andalso ((len(result_type) <> 0) orelse (len(convention) <> 0))) orelse _
+		((stage = "llvm") andalso ((len(result_type) = 0) orelse (dtype = FB_DATATYPE_INVALID))) ) then
 		fbSemanticModelFailAt("selected call ABI has invalid state or exceeds its bound")
 		return 0
 	end if
@@ -141,88 +141,93 @@ end function
 '' Selected components, alternate builtin route and module closure
 '' -------------------------------------------------------------------------
 
+'' The internal C implementation can add const to a character pointer.
+'' The formal and procedure-pointer ABI must keep the original type.
+private function hReadOnlyArgument _
+	( byref param as FBSYMBOL, byval selected_dtype as integer, _
+	  byval selected_subtype as FBSYMBOL ptr ) as integer
+	if( (param.param.mode <> FB_PARAMMODE_BYVAL) andalso (param.param.mode <> FB_PARAMMODE_BYREF) ) then return FALSE
+	dim as integer dtype
+	dim as FBSYMBOL ptr subtype
+	symbGetRealParamDtype(@param, dtype, subtype)
+	if( (typeGetPtrCnt(dtype) <> 1) orelse typeIsConstAt(dtype, 1) ) then return FALSE
+	select case as const typeGetDtOnly(dtype)
+	case FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR, FB_DATATYPE_BYTE, FB_DATATYPE_UBYTE
+		return (selected_subtype = subtype) andalso _
+		       (selected_dtype = typeAddrOf(typeSetIsConst(typeDeref(dtype))))
+	case else
+		return FALSE
+	end select
+end function
+
 sub fbSemanticModelCallAbiArgument( byval identity as longint, byval param as FBSYMBOL ptr, _
 	byval part as integer, byval parts as integer, byref kind as const string, _
 	byval input_dtype as integer, byval input_subtype as FBSYMBOL ptr, _
 	byval selected_dtype as integer, byval selected_subtype as FBSYMBOL ptr, _
 	byref spelling as const string, byref attributes as const string, byref value as const string )
 	if( (identity = 0) or (hEnabled( ) = FALSE) ) then exit sub
-	if( (identity <> active_call) or (argument_count >= CALL_ABI_LIMIT) or _
-		(len(value) = 0) or (len(value) > CALL_ABI_BYTES) or (len(spelling) > CALL_ABI_BYTES) or _
-		(len(attributes) > CALL_ABI_BYTES) or (input_dtype = FB_DATATYPE_INVALID) ) then
+	if( (identity <> active_call) orelse (argument_count >= CALL_ABI_LIMIT) orelse _
+		(len(value) = 0) orelse (len(value) > CALL_ABI_BYTES) orelse (len(spelling) > CALL_ABI_BYTES) orelse _
+		(len(attributes) > CALL_ABI_BYTES) orelse (input_dtype = FB_DATATYPE_INVALID) ) then
 		fbSemanticModelFailAt("selected call ABI argument has invalid state or exceeds its bound")
 		exit sub
 	end if
-	if( param <> NULL ) then
+	dim as string selected_kind = kind
+	dim as integer whole = (part = 0) andalso (parts = 1)
+	dim as integer valid = FALSE
+	if( param = NULL ) then
+		'' Only these generated components lack a source formal.
+		if( (selected_kind = "unmapped-value") andalso active_hidden ) then selected_kind = "hidden-result"
+		select case selected_kind
+		case "hidden-result"
+			valid = whole andalso (active_components = 0) andalso typeIsPtr(selected_dtype)
+		case "unmapped-value"
+			valid = whole
+		end select
+	else
 		if( param->class <> FB_SYMBCLASS_PARAM ) then
 			fbSemanticModelFailAt("selected call ABI argument has another formal class")
 			exit sub
 		end if
-	end if
-	dim as string selected_kind = kind
-	if( (param = NULL) and (selected_kind = "unmapped-value") and active_hidden ) then selected_kind = "hidden-result"
-	dim as integer valid = TRUE
-	select case selected_kind
-	case "hidden-result"
-		valid = (param = NULL) and (active_components = 0) and (part = 0) and (parts = 1) and typeIsPtr(selected_dtype)
-	case "unmapped-value"
-		valid = (param = NULL) and (part = 0) and (parts = 1)
-	case "i386-int128-low", "i386-int128-high"
-		valid = (active_stage = "llvm") and (param <> NULL) and (parts = 2) and _
-			(part = abs(selected_kind = "i386-int128-high")) and (spelling = "i64") and _
-			(selected_dtype = FB_DATATYPE_ULONGINT) and (selected_subtype = NULL) and (len(attributes) = 0)
-	case "readonly-implementation"
-		'' Only the pointee qualifier changes in this internal C call. The
-		'' original entry-point signature and procedure-pointer contract stay mutable.
-		valid = (active_stage = "c") and (param <> NULL) and (part = 0) and (parts = 1)
-		if( valid ) then
-			dim as integer original_dtype = any
-			dim as FBSYMBOL ptr original_subtype = any
-			symbGetRealParamDtype(param, original_dtype, original_subtype)
-			valid = ((param->param.mode = FB_PARAMMODE_BYVAL) or (param->param.mode = FB_PARAMMODE_BYREF)) and _
-				(typeGetPtrCnt(original_dtype) = 1) and (typeIsConstAt(original_dtype, 1) = FALSE) and _
-				(selected_subtype = original_subtype) and _
-				(selected_dtype = typeAddrOf(typeSetIsConst(typeDeref(original_dtype))))
-			select case as const typeGetDtOnly(original_dtype)
-			case FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR, FB_DATATYPE_BYTE, FB_DATATYPE_UBYTE
-			case else
-				valid = FALSE
-			end select
-		end if
-	case "graphics-blender", "graphics-blender-context"
-		valid = (active_stage = "c") and (param <> NULL) and (part = 0) and (parts = 1)
-		if( valid ) then valid = (param->param.mode = FB_PARAMMODE_BYVAL)
-		if( selected_kind = "graphics-blender" ) then
-			'' The selected callback keeps its real procedure-pointer type.
-			'' Its caller-owned context is a generated C record, not a BASIC UDT.
-			valid and= (typeGetDtAndPtrOnly(selected_dtype) = typeAddrOf(FB_DATATYPE_FUNCTION))
-			if( selected_subtype = NULL ) then
-				valid = FALSE
-			elseif( symbIsProc(selected_subtype) = FALSE ) then
-				valid = FALSE
+		select case selected_kind
+		case "i386-int128-low", "i386-int128-high"
+			'' LLVM splits a 128-bit value into two 64-bit components.
+			const I386_INT128_PARTS = 2
+			valid = (active_stage = "llvm") andalso (parts = I386_INT128_PARTS) andalso _
+				(part = abs(selected_kind = "i386-int128-high")) andalso (spelling = "i64") andalso _
+				(selected_dtype = FB_DATATYPE_ULONGINT) andalso (selected_subtype = NULL)
+		case "readonly-implementation"
+			valid = whole andalso (active_stage = "c") andalso hReadOnlyArgument(*param, selected_dtype, selected_subtype)
+		case "graphics-blender", "graphics-blender-context"
+			valid = whole andalso (active_stage = "c") andalso (param->param.mode = FB_PARAMMODE_BYVAL)
+			if( selected_kind = "graphics-blender" ) then
+				'' The callback retains its procedure type. Its context is
+				'' a generated C record with no corresponding BASIC UDT.
+				valid and= (typeGetDtAndPtrOnly(selected_dtype) = typeAddrOf(FB_DATATYPE_FUNCTION))
+				if( (selected_subtype = NULL) orelse (symbIsProc(selected_subtype) = FALSE) ) then valid = FALSE
+			else
+				valid and= (selected_subtype = NULL)
 			end if
-		else
-			valid and= (selected_dtype = FB_DATATYPE_INVALID) and (selected_subtype = NULL)
-		end if
-	case "value", "variadic-value", "memory-byval", "va-list-decay", "array-callback", "libc-adjusted"
-		valid = (param <> NULL) and (part = 0) and (parts = 1)
-		if( (selected_kind = "memory-byval") or (selected_kind = "va-list-decay") ) then valid and= (active_stage = "llvm")
-		if( (selected_kind = "array-callback") or (selected_kind = "libc-adjusted") ) then valid and= (active_stage = "c")
-	case else
-		valid = FALSE
-	end select
-	if( (selected_kind = "array-callback") or (selected_kind = "graphics-blender-context") ) then
+		case "value", "variadic-value"
+			valid = whole
+		case "memory-byval", "va-list-decay"
+			valid = whole andalso (active_stage = "llvm")
+		case "array-callback", "libc-adjusted"
+			valid = whole andalso (active_stage = "c")
+		end select
+		valid and= ((param->param.mode = FB_PARAMMODE_VARARG) = (selected_kind = "variadic-value"))
+	end if
+	if( (selected_kind = "array-callback") orelse (selected_kind = "graphics-blender-context") ) then
 		valid and= (selected_dtype = FB_DATATYPE_INVALID)
 	else
 		valid and= (selected_dtype <> FB_DATATYPE_INVALID)
 	end if
-	if( param <> NULL ) then valid and= ((param->param.mode = FB_PARAMMODE_VARARG) = (selected_kind = "variadic-value"))
 	if( active_stage = "llvm" ) then
 		valid and= (len(spelling) > 0)
 	else
 		valid and= (len(spelling) = 0)
 	end if
-	if( (selected_kind <> "hidden-result") and (selected_kind <> "memory-byval") ) then valid and= (len(attributes) = 0)
+	if( (selected_kind <> "hidden-result") andalso (selected_kind <> "memory-byval") ) then valid and= (len(attributes) = 0)
 	if( valid = FALSE ) then
 		fbSemanticModelFailAt("selected call ABI argument contradicts its kind")
 		exit sub
@@ -259,8 +264,8 @@ sub fbSemanticModelCallAbiBuiltin( byval proc as FBSYMBOL ptr, byval level as in
 		fbSemanticModelFailAt("LLVM builtin call observation has another target class")
 		exit sub
 	end if
-	if( (env.clopt.backend <> FB_BACKEND_LLVM) or (active_call <> 0) or _
-		(builtin_count >= CALL_ABI_LIMIT) or (level < 0) or (level > CALL_ABI_LIMIT) ) then
+	if( (env.clopt.backend <> FB_BACKEND_LLVM) orelse (active_call <> 0) orelse _
+		(builtin_count >= CALL_ABI_LIMIT) orelse (level < 0) orelse (level > CALL_ABI_LIMIT) ) then
 		fbSemanticModelFailAt("LLVM builtin call observation is invalid or exceeds its bound")
 		exit sub
 	end if

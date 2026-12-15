@@ -30,10 +30,10 @@
 #include once "support/numeric/fp-policy.bi"
 #include once "tooling/semantic-numeric-conversions.bi"
 
-private sub hConstConv( byval todtype as integer, byval l as ASTNODE ptr )
+private sub hConstConv( byval todtype as integer, byref l as ASTNODE )
 	dim as integer ldtype = any
 
-	ldtype = astGetFullType( l )
+	ldtype = l.dtype
 
 	if( typeGetClass( ldtype ) = FB_DATACLASS_FPOINT ) then
 		select case as const( typeGetSizeType( todtype ) )
@@ -45,86 +45,83 @@ private sub hConstConv( byval todtype as integer, byval l as ASTNODE ptr )
 				'' before 0.25 didn't truncate in this case,
 				'' so using an explicit temp var instead)
 				dim as single f = any
-				f = csng( l->val.f )
-				l->val.f = f
+				f = csng( l.val.f )
+				l.val.f = f
 			end if
 		case FB_SIZETYPE_FLOAT64
 			'' SINGLE/DOUBLE -> DOUBLE:
 			'' Nothing to do, since float constants are stored as DOUBLE
 			exit select
 		case FB_SIZETYPE_BOOLEAN
-			if( astConstEqZero( l ) ) then
-				l->val.i = 0
+			if( astConstEqZero( @l ) ) then
+				l.val.i = 0
 			else
-				l->val.i = -1
+				l.val.i = -1
 			end if
 		case FB_SIZETYPE_INT8
-			l->val.i = cbyte( l->val.f )
+			l.val.i = cbyte( l.val.f )
 		case FB_SIZETYPE_UINT8
-			l->val.i = cubyte( l->val.f )
+			l.val.i = cubyte( l.val.f )
 		case FB_SIZETYPE_INT16
-			l->val.i = cshort( l->val.f )
+			l.val.i = cshort( l.val.f )
 		case FB_SIZETYPE_UINT16
-			l->val.i = cushort( l->val.f )
+			l.val.i = cushort( l.val.f )
 		case FB_SIZETYPE_INT32
-			l->val.i = clng( l->val.f )
+			l.val.i = clng( l.val.f )
 		case FB_SIZETYPE_UINT32
-			l->val.i = culng( l->val.f )
+			l.val.i = culng( l.val.f )
 		case FB_SIZETYPE_INT64
-			l->val.i = clngint( l->val.f )
+			l.val.i = clngint( l.val.f )
 		case FB_SIZETYPE_UINT64
 			'' The shared signed value slot retains the unsigned result's bits.
-			l->val.i = clngint( fbHostFloatToULongint( l->val.f ) )
+			l.val.i = clngint( fbHostFloatToULongint( l.val.f ) )
 		end select
+	elseif( (typeGetSizeType( todtype ) = FB_SIZETYPE_INT64) orelse _
+	        (typeGetSizeType( todtype ) = FB_SIZETYPE_UINT64) ) then
+		'' Integer constants already occupy a 64-bit slot. Changing its
+		'' signedness preserves the bits, including any sign extension.
+		exit sub
 	elseif( typeIsSigned( ldtype ) ) then
 		select case as const( typeGetSizeType( todtype ) )
 		case FB_SIZETYPE_FLOAT32
-			l->val.f = csng( l->val.i )
+			l.val.f = csng( l.val.i )
 		case FB_SIZETYPE_FLOAT64
-			l->val.f = cdbl( l->val.i )
+			l.val.f = cdbl( l.val.i )
 		case FB_SIZETYPE_BOOLEAN
-			l->val.i = cbool( l->val.i )
+			l.val.i = cbool( l.val.i )
 		case FB_SIZETYPE_INT8
-			l->val.i = cbyte( l->val.i )
+			l.val.i = cbyte( l.val.i )
 		case FB_SIZETYPE_UINT8
-			l->val.i = cubyte( l->val.i )
+			l.val.i = cubyte( l.val.i )
 		case FB_SIZETYPE_INT16
-			l->val.i = cshort( l->val.i )
+			l.val.i = cshort( l.val.i )
 		case FB_SIZETYPE_UINT16
-			l->val.i = cushort( l->val.i )
+			l.val.i = cushort( l.val.i )
 		case FB_SIZETYPE_INT32
-			l->val.i = clng( l->val.i )
+			l.val.i = clng( l.val.i )
 		case FB_SIZETYPE_UINT32
-			l->val.i = culng( l->val.i )
-		case FB_SIZETYPE_INT64
-			l->val.i = clngint( l->val.i )
-		case FB_SIZETYPE_UINT64
-			l->val.i = clngint( culngint( l->val.i ) )
+			l.val.i = culng( l.val.i )
 		end select
 	else
 		select case as const( typeGetSizeType( todtype ) )
 		case FB_SIZETYPE_FLOAT32
-			l->val.f = csng( cunsg( l->val.i ) )
+			l.val.f = csng( cunsg( l.val.i ) )
 		case FB_SIZETYPE_FLOAT64
-			l->val.f = cdbl( cunsg( l->val.i ) )
+			l.val.f = cdbl( cunsg( l.val.i ) )
 		case FB_SIZETYPE_BOOLEAN
-			l->val.i = cbool( cunsg( l->val.i ) )
+			l.val.i = cbool( cunsg( l.val.i ) )
 		case FB_SIZETYPE_INT8
-			l->val.i = cbyte( cunsg( l->val.i ) )
+			l.val.i = cbyte( cunsg( l.val.i ) )
 		case FB_SIZETYPE_UINT8
-			l->val.i = cubyte( cunsg( l->val.i ) )
+			l.val.i = cubyte( cunsg( l.val.i ) )
 		case FB_SIZETYPE_INT16
-			l->val.i = cshort( cunsg( l->val.i ) )
+			l.val.i = cshort( cunsg( l.val.i ) )
 		case FB_SIZETYPE_UINT16
-			l->val.i = cushort( cunsg( l->val.i ) )
+			l.val.i = cushort( cunsg( l.val.i ) )
 		case FB_SIZETYPE_INT32
-			l->val.i = clng( cunsg( l->val.i ) )
+			l.val.i = clng( cunsg( l.val.i ) )
 		case FB_SIZETYPE_UINT32
-			l->val.i = culng( cunsg( l->val.i ) )
-		case FB_SIZETYPE_INT64
-			l->val.i = clngint( cunsg( l->val.i ) )
-		case FB_SIZETYPE_UINT64
-			l->val.i = clngint( culngint( cunsg( l->val.i ) ) )
+			l.val.i = culng( cunsg( l.val.i ) )
 		end select
 	end if
 end sub
@@ -148,6 +145,7 @@ function astCheckConvNonPtrToPtr _
 
 	assert( typeIsPtr( to_dtype ) )
 	assert( typeIsPtr( expr_dtype ) = FALSE )
+	if( expr = NULL ) then return hGetTypeMismatchErrMsg( options )
 
 	if( typeGetClass( expr_dtype ) = FB_DATACLASS_INTEGER ) then
 		'' Allow converting literal 0 with any integer type to any pointer type
@@ -163,7 +161,7 @@ function astCheckConvNonPtrToPtr _
 		end if
 	end if
 
-	function = hGetTypeMismatchErrMsg( options )
+	return hGetTypeMismatchErrMsg( options )
 end function
 
 private function hCheckPtr _
@@ -171,7 +169,7 @@ private function hCheckPtr _
 		byval to_dtype as integer, _
 		byval to_subtype as FBSYMBOL ptr, _
 		byval expr_dtype as integer, _
-		byval expr as ASTNODE ptr, _
+		byref expr as ASTNODE, _
 		byval options as AST_CONVOPT _
 	) as integer
 
@@ -180,7 +178,7 @@ private function hCheckPtr _
 	'' to pointer? only allow integers of same size, and pointers
 	if( typeIsPtr( to_dtype ) ) then
 		if( typeIsPtr( expr_dtype ) = FALSE ) then
-			return astCheckConvNonPtrToPtr( to_dtype, expr_dtype, expr, options )
+			return astCheckConvNonPtrToPtr( to_dtype, expr_dtype, @expr, options )
 		end if
 
 		'' Both are pointers, fall through to checks below
@@ -189,8 +187,8 @@ private function hCheckPtr _
 	elseif( typeIsPtr( expr_dtype ) ) then
 		if( typeGetClass( to_dtype ) = FB_DATACLASS_INTEGER ) then
 			'' Allow converting literal 0 with any pointer type to any integer type
-			if( astIsCONST( expr ) ) then
-				if( astConstEqZero( expr ) ) then
+			if( astIsCONST( @expr ) ) then
+				if( astConstEqZero( @expr ) ) then
 					exit function
 				end if
 			end if
@@ -215,43 +213,34 @@ private function hCheckPtr _
 	'' inheritance hierarchy, or ANY PTR.
 	''
 
-	'' To derived pointer?
-	if( typeGetDtOnly( to_dtype ) = FB_DATATYPE_STRUCT ) then
-		if( to_subtype->udt.base <> NULL ) then
-			if( typeGetDtOnly( expr_dtype ) <> FB_DATATYPE_STRUCT ) then
-				if( typeGetDtOnly( expr_dtype ) <> FB_DATATYPE_VOID ) then
-					return FB_ERRMSG_CASTDERIVEDPTRFROMINCOMPATIBLE
-				end if
-			else
-				'' not a upcasting?
-				if( symbGetUDTBaseLevel( expr->subtype, to_subtype ) = 0 ) then
-					'' try downcasting..
-					if( symbGetUDTBaseLevel( to_subtype, expr->subtype ) = 0 ) then
-						return FB_ERRMSG_CASTDERIVEDPTRFROMUNRELATED
-					End If
-				End If
-			end if
-		End If
-	End If
+	'' Recovery may have preserved a UDT type code without its symbol.
+	'' Validate both ends before walking either inheritance chain.
+	var target_udt = (typeGetDtOnly( to_dtype ) = FB_DATATYPE_STRUCT)
+	var source_udt = (typeGetDtOnly( expr_dtype ) = FB_DATATYPE_STRUCT)
+	if( (target_udt andalso (to_subtype = NULL)) orelse _
+	    (source_udt andalso (expr.subtype = NULL)) ) then
+		return hGetTypeMismatchErrMsg( options )
+	end if
 
-	'' From derived pointer?
-	if( typeGetDtOnly( expr_dtype ) = FB_DATATYPE_STRUCT ) then
-		if( expr->subtype->udt.base <> NULL ) then
-			if( typeGetDtOnly( to_dtype ) <> FB_DATATYPE_STRUCT ) then
-				if( typeGetDtOnly( to_dtype ) <> FB_DATATYPE_VOID ) then
-					return FB_ERRMSG_CASTDERIVEDPTRTOINCOMPATIBLE
-				end if
-			else
-				'' not a upcasting?
-				if( symbGetUDTBaseLevel( to_subtype, expr->subtype ) = 0 ) then
-					'' try downcasting..
-					if( symbGetUDTBaseLevel( expr->subtype, to_subtype ) = 0 ) then
-						return FB_ERRMSG_CASTDERIVEDPTRTOUNRELATED
-					End If
-				End If
+	if( target_udt andalso (to_subtype->udt.base <> NULL) ) then
+		if( source_udt = FALSE ) then
+			if( typeGetDtOnly( expr_dtype ) <> FB_DATATYPE_VOID ) then
+				return FB_ERRMSG_CASTDERIVEDPTRFROMINCOMPATIBLE
 			end if
-		End If
-	End If
+		elseif( (symbGetUDTBaseLevel( expr.subtype, to_subtype ) = 0) andalso _
+		        (symbGetUDTBaseLevel( to_subtype, expr.subtype ) = 0) ) then
+			return FB_ERRMSG_CASTDERIVEDPTRFROMUNRELATED
+		end if
+	elseif( source_udt andalso (expr.subtype->udt.base <> NULL) ) then
+		if( target_udt = FALSE ) then
+			if( typeGetDtOnly( to_dtype ) <> FB_DATATYPE_VOID ) then
+				return FB_ERRMSG_CASTDERIVEDPTRTOINCOMPATIBLE
+			end if
+		elseif( (symbGetUDTBaseLevel( to_subtype, expr.subtype ) = 0) andalso _
+		        (symbGetUDTBaseLevel( expr.subtype, to_subtype ) = 0) ) then
+			return FB_ERRMSG_CASTDERIVEDPTRTOUNRELATED
+		end if
+	end if
 
 end function
 
@@ -266,6 +255,7 @@ function astCheckCONV _
 	dim as integer ldtype = any
 
 	function = FALSE
+	if( l = NULL ) then exit function
 
 	ldtype = astGetFullType( l )
 
@@ -285,7 +275,7 @@ function astCheckCONV _
 	end if
 
 	'' check pointers
-	if( hCheckPtr( to_dtype, to_subtype, ldtype, l, 0 ) <> FB_ERRMSG_OK ) then
+	if( hCheckPtr( to_dtype, to_subtype, ldtype, *l, 0 ) <> FB_ERRMSG_OK ) then
 		exit function
 	end if
 
@@ -345,10 +335,11 @@ function astTryOvlStringCONV( byref expr as ASTNODE ptr ) as integer
 	dim as FB_ERRMSG err_num = any
 	dim as integer dtype = any
 
-	assert( expr )
+	if( expr = NULL ) then return FALSE
 
 	if( astGetDataType( expr ) = FB_DATATYPE_STRUCT ) then
 		sym = astGetSubType( expr )
+		if( sym = NULL ) then return FALSE
 
 		if( symbGetUdtIsZstring( sym ) ) then
 			dtype = FB_DATATYPE_CHAR
@@ -380,12 +371,12 @@ private function hCheckSameTypeCONV _
 	( _
 		byval to_dtype as integer, _
 		byval to_subtype as FBSYMBOL ptr, _
-		byval l as ASTNODE ptr, _
+		byref l as ASTNODE, _
 		byval options as AST_CONVOPT, _
 		byref result as ASTNODE ptr _
 	) as integer
 
-	dim as integer ldtype = astGetFullType( l )
+	dim as integer ldtype = l.dtype
 	function = FALSE
 
 	if( typeGetDtAndPtrOnly( ldtype ) <> typeGetDtAndPtrOnly( to_dtype ) ) then
@@ -397,21 +388,21 @@ private function hCheckSameTypeCONV _
 		exit function
 	end if
 
-	if( l->subtype <> to_subtype ) then
+	if( l.subtype <> to_subtype ) then
 		exit function
 	end if
 
 	'' Only CONST bits changed?
 	if( typeGetConstMask( ldtype ) <> typeGetConstMask( to_dtype ) ) then
 		'' CONST node? Evaluate at compile-time
-		if( astIsCONST( l ) ) then
-			astSetType( l, to_dtype, to_subtype )
-			result = l
+		if( astIsCONST( @l ) ) then
+			astSetType( @l, to_dtype, to_subtype )
+			result = @l
 		else
 			'' Otherwise, add a CONV node to represent the changed CONST bits
 			'' to the expression parser
 			result = astNewNode( AST_NODECLASS_CONV, to_dtype, to_subtype )
-			result->l = l
+			result->l = @l
 
 			result->cast.doconv = FALSE
 			result->cast.do_convfd2fs = FALSE
@@ -427,7 +418,7 @@ private function hCheckSameTypeCONV _
 			end if
 		end if
 	else
-		result = l
+		result = @l
 	end if
 
 	function = TRUE
@@ -437,11 +428,11 @@ end function
 '':::::
 private sub hCheckPtrConstCONV _
 	( _
-		byval n as ASTNODE ptr, _
+		byref n as ASTNODE, _
 		byval to_dtype as integer, _
 		byval to_subtype as FBSYMBOL ptr, _
 		byval ldtype as integer, _
-		byval l as ASTNODE ptr, _
+		byval lsubtype as FBSYMBOL ptr, _
 		byval options as AST_CONVOPT _
 	)
 
@@ -455,14 +446,14 @@ private sub hCheckPtrConstCONV _
 		exit sub
 	end if
 
-	n->cast.convconst = ( symbCheckConstAssign( to_dtype, ldtype, to_subtype, l->subtype, , , wrnmsg ) = FALSE )
+	n.cast.convconst = ( symbCheckConstAssign( to_dtype, ldtype, to_subtype, lsubtype, , , wrnmsg ) = FALSE )
 
 	'' -w funcptr  -w constness
 	''    no           no          don't warn anything
 	''    yes          yes         warn everything
 	''    yes          no          warn if wrnmsg<>0
 	''    no           yes         warn everything (-w constness implies -w funcptr)
-	if( n->cast.convconst = FALSE ) then
+	if( n.cast.convconst = FALSE ) then
 		exit sub
 	end if
 
@@ -500,7 +491,7 @@ private function hConvNeedsConversion _
 		case FB_DATATYPE_STRUCT '', FB_DATATYPE_CLASS
 			function = FALSE
 		case else
-			if( (ldtype = FB_DATATYPE_BOOLEAN) or (to_dtype = FB_DATATYPE_BOOLEAN) ) then
+			if( (ldtype = FB_DATATYPE_BOOLEAN) orelse (to_dtype = FB_DATATYPE_BOOLEAN) ) then
 				function = (ldtype <> to_dtype)
 			else
 				function = (typeGetSize( ldtype ) <> typeGetSize( to_dtype ))
@@ -545,8 +536,11 @@ function astNewCONV _
 		return NULL
 	end if
 
+	'' A nested conversion may have already diagnosed the missing operand.
+	if( l = NULL ) then return NULL
+
 	'' same type?
-	if( hCheckSameTypeCONV( to_dtype, to_subtype, l, options, n ) ) then
+	if( hCheckSameTypeCONV( to_dtype, to_subtype, *l, options, n ) ) then
 		return n
 	end if
 
@@ -561,7 +555,7 @@ function astNewCONV _
 
 	if( typeGetDtAndPtrOnly( to_dtype ) = FB_DATATYPE_USTRING ) then
 		return rtlToUstr( l )
-	elseif( typeGetDtAndPtrOnly( to_dtype ) = FB_DATATYPE_STRING and _
+	elseif( typeGetDtAndPtrOnly( to_dtype ) = FB_DATATYPE_STRING andalso _
 	        typeGetDtAndPtrOnly( ldtype ) = FB_DATATYPE_USTRING ) then
 		return rtlUStrToBytes( l )
 	end if
@@ -569,6 +563,7 @@ function astNewCONV _
 	'' UDT? check if it is z|wstring?
 	if( typeGet( ldtype ) = FB_DATATYPE_STRUCT ) then
 		dim as FBSYMBOL ptr subtype = astGetSubtype( l )
+		if( subtype = NULL ) then return NULL
 
 		if( symbGetUdtIsZstring( subtype ) or symbGetUdtIsWstring( subtype ) ) then
 			dim as FBSYMBOL ptr proc = NULL
@@ -673,7 +668,7 @@ function astNewCONV _
 
 	if( (options and AST_CONVOPT_DONTCHKPTR) = 0 ) then
 		'' check pointers
-		errmsg = hCheckPtr( to_dtype, to_subtype, ldtype, l, options )
+		errmsg = hCheckPtr( to_dtype, to_subtype, ldtype, *l, options )
 		if( errmsg <> FB_ERRMSG_OK ) then
 			if( perrmsg ) then
 				*perrmsg = errmsg
@@ -709,7 +704,7 @@ function astNewCONV _
 		astCheckConst( to_dtype, l )
 		if( (typeGetSizeType( to_dtype ) <> FB_SIZETYPE_INT128) and _
 		    (typeGetSizeType( to_dtype ) <> FB_SIZETYPE_UINT128) ) then
-			hConstConv( to_dtype, l )
+			hConstConv( to_dtype, *l )
 
 			l->dtype = to_dtype
 			l->subtype = to_subtype
@@ -766,7 +761,7 @@ function astNewCONV _
 	n->cast.convconst = FALSE
 
 	'' Discarding/changing const qualifier bits ?
-	hCheckPtrConstCONV( n, to_dtype, to_subtype, ldtype, l, options )
+	hCheckPtrConstCONV( *n, to_dtype, to_subtype, ldtype, l->subtype, options )
 
 	if( env.clopt.backend = FB_BACKEND_GAS ) then
 		if( doconv ) then
@@ -777,7 +772,7 @@ function astNewCONV _
 		end if
 	end if
 
-	function = n
+	return n
 
 end function
 
@@ -807,6 +802,7 @@ sub astUpdateCONVFD2FS _
 		byval is_expr as integer _
 	)
 
+	if( n = NULL ) then exit sub
 	assert( n->class = AST_NODECLASS_CONV )
 
 	'' only when converting DOUBLE to SINGLE
@@ -831,7 +827,7 @@ sub astUpdateCONVFD2FS _
 
 	'' everything >= 4 bytes, assuming that 4 byte integers can hold values
 	'' that still are too big for SINGLE
-	n->cast.do_convfd2fs = (typeGetSize( to_dtype ) >= 4)
+	n->cast.do_convfd2fs = (typeGetSize( to_dtype ) >= sizeof( single ))
 
 	'' to SINGLE itself? no need to do anything then, except if it's on
 	'' the FPU stack, and won't be automatically truncated because of that.
@@ -844,13 +840,13 @@ end sub
 '':::::
 function astLoadCONV _
 	( _
-		byval n as ASTNODE ptr _
+		byref n as ASTNODE _
 	) as IRVREG ptr
 
 	dim as ASTNODE ptr l = any
 	dim as IRVREG ptr vs = any, vr = NULL
 
-	l = n->l
+	l = n.l
 
 	if( l = NULL ) then
 		return NULL
@@ -858,7 +854,7 @@ function astLoadCONV _
 
 	vs = astLoad( l )
 
-	'' n->cast
+	'' n.cast
 	'' doconv convconst    do_convfd2fs
 	'' false  false        n/a           same size
 	'' false  true         n/a           same size - different const qualifiers, doesn't matter now
@@ -867,13 +863,18 @@ function astLoadCONV _
 	'' true   true         n/a           different sizes  - different const qualifiers, doesn't matter now
 
 	if( ast.doemit ) then
-		vs->vector = n->vector
-		if( n->cast.doconv ) then
-			vr = irAllocVreg( astGetFullType( n ), n->subtype )
-			vr->vector = n->vector
+		if( vs = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			astDelNode( l )
+			return NULL
+		end if
+		vs->vector = n.vector
+		if( n.cast.doconv ) then
+			vr = irAllocVreg( n.dtype, n.subtype )
+			vr->vector = n.vector
 			irEmitConvert( vr, vs )
 
-			if( n->cast.do_convfd2fs ) then
+			if( n.cast.do_convfd2fs ) then
 				'' converting DOUBLE to SINGLE?
 				if( vs->dtype = FB_DATATYPE_DOUBLE ) then
 					if( vr->dtype = FB_DATATYPE_SINGLE ) then
@@ -886,59 +887,53 @@ function astLoadCONV _
 			end if
 		else
 			vr = vs
-			irSetVregDataType( vr, astGetFullType( n ), n->subtype )
+			irSetVregDataType( vr, n.dtype, n.subtype )
 		end if
 	end if
 
 	astDelNode( l )
 
-	function = vr
+	return vr
 
 end function
 
 function astSkipConstCASTs( byval n as ASTNODE ptr ) as ASTNODE ptr
-	function = n
-	if( n->class = AST_NODECLASS_CONV ) then
-		if( n->cast.doconv = FALSE ) then
-			function = n->l
-		end if
-	end if
+	if( n = NULL ) then return NULL
+	if( (n->class = AST_NODECLASS_CONV) andalso (n->cast.doconv = FALSE) ) then return n->l
+	return n
 end function
 
 function astSkipNoConvCAST( byval n as ASTNODE ptr ) as ASTNODE ptr
-	function = n
-	if( n->class = AST_NODECLASS_CONV ) then
-		if( n->cast.doconv = FALSE and n->cast.convconst = FALSE ) then
-			function = n->l
-		end if
-	end if
+	if( n = NULL ) then return NULL
+	if( n->class <> AST_NODECLASS_CONV ) then return n
+	if( n->cast.doconv orelse n->cast.convconst ) then return n
+	return n->l
 end function
 
 function astRemoveNoConvCAST( byval n as ASTNODE ptr ) as ASTNODE ptr
-	function = n
-	if( n->class = AST_NODECLASS_CONV ) then
-		if( n->cast.doconv = FALSE and n->cast.convconst = FALSE ) then
-			function = n->l
-			n->l = NULL
-			astDelTree( n )
-		end if
-	end if
+	'' Use the same test as the non-destructive walk. The caller takes
+	'' the child, so release just the conversion node.
+	var operand = astSkipNoConvCAST( n )
+	if( operand <> n ) then astDelNode( n )
+	return operand
 end function
 
 function astSkipCASTs( byval n as ASTNODE ptr ) as ASTNODE ptr
-	while( n->class = AST_NODECLASS_CONV )
+	while( n <> NULL )
+		if( n->class <> AST_NODECLASS_CONV ) then exit while
 		n = n->l
 	wend
-	function = n
+	return n
 end function
 
 function astRemoveCASTs( byval n as ASTNODE ptr ) as ASTNODE ptr
-	while( n->class = AST_NODECLASS_CONV )
+	while( n <> NULL )
+		if( n->class <> AST_NODECLASS_CONV ) then exit while
 		var l = n->l
 		astDelNode( n )
 		n = l
 	wend
-	function = n
+	return n
 end function
 
 '' end of ast/nodes/ast-node-conv.bas

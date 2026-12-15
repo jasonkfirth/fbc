@@ -197,7 +197,7 @@ The maintained source entry points available under `OMA` can be frozen and
 cross-built together:
 
 ```sh
-python3 build_scripts/amiga-build-oma-games.py --output out/amiga/oma --jobs 4
+python3 local_build_scripts/amiga-build-oma-games.py --output out/amiga/oma --jobs 4
 ```
 
 The builder defaults to optimized ordinary runtime builds. Duel uses `-mt`

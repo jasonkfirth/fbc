@@ -24,6 +24,7 @@
 
 #include <sys/types.h>
 
+/* Return XPAD_STATUS_* so callers can preserve disconnected-slot state. */
 int fb_hGfxOpenbsdGetJoystickState(int id,
                                    ssize_t *buttons,
                                    float *a1, float *a2,

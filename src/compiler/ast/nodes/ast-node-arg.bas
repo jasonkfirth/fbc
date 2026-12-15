@@ -139,31 +139,48 @@ private function hCheckArgForStringParam _
 
 	dim as integer argdtype = any, copyback = any
 
+	if( parent = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	if( parent->sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	if( param = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	if( arg = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+
 	argdtype = astGetDatatype( arg )
 
 	'' Crossing the STRING/USTRING boundary requires a copy. A user BYREF
 	'' procedure may write arbitrary bytes; copying back through assignment
 	'' validates UTF-8 while preserving the caller's variable semantics.
 	var paramdtype = typeGetDtAndPtrOnly( symbGetType( param ) )
-	if( parent->call.isrtl and paramdtype = FB_DATATYPE_STRING and _
+	if( parent->call.isrtl andalso paramdtype = FB_DATATYPE_STRING andalso _
 	    (parent->sym->stats and FB_SYMBSTATS_UTF8ARGS) ) then
 		if( argdtype = FB_DATATYPE_WCHAR ) then
 			if( typeIsConst( symbGetFullType( param ) ) ) then return rtlToUstr( arg )
 			copyback = (not astIsConstant( arg )) and astCanTakeAddrOf( arg )
 			return hAllocTempString( parent, arg, copyback, FB_DATATYPE_USTRING )
-		elseif( argdtype = FB_DATATYPE_USTRING and not typeIsConst( symbGetFullType( param ) ) ) then
+		elseif( argdtype = FB_DATATYPE_USTRING andalso not typeIsConst( symbGetFullType( param ) ) ) then
 			copyback = (not astIsConstant( arg )) and astCanTakeAddrOf( arg )
 			return hAllocTempString( parent, arg, copyback, FB_DATATYPE_STRING )
 		end if
 	end if
 
-	if( paramdtype = FB_DATATYPE_USTRING and argdtype <> FB_DATATYPE_USTRING ) then
+	if( paramdtype = FB_DATATYPE_USTRING andalso argdtype <> FB_DATATYPE_USTRING ) then
 		if( parent->call.isrtl ) then return rtlToUstr( arg )
 		copyback = (symbGetParamMode( param ) = FB_PARAMMODE_BYREF) and _
 		           (not typeIsConst( symbGetFullType( param ) )) and _
 		           (not astIsConstant( arg )) and astCanTakeAddrOf( arg )
 		return hAllocTempString( parent, arg, copyback, FB_DATATYPE_USTRING )
-	elseif( paramdtype = FB_DATATYPE_STRING and argdtype = FB_DATATYPE_USTRING and _
+	elseif( paramdtype = FB_DATATYPE_STRING andalso argdtype = FB_DATATYPE_USTRING andalso _
 	        parent->call.isrtl = FALSE ) then
 		copyback = (symbGetParamMode( param ) = FB_PARAMMODE_BYREF) and _
 		           (not typeIsConst( symbGetFullType( param ) )) and _
@@ -171,9 +188,9 @@ private function hCheckArgForStringParam _
 		return hAllocTempString( parent, arg, copyback, FB_DATATYPE_STRING )
 	end if
 
-	if( parent->call.isrtl and argdtype = FB_DATATYPE_USTRING and _
-	    symbGetParamMode( param ) = FB_PARAMMODE_BYREF and _
-	    not typeIsConst( symbGetFullType( param ) ) and astIsCALL( arg ) ) then
+	if( parent->call.isrtl andalso argdtype = FB_DATATYPE_USTRING andalso _
+	    symbGetParamMode( param ) = FB_PARAMMODE_BYREF andalso _
+	    not typeIsConst( symbGetFullType( param ) ) andalso astIsCALL( arg ) ) then
 		'' A writable temporary needs a variable with a tracked destructor.
 		'' Read-only runtime arguments keep the normal consume-on-call path.
 		return hAllocTempString( parent, arg, FALSE, FB_DATATYPE_USTRING )
@@ -283,13 +300,13 @@ private function hCheckArgForStringParam _
 	end if
 
 	'' Copy arg to temp STRING, then pass that temp
-	function = hAllocTempString( parent, arg, copyback )
+	return hAllocTempString( parent, arg, copyback )
 end function
 
 private sub hStrArgToStrPtrParam _
 	( _
 		byval parent as ASTNODE ptr, _
-		byval n as ASTNODE ptr, _
+		byref n as ASTNODE, _
 		byval checkrtl as integer _
 	)
 
@@ -300,44 +317,44 @@ private sub hStrArgToStrPtrParam _
 		end if
 	end if
 
-	select case( astGetDatatype( n->l ) )
+	select case( astGetDatatype( n.l ) )
 	case FB_DATATYPE_STRING, FB_DATATYPE_USTRING
 		'' If it's a STRING function result, copy to temp STRING so
 		'' that the result is automatically freed later.
-		if( astIsCALL( n->l ) ) then
-			n->l = hAllocTempString( parent, n->l, FALSE )
+		if( astIsCALL( n.l ) ) then
+			n.l = hAllocTempString( parent, n.l, FALSE )
 		end if
 
 		'' *cast( [const] zstring const ptr ptr, @expr )
 		'' Don't worry about preserving CONST bits, astNewARG() should have checked.
-		n->l = astBuildStrPtr( n->l )
+		n.l = astBuildStrPtr( n.l )
 
 	case FB_DATATYPE_FIXSTR
-		assert( astIsCALL( n->l ) = FALSE )
+		assert( astIsCALL( n.l ) = FALSE )
 
-		n->l = astNewCONV( typeAddrOf( FB_DATATYPE_CHAR ), NULL, astNewADDROF( n->l ) )
+		n.l = astNewCONV( typeAddrOf( FB_DATATYPE_CHAR ), NULL, astNewADDROF( n.l ) )
 
 	case FB_DATATYPE_CHAR
-		n->l = astNewADDROF( n->l )
+		n.l = astNewADDROF( n.l )
 
 	case FB_DATATYPE_WCHAR
 		'' If it's a WSTRING function result, copy to temp WSTRING so
 		'' that the result is automatically freed later.
-		if( astIsCALL( n->l ) ) then
-			n->l = hAllocTempWstrPtr( n->l )
+		if( astIsCALL( n.l ) ) then
+			n.l = hAllocTempWstrPtr( n.l )
 		else
-			n->l = astNewADDROF( n->l )
+			n.l = astNewADDROF( n.l )
 		end if
 
 	end select
 end sub
 
-sub hBuildByrefArg( byval param as FBSYMBOL ptr, byval n as ASTNODE ptr )
-	n->l = astNewADDROF( astRemoveNoConvCAST( n->l ) )
+private sub hBuildByrefArg( byref param as FBSYMBOL, byref n as ASTNODE )
+	n.l = astNewADDROF( astRemoveNoConvCAST( n.l ) )
 	'' Don't warn on CONST qualifier changes, astNewARG() should have checked
-	n->l = astNewCONV( typeAddrOf( symbGetFullType( param ) ), symbGetSubtype( param ), n->l, AST_CONVOPT_DONTWARNCONST )
-	assert( n->l )
-	n->arg.mode = FB_PARAMMODE_BYVAL
+	n.l = astNewCONV( typeAddrOf( symbGetFullType( @param ) ), symbGetSubtype( @param ), n.l, AST_CONVOPT_DONTWARNCONST )
+	assert( n.l )
+	n.arg.mode = FB_PARAMMODE_BYVAL
 end sub
 
 private function hByrefArgNeedsTemp( byval tree as ASTNODE ptr ) as integer
@@ -363,8 +380,8 @@ end function
 
 private sub hCheckByrefParam _
 	( _
-		byval param as FBSYMBOL ptr, _
-		byval n as ASTNODE ptr, _
+		byref param as FBSYMBOL, _
+		byref n as ASTNODE, _
 		byval is_byref_void as boolean _
 	)
 
@@ -375,7 +392,7 @@ private sub hCheckByrefParam _
 	'' generating the final AST because CONST no longer affects code generation.
 	'' Parser-stage checks that must preserve a CONST conversion must not use it.
 	'' Using it here fixes the crash reported in sf.net bug #910.
-	t = astSkipConstCASTs( n->l )
+	t = astSkipConstCASTs( n.l )
 
 	'' If it's a CALL returning a STRING, it actually returns a pointer,
 	'' which can be passed to the BYREF param as-is
@@ -392,7 +409,7 @@ private sub hCheckByrefParam _
 	'' BOPs, CONSTs, etc.) we have to create a temp var to hold the arg's
 	'' value and then pass the temp var byref.
 	if( hByrefArgNeedsTemp(t) ) then
-		assert( param->class = FB_SYMBCLASS_PARAM )
+		assert( param.class = FB_SYMBCLASS_PARAM )
 
 		''
 		'' Show warning for suspicious cases where using the temp var was probably not intended.
@@ -422,18 +439,18 @@ private sub hCheckByrefParam _
 		'' The temporary is a fresh pointer slot, not an alias of caller
 		'' storage. Apply safe value qualification before taking its address,
 		'' so the C ABI does not need an incompatible pointer-to-pointer cast.
-		dim as integer temp_dtype = n->l->dtype
+		dim as integer temp_dtype = n.l->dtype
 		if( (is_byref_void = FALSE) andalso typeIsPtr(temp_dtype) andalso _
-		    (n->l->subtype = symbGetSubtype(param)) ) then
-			var param_dtype = symbGetFullType(param)
+		    (n.l->subtype = symbGetSubtype(@param)) ) then
+			var param_dtype = symbGetFullType(@param)
 			if( typeGetDtAndPtrOnly(temp_dtype) = typeGetDtAndPtrOnly(param_dtype) andalso _
 			    symbHasUnsafeConstAddition(param_dtype, temp_dtype) = FALSE ) then
 				temp_dtype = param_dtype
 			end if
 		end if
-		n->l = astNewASSIGN( _
-			astNewVAR( symbAddTempVar( temp_dtype, n->l->subtype ) ), _
-			n->l, _
+		n.l = astNewASSIGN( _
+			astNewVAR( symbAddTempVar( temp_dtype, n.l->subtype ) ), _
+			n.l, _
 			AST_OPOPT_DONTCHKPTR or AST_OPOPT_ISINI )
 	end if
 
@@ -457,9 +474,9 @@ end function
 
 private function hCheckByDescParam _
 	( _
-		byval parent as ASTNODE ptr, _
-		byval param as FBSYMBOL ptr, _
-		byval n as ASTNODE ptr _
+		byref parent as ASTNODE, _
+		byref param as FBSYMBOL, _
+		byref n as ASTNODE _
 	) as integer
 
 	dim as ASTNODE ptr desc_tree = any, l = any
@@ -469,19 +486,20 @@ private function hCheckByDescParam _
 	function = FALSE
 
 	'' is arg a pointer?
-	if( n->arg.mode = FB_PARAMMODE_BYVAL ) then
-		return (symbIsByvalArray( param ) = FALSE)
+	if( n.arg.mode = FB_PARAMMODE_BYVAL ) then
+		return (symbIsByvalArray( @param ) = FALSE)
 	end if
 
 	'' for a non-indexed array reference, perform the checks
 	'' on the non-indexed variable / field instead of the
 	'' non-indexed array node (AST_NODECLASS_ARRAY, indexed = FALSE)
-	if( astIsNIDXARRAY( n->l ) ) then
-		l = n->l->l
+	if( astIsNIDXARRAY( n.l ) ) then
+		l = n.l->l
 	else
-		l = n->l
+		l = n.l
 	end if
 
+	if( l = NULL ) then exit function
 	arg_dtype = astGetDatatype( l )
 
 	s = astGetSymbol( l )
@@ -491,21 +509,21 @@ private function hCheckByDescParam _
 
 	'' The descriptor must describe storage with exactly the element
 	'' representation the callee will copy and eventually destroy.
-	if( symbIsByvalArray( param ) ) then
-		if( n->arg.mode <> FB_PARAMMODE_BYDESC orelse _
-		    typeUnsetIsConst( astGetFullType( l ) ) <> typeUnsetIsConst( symbGetFullType( param ) ) orelse _
-		    astGetSubtype( l ) <> symbGetSubtype( param ) orelse _
-		    (typeIsConst( astGetFullType( l ) ) andalso symbByvalArrayNeedsMutableSource( param )) ) then
+	if( symbIsByvalArray( @param ) ) then
+		if( n.arg.mode <> FB_PARAMMODE_BYDESC orelse _
+		    typeUnsetIsConst( astGetFullType( l ) ) <> typeUnsetIsConst( symbGetFullType( @param ) ) orelse _
+		    astGetSubtype( l ) <> symbGetSubtype( @param ) orelse _
+		    (typeIsConst( astGetFullType( l ) ) andalso symbByvalArrayNeedsMutableSource( @param )) ) then
 			exit function
 		end if
 	end if
 
 	'' same type? (don't check if it's a rtl proc, or a forward call)
-	sym_dtype = symbGetType( param )
-	if( symbParamWasDeclaredAsAny( param ) ) then
+	sym_dtype = symbGetType( @param )
+	if( symbParamWasDeclaredAsAny( @param ) ) then
 		sym_dtype = FB_DATATYPE_VOID
 	end if
-	if( (parent->call.isrtl = FALSE) and (sym_dtype <> FB_DATATYPE_VOID) ) then
+	if( (parent.call.isrtl = FALSE) andalso (sym_dtype <> FB_DATATYPE_VOID) ) then
 		if( (typeGetClass( arg_dtype ) <> typeGetClass( sym_dtype )) or _
 			(typeGetSize( arg_dtype ) <> typeGetSize( sym_dtype )) ) then
 			exit function
@@ -513,8 +531,8 @@ private function hCheckByDescParam _
 	end if
 
 	'' both UDT?
-	if( (sym_dtype = FB_DATATYPE_STRUCT) and (arg_dtype = FB_DATATYPE_STRUCT) ) then
-		if( l->subtype <> symbGetSubtype( param ) ) then
+	if( (sym_dtype = FB_DATATYPE_STRUCT) andalso (arg_dtype = FB_DATATYPE_STRUCT) ) then
+		if( l->subtype <> symbGetSubtype( @param ) ) then
 			errReport( FB_ERRMSG_PARAMTYPEMISMATCHAT )
 			exit function
 		end if
@@ -525,7 +543,7 @@ private function hCheckByDescParam _
 
 		'' BYDESC param passed to BYDESC param?
 		if( symbIsParamVarByDesc( s ) ) then
-			if( hCheckBydescDimensions( param, s ) = FALSE ) then
+			if( hCheckBydescDimensions( @param, s ) = FALSE ) then
 				exit function
 			end if
 
@@ -534,9 +552,9 @@ private function hCheckByDescParam _
 			assert( symbIsStruct( s->var_.array.desctype ) and symbIsDescriptor( s->var_.array.desctype ) )
 			astSetType( l, typeAddrOf( FB_DATATYPE_STRUCT ), s->var_.array.desctype )
 
-			if( astIsNIDXARRAY( n->l ) ) then
-				astDelNode( n->l )
-				n->l = l
+			if( astIsNIDXARRAY( n.l ) ) then
+				astDelNode( n.l )
+				n.l = l
 			end if
 
 			return TRUE
@@ -547,12 +565,12 @@ private function hCheckByDescParam _
 		'' ellipsis)
 		desc = symbGetArrayDescriptor( s )
 		if( desc ) then
-			if( hCheckBydescDimensions( param, s ) = FALSE ) then
+			if( hCheckBydescDimensions( @param, s ) = FALSE ) then
 				exit function
 			end if
 
-			astDelTree( n->l )
-			n->l = astNewADDROF( astNewVAR( desc ) )
+			astDelTree( n.l )
+			n.l = astNewADDROF( astNewVAR( desc ) )
 			return TRUE
 		end if
 
@@ -560,7 +578,7 @@ private function hCheckByDescParam _
 		assert( symbIsField( s ) )
 
 		if( symbIsDynamic( s ) ) then
-			if( hCheckBydescDimensions( param, s ) = FALSE ) then
+			if( hCheckBydescDimensions( @param, s ) = FALSE ) then
 				exit function
 			end if
 
@@ -575,30 +593,30 @@ private function hCheckByDescParam _
 			desc = symbGetArrayDescriptor( s )
 			astSetType( l, symbGetFullType( desc ), symbGetSubtype( desc ) )
 
-			if( astIsNIDXARRAY( n->l ) ) then
-				astDelNode( n->l )
+			if( astIsNIDXARRAY( n.l ) ) then
+				astDelNode( n.l )
 			end if
 
 			'' + the implicit ADDROF
 			l = astNewADDROF( l )
-			n->l = l
+			n.l = l
 			return TRUE
 
 		elseif( symbGetArrayDimensions( s ) > 0 ) then
-			if( hCheckBydescDimensions( param, s ) = FALSE ) then
+			if( hCheckBydescDimensions( @param, s ) = FALSE ) then
 				exit function
 			end if
 
-			if( astIsNIDXARRAY( n->l ) = FALSE ) then
+			if( astIsNIDXARRAY( n.l ) = FALSE ) then
 				return FALSE
 			end if
 
-			astDelNode( n->l )
+			astDelNode( n.l )
 
 			'' Static array field: Create a temp array descriptor
 			desc = hAllocTempArrayDesc( s, l, desc_tree )
 			l = astNewLINK( astNewADDROF( astNewVAR( desc ) ), desc_tree, AST_LINK_RETURN_LEFT )
-			n->l = l
+			n.l = l
 			return TRUE
 		end if
 	end if
@@ -608,10 +626,10 @@ end function
 private function hCheckVarargParam _
 	( _
 		byval parent as ASTNODE ptr, _
-		byval n as ASTNODE ptr _
+		byref n as ASTNODE _
 	) as integer
 
-	dim as integer arg_dtype = astGetDatatype( n->l )
+	dim as integer arg_dtype = astGetDatatype( n.l )
 
 	select case as const typeGetClass( arg_dtype )
 	'' var-len string? check..
@@ -633,43 +651,43 @@ private function hCheckVarargParam _
 				'' Keeping that operand type lets its format checker retain the
 				'' original unsigned range. Explicit source LONG casts already
 				'' have LONG type here and keep their own format diagnostics.
-				if( ((env.clopt.backend = FB_BACKEND_GCC) or (env.clopt.backend = FB_BACKEND_CLANG)) and _
-				    ((arg_dtype = FB_DATATYPE_UBYTE) or (arg_dtype = FB_DATATYPE_USHORT)) ) then
+				if( ((env.clopt.backend = FB_BACKEND_GCC) orelse (env.clopt.backend = FB_BACKEND_CLANG)) andalso _
+				    ((arg_dtype = FB_DATATYPE_UBYTE) orelse (arg_dtype = FB_DATATYPE_USHORT)) ) then
 					return TRUE
 				end if
-				n->l = astNewCONV( FB_DATATYPE_LONG, NULL, n->l )
+				n.l = astNewCONV( FB_DATATYPE_LONG, NULL, n.l )
 			end if
 		end select
 
 	case FB_DATACLASS_FPOINT
 		'' float? convert it to double (C ABI)
 		if( arg_dtype = FB_DATATYPE_SINGLE ) then
-			n->l = astNewCONV( FB_DATATYPE_DOUBLE, NULL, n->l )
+			n.l = astNewCONV( FB_DATATYPE_DOUBLE, NULL, n.l )
 		end if
 
 	case FB_DATACLASS_UDT
 		'' C variadic arguments may carry aggregates by value. Their layout and
 		'' register classification are preserved by the selected call backend.
 		'' The GAS32 stack emitter needs the aggregate byte count to copy it.
-		n->arg.lgt = symbGetSizeOf( astGetSubType( n->l ) )
+		n.arg.lgt = symbGetSizeOf( astGetSubType( n.l ) )
 
 	case else
 		errReport( FB_ERRMSG_PARAMTYPEMISMATCHAT )
 		return FALSE
 	end select
 
-	function = TRUE
+	return TRUE
 
 end function
 
 private sub hCheckVoidParam _
 	( _
 		byval parent as ASTNODE ptr, _
-		byval param as FBSYMBOL ptr, _
-		byval n as ASTNODE ptr _
+		byref param as FBSYMBOL, _
+		byref n as ASTNODE _
 	)
 
-	if( n->arg.mode = FB_PARAMMODE_BYVAL ) then
+	if( n.arg.mode = FB_PARAMMODE_BYVAL ) then
 		'' check strings passed BYVAL
 		hStrArgToStrPtrParam( parent, n, FALSE )
 		return
@@ -677,7 +695,7 @@ private sub hCheckVoidParam _
 
 	'' another quirk: constants, pass byval even if BYVAL wasn't given
 	if( env.clopt.lang <> FB_LANG_QB ) then
-		if( astIsCONST( n->l ) or astIsOFFSET( n->l ) ) then
+		if( astIsCONST( n.l ) or astIsOFFSET( n.l ) ) then
 			return
 		end if
 	end if
@@ -690,11 +708,11 @@ end sub
 private function hCheckStrParam _
 	( _
 		byval parent as ASTNODE ptr, _
-		byval param as FBSYMBOL ptr, _
-		byval n as ASTNODE ptr _
+		byref param as FBSYMBOL, _
+		byref n as ASTNODE _
 	) as integer
 
-	dim as integer argdtype = astGetDatatype( n->l )
+	dim as integer argdtype = astGetDatatype( n.l )
 
 	'' check arg type
 	select case as const( argdtype )
@@ -711,19 +729,19 @@ private function hCheckStrParam _
 		return FALSE
 	end select
 
-	n->l = hCheckArgForStringParam( parent, param, n->l )
+	n.l = hCheckArgForStringParam( parent, @param, n.l )
 	'' A redeclared runtime helper can reject the descriptor conversion.
 	'' Preserve that failure before inspecting or taking the argument address.
-	if( n->l = NULL ) then
+	if( n.l = NULL ) then
 		return FALSE
 	end if
 
-	select case( symbGetParamMode( param ) )
+	select case( symbGetParamMode( @param ) )
 	'' BYREF AS STRING? Do the implicit address-of
 	case FB_PARAMMODE_BYREF
 		'' Unless it's a STRING function result, then it already is a
 		'' pointer implicitly
-		if( astIsCALL( n->l ) = FALSE ) then
+		if( astIsCALL( n.l ) = FALSE ) then
 			hBuildByrefArg( param, n )
 		end if
 	'' BYVAL AS STRING? Ditto (STRINGs are non-trivial, so a temp copy is
@@ -736,20 +754,20 @@ private function hCheckStrParam _
 		return FALSE
 	end select
 
-	function = TRUE
+	return TRUE
 end function
 
-private sub hByteByByte( byval param as FBSYMBOL ptr, byval n as ASTNODE ptr )
+private sub hByteByByte( byref param as FBSYMBOL, byref n as ASTNODE )
 	'' UDT in memory, push byte-by-byte, by setting ASTNODE.arg.lgt,
 	'' telling irEmitPUSHARG() to push this arg to stack byte-by-byte.
 	'' Note: No rounding, to prevent overruns in the ASM
-	n->arg.lgt = symbGetSizeOf( symbGetSubtype( param ) )
+	n.arg.lgt = symbGetSizeOf( symbGetSubtype( @param ) )
 end sub
 
 private sub hUDTPassByval _
 	( _
-		byval param as FBSYMBOL ptr, _
-		byval n as ASTNODE ptr, _
+		byref param as FBSYMBOL, _
+		byref n as ASTNODE, _
 		byval semantic_source_range as AST_SEMANTIC_SOURCE_RANGE ptr _
 	)
 
@@ -757,23 +775,23 @@ private sub hUDTPassByval _
 	dim as ASTNODE ptr t = any
 	dim as integer is_ctorcall = any
 
-	t = astSkipNoConvCAST( n->l )
+	t = astSkipNoConvCAST( n.l )
 
 	'' no dtor, copy-ctor or virtual members?
-	if( symbCompIsTrivial( symbGetSubtype( param ) ) ) then
+	if( symbCompIsTrivial( symbGetSubtype( @param ) ) ) then
 		if( astIsCALL( t ) ) then
-			n->l = astRemoveNoConvCAST( n->l )
-			assert( astIsCALL( n->l ) )
-			if( symbProcReturnsOnStack( n->l->sym ) orElse _
-			    symbIsGAS32CLongDoubleCAbiResult( n->l->sym ) ) then
+			n.l = astRemoveNoConvCAST( n.l )
+			assert( astIsCALL( n.l ) )
+			if( symbProcReturnsOnStack( n.l->sym ) orElse _
+			    symbIsGAS32CLongDoubleCAbiResult( n.l->sym ) ) then
 				'' Copy from the caller-owned result slot.
-				n->l = astBuildCallResultVar( n->l )
+				n.l = astBuildCallResultVar( n.l )
 				hByteByByte( param, n )
 			else
-				assert( symbIsReturnByRef( n->l->sym ) = FALSE )
+				assert( symbIsReturnByRef( n.l->sym ) = FALSE )
 				'' CALL with result in registers, patch the type
-				astSetType( n->l, symbGetProcRealType( n->l->sym ), _
-						symbGetProcRealSubtype( n->l->sym ) )
+				astSetType( n.l, symbGetProcRealType( n.l->sym ), _
+						symbGetProcRealSubtype( n.l->sym ) )
 			end if
 		else
 			'' not a CALL, so it must be an UDT in memory
@@ -784,27 +802,27 @@ private sub hUDTPassByval _
 	end if
 
 	'' Non-trivial type, pass a pointer to a temp copy (implicit BYREF)
-	tmp = symbAddTempVar( symbGetFullType( param ), symbGetSubtype( param ) )
+	tmp = symbAddTempVar( symbGetFullType( @param ), symbGetSubtype( @param ) )
 	astDtorListAdd( tmp )
 
 	if( astIsTYPEINI( t ) ) then
 		'' TYPEINI (e.g. from parameter initializer), assign to the temp
 		'' directly (it will probably always be a ctor call too, since
 		'' the parameter initializer wouldn't have allowed anything else)
-		n->l = astRemoveNoConvCAST( n->l )
-		assert( astIsTYPEINI( n->l ) )
-		n->l = astNewLINK( astTypeIniFlush( tmp, n->l, TRUE, AST_OPOPT_ISINI ), astNewVAR( tmp ), AST_LINK_RETURN_RIGHT )
+		n.l = astRemoveNoConvCAST( n.l )
+		assert( astIsTYPEINI( n.l ) )
+		n.l = astNewLINK( astTypeIniFlush( tmp, n.l, TRUE, AST_OPOPT_ISINI ), astNewVAR( tmp ), AST_LINK_RETURN_RIGHT )
 	else
 		'' Otherwise, call a constructor
-		n->l = astBuildImplicitCtorCallEx( param, n->l, n->arg.mode, is_ctorcall )
+		n.l = astBuildImplicitCtorCallEx( @param, n.l, n.arg.mode, is_ctorcall )
 		if( is_ctorcall ) then
-			fbSemanticModelExportArgumentConstructor(param, n->l->sym, semantic_source_range)
+			fbSemanticModelExportArgumentConstructor(@param, n.l->sym, semantic_source_range)
 			'' Wrap in a CALLCTOR again just for fun
-			n->l = astNewCALLCTOR( astPatchCtorCall( n->l, astNewVAR( tmp ) ), astNewVAR( tmp ) )
+			n.l = astNewCALLCTOR( astPatchCtorCall( n.l, astNewVAR( tmp ) ), astNewVAR( tmp ) )
 		else
 			'' Shallow copy, and return a VAR access on the temp var
-			n->l = astNewLINK( _
-				astNewASSIGN( astNewVAR( tmp ), n->l, AST_OPOPT_ISINI ), _
+			n.l = astNewLINK( _
+				astNewASSIGN( astNewVAR( tmp ), n.l, AST_OPOPT_ISINI ), _
 				astNewVAR( tmp ), _
 				AST_LINK_RETURN_RIGHT )
 		end if
@@ -816,8 +834,8 @@ end sub
 
 private function hImplicitCtor _
 	( _
-		byval param as FBSYMBOL ptr, _
-		byval n as ASTNODE ptr, _
+		byref param as FBSYMBOL, _
+		byref n as ASTNODE, _
 		byval semantic_source_range as AST_SEMANTIC_SOURCE_RANGE ptr _
 	) as integer
 
@@ -826,7 +844,7 @@ private function hImplicitCtor _
 	dim as FBSYMBOL ptr tmp = any
 	dim as integer is_ctorcall = any
 
-	if( symbHasCtor( param ) = FALSE ) then
+	if( symbHasCtor( @param ) = FALSE ) then
 		return FALSE
 	end if
 
@@ -837,7 +855,7 @@ private function hImplicitCtor _
 
 	'' try calling any ctor with the expression
 	rec_cnt += 1
-	arg = astBuildImplicitCtorCallEx( param, n->l, n->arg.mode, is_ctorcall )
+	arg = astBuildImplicitCtorCallEx( @param, n.l, n.arg.mode, is_ctorcall )
 	rec_cnt -= 1
 
 	if( is_ctorcall = FALSE ) then
@@ -845,22 +863,22 @@ private function hImplicitCtor _
 		return FALSE
 	end if
 
-	tmp = symbAddTempVar( symbGetFullType( param ), symbGetSubtype( param ) )
+	tmp = symbAddTempVar( symbGetFullType( @param ), symbGetSubtype( @param ) )
 	astDtorListAdd( tmp )
 
 	'' Using a CALLCTOR, to allow hUDTPassByval() to reuse this ctor call if possible
 	'' (instead of making another temp copy)
-	n->l = astNewCALLCTOR( astPatchCtorCall( arg, astNewVAR( tmp ) ), astNewVAR( tmp ) )
+	n.l = astNewCALLCTOR( astPatchCtorCall( arg, astNewVAR( tmp ) ), astNewVAR( tmp ) )
 
-	if( symbGetParamMode( param ) = FB_PARAMMODE_BYVAL ) then
+	if( symbGetParamMode( @param ) = FB_PARAMMODE_BYVAL ) then
 		'' Trivial UDTs bypass the temporary-copy path in hUDTPassByval(),
 		'' but this already-selected conversion still calls its constructor.
-		if( symbCompIsTrivial( symbGetSubtype( param ) ) ) then
-			fbSemanticModelExportArgumentConstructor(param, arg->sym, semantic_source_range)
+		if( symbCompIsTrivial( symbGetSubtype( @param ) ) ) then
+			fbSemanticModelExportArgumentConstructor(@param, arg->sym, semantic_source_range)
 		end if
 		hUDTPassByval( param, n, semantic_source_range )
 	else
-		fbSemanticModelExportArgumentConstructor(param, arg->sym, semantic_source_range)
+		fbSemanticModelExportArgumentConstructor(@param, arg->sym, semantic_source_range)
 		hBuildByrefArg( param, n )
 	end if
 
@@ -870,15 +888,15 @@ end function
 '':::::
 private function hCheckUDTParam _
 	( _
-		byval param as FBSYMBOL ptr, _
-		byval n as ASTNODE ptr, _
+		byref param as FBSYMBOL, _
+		byref n as ASTNODE, _
 		byval semantic_source_range as AST_SEMANTIC_SOURCE_RANGE ptr _
 	) as integer
 
 	dim as FBSYMBOL ptr tmp = any
 
 	'' not another UDT?
-	if( astGetDatatype( n->l ) <> FB_DATATYPE_STRUCT ) then
+	if( astGetDatatype( n.l ) <> FB_DATATYPE_STRUCT ) then
 		if( hImplicitCtor( param, n, semantic_source_range ) = FALSE ) then
 			errReport( FB_ERRMSG_PARAMTYPEMISMATCHAT )
 			return FALSE
@@ -887,14 +905,14 @@ private function hCheckUDTParam _
 	end if
 
 	'' check for invalid UDT's (different subtypes)
-	if( n->l->subtype <> symbGetSubtype( param ) ) then
+	if( n.l->subtype <> symbGetSubtype( @param ) ) then
 		'' param is not a base type of arg?
-		if( symbGetUDTBaseLevel( n->l->subtype, symbGetSubtype( param ) ) = 0 ) then
+		if( symbGetUDTBaseLevel( n.l->subtype, symbGetSubtype( @param ) ) = 0 ) then
 			'' no ctor in the param's type?
 			if( hImplicitCtor( param, n, semantic_source_range ) = FALSE ) then
 				'' no cast operator?
-				n->l = astNewCONV( symbGetType( param ), symbGetSubtype( param ), n->l )
-				if( n->l = NULL ) then
+				n.l = astNewCONV( symbGetType( @param ), symbGetSubtype( @param ), n.l )
+				if( n.l = NULL ) then
 					errReport( FB_ERRMSG_PARAMTYPEMISMATCHAT )
 					return FALSE
 				end if
@@ -904,31 +922,39 @@ private function hCheckUDTParam _
 			end if
 		'' cast to the base type
 		else
-			n->l = astNewCONV( symbGetType( param ), symbGetSubtype( param ), n->l )
+			n.l = astNewCONV( symbGetType( @param ), symbGetSubtype( @param ), n.l )
+			if( n.l = NULL ) then
+				errReport( FB_ERRMSG_PARAMTYPEMISMATCHAT )
+				return FALSE
+			end if
 		end if
 	end if
 
-	select case symbGetParamMode( param )
+	select case symbGetParamMode( @param )
 	'' byref param?
 	case FB_PARAMMODE_BYREF
-		n->l = astRemoveNoConvCAST( n->l )
+		n.l = astRemoveNoConvCAST( n.l )
+		if( n.l = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			return FALSE
+		end if
 
-		if( astIsCALL( n->l ) ) then
-			if( symbProcReturnsOnStack( n->l->sym ) = FALSE ) then
-				assert( symbIsRef( n->l->sym ) = FALSE )
+		if( astIsCALL( n.l ) ) then
+			if( symbProcReturnsOnStack( n.l->sym ) = FALSE ) then
+				assert( symbIsRef( n.l->sym ) = FALSE )
 
 				'' Returning in registers, passed to a BYREF param
 				'' Create a temp var and pass that
-				tmp = symbAddTempVar( astGetDatatype( n->l ), n->l->subtype )
+				tmp = symbAddTempVar( astGetDatatype( n.l ), n.l->subtype )
 
 				'' No need to bother doing astDtorListAdd()
 				assert( symbHasDtor( tmp ) = FALSE )
 
-				n->l = astNewLINK( _
-					astNewASSIGN( astBuildVarField( tmp ), n->l, AST_OPOPT_DONTCHKOPOVL or AST_OPOPT_ISINI ), _
+				n.l = astNewLINK( _
+					astNewASSIGN( astBuildVarField( tmp ), n.l, AST_OPOPT_DONTCHKOPOVL or AST_OPOPT_ISINI ), _
 					astNewADDROF( astBuildVarField( tmp ) ), _
 					AST_LINK_RETURN_RIGHT )
-				n->arg.mode = FB_PARAMMODE_BYVAL
+				n.arg.mode = FB_PARAMMODE_BYVAL
 				return TRUE
 			end if
 		end if
@@ -938,13 +964,17 @@ private function hCheckUDTParam _
 	'' set the length if it's being passed by value
 	case FB_PARAMMODE_BYVAL
 		hUDTPassByval( param, n, semantic_source_range )
+		if( n.l = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			return FALSE
+		end if
 	case else
 		'' UDT parameters cannot use descriptor or variadic modes here.
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 		return FALSE
 	end select
 
-	function = TRUE
+	return TRUE
 end function
 
 '':::::
@@ -960,10 +990,20 @@ private function hCheckParam _
 
 	dim as integer param_dtype = any, arg_dtype = any
 
-	function = FALSE
+	'' Error recovery must not pass an incomplete call or argument into the
+	'' type-conversion path below.
+	if( (parent = NULL) orelse (parent->sym = NULL) orelse _
+	    (param = NULL) orelse (n = NULL) orelse (n->l = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit function
+	end if
 
 	'' string concatenation is delayed for optimization reasons..
 	n->l = astUpdStrConcat( n->l )
+	if( n->l = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return FALSE
+	end if
 
 	'' strip the non-type flags
 	param_dtype = symbGetType( param )
@@ -1001,28 +1041,28 @@ private function hCheckParam _
 		if( (symbGetParamMode( param ) <> FB_PARAMMODE_BYREF) or _
 		    (n->arg.mode = FB_PARAMMODE_BYVAL) ) then
 			errReport( FB_ERRMSG_INCOMPLETETYPE )
-			exit function
+			return FALSE
 		end if
 	end if
 
 	select case symbGetParamMode( param )
 	'' by descriptor?
 	case FB_PARAMMODE_BYDESC
-		if( hCheckByDescParam( parent, param, n ) = FALSE ) then
+		if( hCheckByDescParam( *parent, *param, *n ) = FALSE ) then
 			errReport( FB_ERRMSG_PARAMTYPEMISMATCHAT )
-			exit function
+			return FALSE
 		end if
 
 		return TRUE
 
 	'' vararg?
 	case FB_PARAMMODE_VARARG
-		return hCheckVarargParam( parent, n )
+		return hCheckVarargParam( parent, *n )
 
 	case FB_PARAMMODE_BYREF
 		'' as any?
 		if( (param_dtype = FB_DATATYPE_VOID) or symbParamWasDeclaredAsAny( param ) ) then
-			hCheckVoidParam( parent, param, n )
+			hCheckVoidParam( parent, *param, *n )
 			return TRUE
 		end if
 
@@ -1031,7 +1071,7 @@ private function hCheckParam _
 			if( (typeGetClass( arg_dtype ) <> FB_DATACLASS_INTEGER) or _
 				(typeGetSize( arg_dtype ) <> env.pointersize) ) then
 				errReport( FB_ERRMSG_PARAMTYPEMISMATCHAT )
-				exit function
+				return FALSE
 			end if
 			return TRUE
 		end if
@@ -1040,7 +1080,7 @@ private function hCheckParam _
 		'' @udt.bitfield isn't possible either...
 		if( astIsBITFIELD( n->l ) ) then
 			errReport( FB_ERRMSG_PARAMTYPEMISMATCHAT )
-			exit function
+			return FALSE
 		end if
 
 	case FB_PARAMMODE_BYVAL
@@ -1049,7 +1089,7 @@ private function hCheckParam _
 
 	case else
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-		exit function
+		return FALSE
 	end select
 
 	'' UDT arg? convert to param type if possible (including strings)
@@ -1066,7 +1106,7 @@ private function hCheckParam _
 			                            @err_num, FB_SYMBFINDOPT_NO_CAST )
 
 			if( proc <> NULL ) then
-				return hCheckUDTParam( param, n, semantic_source_range )
+				return hCheckUDTParam( *param, *n, semantic_source_range )
 			end if
 		end if
 
@@ -1082,6 +1122,10 @@ private function hCheckParam _
 				rec_cnt += 1
 				n->l = astBuildCall( proc, n->l )
 				rec_cnt -= 1
+				if( n->l = NULL ) then
+					errReport( FB_ERRMSG_PARAMTYPEMISMATCHAT )
+					return FALSE
+				end if
 
 				arg_dtype = astGetDatatype( n->l )
 			end if
@@ -1093,7 +1137,7 @@ private function hCheckParam _
 	select case( param_dtype )
 	'' string param?
 	case FB_DATATYPE_STRING, FB_DATATYPE_USTRING
-		return hCheckStrParam( parent, param, n )
+		return hCheckStrParam( parent, *param, *n )
 
 	'' z/wstring param?
 	case FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR
@@ -1108,12 +1152,12 @@ private function hCheckParam _
 			'' Rest will be handled below
 		case else
 			errReport( FB_ERRMSG_PARAMTYPEMISMATCHAT )
-			exit function
+			return FALSE
 		end select
 
 	'' UDT param? check if the same, can't convert
 	case FB_DATATYPE_STRUCT
-		return hCheckUDTParam( param, n, semantic_source_range )
+		return hCheckUDTParam( *param, *n, semantic_source_range )
 	end select
 
 	select case as const arg_dtype
@@ -1148,13 +1192,26 @@ private function hCheckParam _
 
 		case else
 			errReport( FB_ERRMSG_PARAMTYPEMISMATCHAT )
-			exit function
+			return FALSE
 		end select
 
-		hStrArgToStrPtrParam( parent, n, TRUE )
+		if( n->l = NULL ) then
+			errReport( FB_ERRMSG_PARAMTYPEMISMATCHAT )
+			return FALSE
+		end if
+
+		hStrArgToStrPtrParam( parent, *n, TRUE )
+		if( n->l = NULL ) then
+			errReport( FB_ERRMSG_PARAMTYPEMISMATCHAT )
+			return FALSE
+		end if
 
 		if( typeIsPtr( param_dtype ) = FALSE ) then
 			n->l = astNewDEREF( n->l )
+			if( n->l = NULL ) then
+				errReport( FB_ERRMSG_PARAMTYPEMISMATCHAT )
+				return FALSE
+			end if
 		end if
 
 		arg_dtype = astGetDatatype( n->l )
@@ -1162,11 +1219,11 @@ private function hCheckParam _
 	'' UDT? implicit casting failed, can't convert..
 	case FB_DATATYPE_STRUCT ', FB_DATATYPE_CLASS
 		errReport( FB_ERRMSG_PARAMTYPEMISMATCHAT )
-		exit function
+		return FALSE
 	end select
 
 	'' enum args are only allowed to be passed to enum or int params
-	if( (param_dtype = FB_DATATYPE_ENUM) or (arg_dtype = FB_DATATYPE_ENUM) ) then
+	if( (param_dtype = FB_DATATYPE_ENUM) orelse (arg_dtype = FB_DATATYPE_ENUM) ) then
 		if( typeGetClass( param_dtype ) <> typeGetClass( arg_dtype ) ) then
 			errReportWarn( FB_WARNINGMSG_IMPLICITCONVERSION )
 		end if
@@ -1179,10 +1236,10 @@ private function hCheckParam _
 				errReportWarn( FB_WARNINGMSG_PASSINGSCALARASPTR )
 			else
 				'' if both are UDT, a base arg can't be passed to a derived param
-				if( typeGetDtOnly( param_dtype ) = FB_DATATYPE_STRUCT and typeGetDtOnly( arg_dtype ) = FB_DATATYPE_STRUCT ) then
+				if( typeGetDtOnly( param_dtype ) = FB_DATATYPE_STRUCT andalso typeGetDtOnly( arg_dtype ) = FB_DATATYPE_STRUCT ) then
 					if( symbGetUDTBaseLevel( symbGetSubtype( param ), astGetSubType( n->l ) ) > 0 ) then
 						errReport( FB_ERRMSG_INVALIDDATATYPES )
-						exit function
+						return FALSE
 					else
 						errReportWarn( FB_WARNINGMSG_PASSINGDIFFPOINTERS )
 					end if
@@ -1213,7 +1270,7 @@ private function hCheckParam _
 				'' a temp var of the proper type.
 				if( astCanTakeAddrOf( astSkipNoConvCAST( n->l ) ) ) then
 					errReport( FB_ERRMSG_PARAMTYPEMISMATCHAT )
-					exit function
+					return FALSE
 				end if
 			end if
 		end if
@@ -1221,7 +1278,7 @@ private function hCheckParam _
 		n->l = astNewCONV( symbGetFullType( param ), symbGetSubtype( param ), n->l )
 		if( n->l = NULL ) then
 			errReport( FB_ERRMSG_INVALIDDATATYPES )
-			exit function
+			return FALSE
 		end if
 		arg_dtype = astGetDatatype( n->l )
 	end if
@@ -1229,11 +1286,11 @@ private function hCheckParam _
 	'' byref arg? check if a temp param isn't needed
 	if( symbGetParamMode( param ) = FB_PARAMMODE_BYREF ) then
 		assert( symbIsProc( parent->sym ) )
-		hCheckByrefParam( param, n, FALSE )
+		hCheckByrefParam( *param, *n, FALSE )
 		'' it's an implicit pointer
 	end if
 
-	function = TRUE
+	return TRUE
 
 end function
 
@@ -1257,7 +1314,7 @@ private function hCreateOptArg( byval param as FBSYMBOL ptr ) as ASTNODE ptr
 		tree = astCloneTree( tree )
 	end if
 
-	function = tree
+	return tree
 end function
 
 '':::::
@@ -1279,12 +1336,23 @@ function astNewARG _
 		semantic_argument = arg->semantic_expression
 	end if
 
+	if( parent = NULL ) then
+		return NULL
+	end if
+
 	sym = parent->sym
+	if( sym = NULL ) then
+		return NULL
+	end if
 
 	if( parent->call.args >= sym->proc.params ) then
 		param = symbGetProcTailParam( sym )
 	else
 		param = parent->call.currarg
+	end if
+	'' Extra arguments can reach this helper during error recovery.
+	if( param = NULL ) then
+		return NULL
 	end if
 
 	'' optional/default?
@@ -1293,15 +1361,14 @@ function astNewARG _
 
 		'' still NULL? then hCreateOptArg() failed
 		if( arg = NULL ) then
-			function = NULL
-			exit function
+			return NULL
 		end if
 	end if
 
 	if( dtype = FB_DATATYPE_INVALID ) then
 		dtype = astGetFullType( arg )
 	end if
-	if( (semantic_defaulted = FALSE) and (semantic_source_range <> NULL) ) then
+	if( (semantic_defaulted = FALSE) andalso (semantic_source_range <> NULL) ) then
 		if( (symbGetParamMode(param) = FB_PARAMMODE_BYREF) or _
 		    ((symbGetParamMode(param) = FB_PARAMMODE_BYDESC) andalso (symbIsByvalArray(param) = FALSE)) ) then
 			fbSemanticModelSetAccess(arg, "byref")
@@ -1324,14 +1391,12 @@ function astNewARG _
 			else
 				errReportParam( parent->sym, parent->call.args+1, NULL, FB_ERRMSG_ILLEGALASSIGNMENT )
 			end if
-			function = NULL
-			exit function
+			return NULL
 		end if
 	end if
 
 	'' alloc new node
 	n = astNewNode( AST_NODECLASS_ARG, FB_DATATYPE_INVALID )
-	function = n
 
 	n->sym = param
 	n->l = arg
@@ -1385,6 +1450,7 @@ function astNewARG _
 	if( parent->call.args < sym->proc.params ) then
 		parent->call.currarg = symbGetParamNext( parent->call.currarg )
 	end if
+	return n
 
 end function
 
@@ -1398,7 +1464,14 @@ sub astReplaceInstanceArg _
 	dim as FBSYMBOL ptr sym = any, param = any
 	dim as ASTNODE ptr n = any
 
-	assert( astIsCALL( parent ) )
+	'' The replacement belongs to this call. Validate the instance slot
+	'' before disconnecting the old expression, even during error recovery.
+	if( (parent = NULL) orelse (astIsCALL( parent ) = FALSE) orelse _
+	    (parent->sym = NULL) orelse (expr = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		astDelTree( expr )
+		exit sub
+	end if
 	sym = parent->sym
 
 	'' For PASCAL procs, THIS will be the first ARG;
@@ -1410,12 +1483,16 @@ sub astReplaceInstanceArg _
 	end if
 
 	param = symbGetProcHeadParam( sym )
-	assert( symbIsInstanceParam( param ) )
+	if( (n = NULL) orelse (param = NULL) orelse _
+	    (symbIsInstanceParam( param ) = FALSE) orelse (n->sym <> param) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		astDelTree( expr )
+		exit sub
+	end if
 
 	'' Delete the old argument expression
 	astDelTree( n->l )
 
-	assert( n->sym = param )
 	n->l = expr
 	n->arg.mode = mode
 	n->arg.lgt = 0

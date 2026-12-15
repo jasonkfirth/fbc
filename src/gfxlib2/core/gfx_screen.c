@@ -758,6 +758,12 @@ static int set_mode
         if (!fb_window_title)
         {
             fb_window_title = fb_hGetExeName( window_title_buff, WINDOW_TITLE_SIZE - 1 );
+            if (!fb_window_title)
+            {
+                /* Executable path lookup is not guaranteed on every target. */
+                window_title_buff[0] = '\0';
+                fb_window_title = window_title_buff;
+            }
             if ((c = strrchr(fb_window_title, '.')))
                 *c = '\0';
         }

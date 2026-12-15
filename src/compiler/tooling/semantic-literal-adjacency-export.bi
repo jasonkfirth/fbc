@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler semantic observations
 '' File: tooling/semantic-literal-adjacency-export.bi
+'' Private implementation include for semantic-model.bas.
 '' Purpose: Preserve implicit literal adjacency before constant folding loses its inputs.
 '' Responsibilities: Counted canonical input edges, distinct result snapshots and reset state.
 '' This file intentionally does NOT contain: retained AST pointers or generated program code.
@@ -17,10 +18,10 @@ sub fbSemanticModelStringLiteralJoin _
      byval first_nonphysical as longint, byval last_nonphysical as longint)
 
     if( fbSemanticExtraFactsEnabled(FB_SEMEXTRA_LITERAL_GROUPS) = FALSE ) then exit sub
-    if( fbSemanticModelFullEnabled( ) = FALSE or lex.ctx->semantic_probe ) then exit sub
+    if( fbSemanticModelFullEnabled( ) = FALSE orelse lex.ctx->semantic_probe ) then exit sub
     dim as longint statement_id = fbSemanticModelCurrentStatement( )
     if( statement_id = 0 ) then exit sub
-    if( expr = NULL or left_id <= 0 or right_id <= 0 or left_id = right_id or _
+    if( expr = NULL orelse left_id <= 0 orelse right_id <= 0 orelse left_id = right_id orelse _
         semantic_literal_adjacency_count >= SEMANTIC_MODEL_MAX_EXPRESSIONS_PER_MODEL ) then
         fbSemanticModelFailAt("literal adjacency input bounds")
         exit sub
@@ -29,7 +30,7 @@ sub fbSemanticModelStringLiteralJoin _
     '' their IDs beforehand; only the resulting borrowed AST is read here.
     fbSemanticModelExportExpressionDistinct(expr, first_site, last_site, first_nonphysical, last_nonphysical)
     dim as longint result_id = expr->semantic_expression
-    if( result_id <= left_id or result_id <= right_id ) then
+    if( result_id <= left_id orelse result_id <= right_id ) then
         fbSemanticModelFailAt("literal adjacency result identity")
         exit sub
     end if

@@ -164,7 +164,7 @@ function fbSemanticFlagDefinition( byval ordinal as integer, byref group_name as
 	flag_name = ""
 	bits = 0
 	classes = ""
-	if( (ordinal < 0) or (ordinal > ubound(flag_definitions)) ) then return FALSE
+	if( (ordinal < 0) orelse (ordinal > ubound(flag_definitions)) ) then return FALSE
 	with flag_definitions(ordinal)
 		group_name = hGroupName(.group_id)
 		flag_name = *.flag_name
@@ -186,7 +186,7 @@ end function
 function fbSemanticNamedFlags( byval group_id as integer, byval symbol_class as integer, _
 	byval bits as ulong, byref unmapped as ulong ) as string
 	unmapped = bits
-	if( (symbol_class < FB_SYMBCLASS_VAR) or (symbol_class > FB_SYMBCLASS_NSIMPORT) ) then return ""
+	if( (symbol_class < FB_SYMBCLASS_VAR) orelse (symbol_class > FB_SYMBCLASS_NSIMPORT) ) then return ""
 	dim as string result
 	dim as ulong known_bits = 0
 	for ordinal as integer = 0 to ubound(flag_definitions)
@@ -206,4 +206,3 @@ function fbSemanticNamedFlags( byval group_id as integer, byval symbol_class as 
 end function
 
 '' end of tooling/semantic-flag-names.bas
-

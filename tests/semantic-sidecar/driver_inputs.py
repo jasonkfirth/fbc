@@ -11,6 +11,18 @@ from semantic_driver import FEATURE
 from sidecar import DETAIL_TAGS, Model
 
 
+def x86_backends(backends, target):
+    # The width matrices cover both x86 CPUs. Each assembler supports one
+    # width, so a request for both assemblers still needs one run per target.
+    selected = []
+    for backend in backends:
+        if backend in ("gas", "gas64"):
+            backend = "gas64" if target.endswith("x86_64") else "gas"
+        if backend not in selected:
+            selected.append(backend)
+    return selected
+
+
 def text_rows(rows):
     rows = [row.copy() for row in rows]
     rows[-1][12] = str(sum(row[0] in DETAIL_TAGS for row in rows))
@@ -150,6 +162,20 @@ def check_generated(test):
                      ["secondary", "archive-metadata"])
     generated = model.driver_inputs[2]["properties"]
     test.assertEqual(generated["driver-ordinal"], "-1")
+
+    # -R requests the historical fixed name. A directory at that name
+    # prevents file creation even for a user who can override permissions.
+    original = archive.read_bytes()
+    blocked = test.working / "__fb_ct.inf.bas"
+    blocked.mkdir()
+    for mode in ("off", "full"):
+        with test.subTest(metadata_blocked=mode):
+            result, _ = test.invoke([source], mode=mode, success=False, emit=False,
+                                    extra=("-lib", "-R", "-x", str(archive)))
+            test.assertIn(blocked.name, result.stdout + result.stderr)
+            test.assertEqual(archive.read_bytes(), original)
+    blocked.rmdir()
+
     icon = test.source('/* XPM */\nstatic char * icon[] = {\n"1 1 1 1",\n"a c #ffffff",\n"a"\n};\n', "icon.xpm")
     # XPM is a Unix resource format. Emission needs no Linux SDK and must
     # exercise resource metadata even when this test runs on Windows.

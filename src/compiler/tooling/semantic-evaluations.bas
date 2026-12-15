@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - preprocessor evaluation contexts
 '' File: tooling/semantic-evaluations.bas
+'' The module owns the evaluation frames. A nested lexer probe uses a separate
+'' slot until control returns to its parent.
 '' Purpose: Preserve actual temporary lexer inputs, results and replay lifetimes.
 '' Responsibilities: Bounded nesting, copied code units and module count closure.
 '' This file intentionally does NOT contain: evaluation, lookup or parser recovery.
@@ -59,7 +61,7 @@ end sub
 private function hPayload _
 	( byval value as const any ptr, byval units as integer, byval wide as integer ) as string
 
-	if( units < 0 or units > EVALUATION_UNIT_LIMIT or (units > 0 and value = NULL) ) then
+	if( units < 0 orelse units > EVALUATION_UNIT_LIMIT orelse (units > 0 andalso value = NULL) ) then
 		fbSemanticModelFailAt("evaluation payload bound or unavailable buffer")
 		return ""
 	end if
@@ -89,10 +91,10 @@ function fbSemanticModelEvaluationBegin _
 	  byval replay_of as longint ) as longint
 
 	if( hEnabled( ) = FALSE ) then return 0
-	if( parent_ctx = NULL or evaluation_depth >= EVALUATION_DEPTH_LIMIT or _
-		evaluation_begins >= EVALUATION_EVENT_LIMIT or _
-		(purpose <> "constant-expression" and purpose <> "symbol-query") or _
-		replay_of < 0 or replay_of > evaluation_begins ) then
+	if( parent_ctx = NULL orelse evaluation_depth >= EVALUATION_DEPTH_LIMIT orelse _
+		evaluation_begins >= EVALUATION_EVENT_LIMIT orelse _
+		(purpose <> "constant-expression" andalso purpose <> "symbol-query") orelse _
+		replay_of < 0 orelse replay_of > evaluation_begins ) then
 		fbSemanticModelFailAt("evaluation context bound or invalid entry")
 		return 0
 	end if
@@ -125,8 +127,8 @@ end function
 sub fbSemanticModelEvaluationBuffer( byval identity as longint )
 	if( identity = 0 or hEnabled( ) = FALSE ) then exit sub
 	if( evaluation_depth = 0 ) then fbSemanticModelFailAt("evaluation buffer has no context"): exit sub
-	if( evaluation_frames(evaluation_depth - 1).identity <> identity or _
-		evaluation_frames(evaluation_depth - 1).buffered or lex.ctx->kind <> LEX_TKCTX_CONTEXT_EVAL ) then
+	if( evaluation_frames(evaluation_depth - 1).identity <> identity orelse _
+		evaluation_frames(evaluation_depth - 1).buffered orelse lex.ctx->kind <> LEX_TKCTX_CONTEXT_EVAL ) then
 		fbSemanticModelFailAt("evaluation buffer has another context or was already copied")
 		exit sub
 	end if
@@ -151,15 +153,15 @@ sub fbSemanticModelEvaluationEnd _
 
 	if( identity = 0 or hEnabled( ) = FALSE ) then exit sub
 	if( evaluation_depth = 0 ) then fbSemanticModelFailAt("evaluation close has no context"): exit sub
-	if( evaluation_frames(evaluation_depth - 1).identity <> identity or error_code < 0 or _
-		evaluation_frames(evaluation_depth - 1).buffered = FALSE or _
-		(reason <> "completed" and reason <> "replay") ) then
+	if( evaluation_frames(evaluation_depth - 1).identity <> identity orelse error_code < 0 orelse _
+		evaluation_frames(evaluation_depth - 1).buffered = FALSE orelse _
+		(reason <> "completed" andalso reason <> "replay") ) then
 		fbSemanticModelFailAt("evaluation close disagrees with its context")
 		exit sub
 	end if
 	dim as string payload
 	if( reason = "replay" ) then
-		if( value <> NULL or units <> 0 or wide ) then fbSemanticModelFailAt("evaluation replay invents a result"): exit sub
+		if( value <> NULL orelse units <> 0 orelse wide ) then fbSemanticModelFailAt("evaluation replay invents a result"): exit sub
 		payload = "none" + TABCHAR + "0" + TABCHAR + "0" + TABCHAR
 	else
 		payload = hPayload(value, units, wide)

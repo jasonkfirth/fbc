@@ -2,6 +2,8 @@
 '' File: tooling/semantic-temporaries.bas
 '' Purpose: Preserve actual destructor-list state changes and branch-local flushes.
 '' Responsibilities: Copied identities, scope occurrences, actions and bounded closure.
+'' Module state ownership: Temporary projections belong to the current module and are released
+''            at reset. The compiler still controls temporary destruction.
 '' This file intentionally does NOT contain: temporary or destructor selection.
 
 #include once "tooling/semantic-private.bi"
@@ -143,7 +145,7 @@ end sub
 
 sub fbSemanticModelTemporaryScopeBegin( byval cookie as integer, byval allocated as integer, byval depth as integer )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (cookie < 1) or (scope_depth >= TEMPORARY_SCOPE_LIMIT) or (depth <> scope_depth + 1) ) then
+	if( (cookie < 1) orelse (scope_depth >= TEMPORARY_SCOPE_LIMIT) orelse (depth <> scope_depth + 1) ) then
 		fbSemanticModelFailAt("temporary scope begin disagrees with native depth or cookie")
 		exit sub
 	end if
@@ -156,7 +158,7 @@ end sub
 
 sub fbSemanticModelTemporaryScopeEnd( byval cookie as integer, byval depth as integer )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (cookie < 1) or (scope_depth < 1) or (depth <> scope_depth - 1) ) then
+	if( (cookie < 1) orelse (scope_depth < 1) orelse (depth <> scope_depth - 1) ) then
 		fbSemanticModelFailAt("temporary scope end disagrees with native depth or cookie")
 		exit sub
 	end if
@@ -179,7 +181,7 @@ sub fbSemanticModelTemporaryFlushAction( byval flush_id as longint, byval item a
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
 	dim as longint generation = hItem(item)
 	if( generation = 0 ) then exit sub
-	if( (flush_id < 1) or (flush_id > event_count) ) then
+	if( (flush_id < 1) orelse (flush_id > event_count) ) then
 		fbSemanticModelFailAt("temporary action has no observed flush")
 		exit sub
 	end if
@@ -194,8 +196,7 @@ sub fbSemanticModelTemporaryFlushAction( byval flush_id as longint, byval item a
 		exit sub
 	end if
 	if( projection_count = projection_capacity ) then
-		dim as integer capacity = iif(projection_capacity = 0, 128, projection_capacity * 2)
-		if( capacity > TEMPORARY_LIMIT ) then capacity = TEMPORARY_LIMIT
+		dim as integer capacity = fbSemanticModelNextCapacity( projection_capacity, TEMPORARY_LIMIT )
 		dim as SEMANTIC_TEMPORARY_PROJECTION ptr storage = reallocate(projections, capacity * sizeof(SEMANTIC_TEMPORARY_PROJECTION))
 		if( storage = NULL ) then
 			fbSemanticModelFailAt("temporary cleanup projection allocation failed")
@@ -216,7 +217,7 @@ end sub
 
 sub fbSemanticModelTemporaryFlushEnd( byval flush_id as longint, byval cookie as integer, byval actions as integer, byval removed as integer )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (flush_id < 1) or (flush_id > event_count) or (cookie < 0) or (actions < 0) or (removed < actions) ) then
+	if( (flush_id < 1) orelse (flush_id > event_count) orelse (cookie < 0) orelse (actions < 0) orelse (removed < actions) ) then
 		fbSemanticModelFailAt("temporary flush closure has invalid native counters")
 		exit sub
 	end if
@@ -230,7 +231,7 @@ sub fbSemanticModelTemporaryConditional( byval result as FBSYMBOL ptr, byval tru
 		fbSemanticModelFailAt("temporary conditional result has another native class")
 		exit sub
 	end if
-	if( (true_flush < 0) or (false_flush < 0) or (true_flush > event_count) or (false_flush > event_count) ) then
+	if( (true_flush < 0) orelse (false_flush < 0) orelse (true_flush > event_count) orelse (false_flush > event_count) ) then
 		fbSemanticModelFailAt("temporary conditional has an unavailable flush")
 		exit sub
 	end if
@@ -240,12 +241,12 @@ end sub
 
 sub fbSemanticModelTemporaryNode( byval node as ASTNODE ptr, byval identity as longint )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (node = NULL) or (identity <= 0) ) then
+	if( (node = NULL) orelse (identity <= 0) ) then
 		fbSemanticModelFailAt("temporary cleanup projection has unavailable inputs")
 		exit sub
 	end if
 	if( node->semantic_temporary_cleanup = 0 ) then exit sub
-	if( (node->semantic_temporary_cleanup < 0) or (node->semantic_temporary_cleanup > projection_count) or _
+	if( (node->semantic_temporary_cleanup < 0) orelse (node->semantic_temporary_cleanup > projection_count) orelse _
 		(projected_node_count >= TEMPORARY_LIMIT) ) then
 		fbSemanticModelFailAt("temporary cleanup projection has no bounded action")
 		exit sub

@@ -968,6 +968,13 @@ static int fb_android_handle_input(FB_ANDROID_APP *app)
 			{
 				int32_t keycode = AKeyEvent_getKeyCode(event);
 				int action = AKeyEvent_getAction(event);
+				/* The IME gets Back before this handler. Let the Activity
+				 * handle the remaining Back events as system navigation. */
+				if (keycode == AKEYCODE_BACK)
+				{
+					AInputQueue_finishEvent(app->input_queue, event, 0);
+					continue;
+				}
 				if (fb_hAndroidKey)
 					fb_hAndroidKey(keycode, action, 0);
 			}

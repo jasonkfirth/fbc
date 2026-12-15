@@ -109,6 +109,7 @@ function symbIsGAS32CLongDoubleCAbiResult( byval proc as FBSYMBOL ptr ) as integ
 end function
 
 function symbProcReturnsOnStack( byval proc as FBSYMBOL ptr ) as integer
+	if( proc = NULL ) then return FALSE
 	assert( symbIsProc( proc ) )
 
 	'' The 32-bit GAS backend has no single register capable of returning a
@@ -133,13 +134,13 @@ function symbProcReturnsOnStack( byval proc as FBSYMBOL ptr ) as integer
 	'' The i386 C ABI returns native long double in x87 ST(0), not through
 	'' FreeBASIC's hidden result pointer used for ordinary UDT values.
 	if( symbIsGAS32CLongDoubleCAbiResult( proc ) ) then
-		exit function
+		return FALSE
 	end if
 
 	'' BYREF result never is on stack, instead it's always a pointer,
 	'' which will always be returned in registers
 	if( symbIsReturnByRef( proc ) ) then
-		exit function
+		return FALSE
 	end if
 
 	'' UDT result?
@@ -153,11 +154,12 @@ function symbProcReturnsOnStack( byval proc as FBSYMBOL ptr ) as integer
 		'' TODO: Audit the remaining target ABIs and expose their aggregate
 		'' return decisions through target data instead of a GAS64-only field.
 		if( (proc->subtype <> NULL) andalso (proc->subtype->udt.retin2regs <> FB_STRUCT_NONE) ) then
-			exit function
+			return FALSE
 		end if
 
-		function = (typeGetDtAndPtrOnly( symbGetProcRealType( proc ) ) = typeAddrOf( FB_DATATYPE_STRUCT ))
+		return (typeGetDtAndPtrOnly( symbGetProcRealType( proc ) ) = typeAddrOf( FB_DATATYPE_STRUCT ))
 	end if
+	return FALSE
 end function
 
 private function hAlignToPow2 _
@@ -195,7 +197,7 @@ function symbCalcArgLen _
 		return env.pointersize
 	end if
 
-	function = hAlignToPow2( symbCalcLen( dtype, subtype ), env.pointersize )
+	return hAlignToPow2( symbCalcLen( dtype, subtype ), env.pointersize )
 end function
 
 function symbCalcParamLen _
@@ -426,6 +428,10 @@ sub symbProcRecalcRealType( byval proc as FBSYMBOL ptr )
 	dim as integer dtype = any
 	dim as FBSYMBOL ptr subtype = any
 
+	if( proc = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dtype = symbGetFullType( proc )
 	subtype = symbGetSubtype( proc )
 
@@ -474,6 +480,8 @@ private function hCanOverload _
 
 	dim as FBSYMBOL ptr pparam = any
 
+	if( proc = NULL ) then return FALSE
+
 	'' arg-less?
 	if( symbGetProcParams( proc ) = 0 ) then
 		return TRUE
@@ -481,6 +489,8 @@ private function hCanOverload _
 
 	'' can't be vararg..
 	pparam = symbGetProcTailParam( proc )
+	'' A nonempty parameter list must have a tail, even during recovery.
+	if( pparam = NULL ) then return FALSE
 	if( pparam->param.mode = FB_PARAMMODE_VARARG ) then
 		return FALSE
 	end if
@@ -494,7 +504,7 @@ private function hCanOverload _
 		pparam = pparam->prev
 	loop
 
-	function = TRUE
+	return TRUE
 
 end function
 
@@ -546,7 +556,7 @@ private function hAddOvlProc _
 
 	function = NULL
 
-	if( ovl_head_proc = NULL ) then
+	if( (proc = NULL) orelse (ovl_head_proc = NULL) ) then
 		exit function
 	end if
 
@@ -561,21 +571,9 @@ private function hAddOvlProc _
 		params -= 1
 	end if
 
-	if( params > 0 ) then
-		'' can't be vararg..
-		param = symbGetProcTailParam( proc )
-		if( param->param.mode = FB_PARAMMODE_VARARG ) then
-			exit function
-		end if
-
-		'' any AS ANY param?
-		do while( param <> NULL )
-			if( param->typ = FB_DATATYPE_VOID ) then
-				exit function
-			end if
-
-			param = param->prev
-		loop
+	'' A method with only its instance parameter has no explicit arguments.
+	if( (params > 0) andalso (hCanOverload( proc ) = FALSE) ) then
+		exit function
 	end if
 
 	'' for each overloaded proc..
@@ -618,6 +616,10 @@ private function hAddOvlProc _
 			ovl_param = symbGetProcTailParam( ovl )
 
 			do
+				'' The counts exclude THIS. Stop if either list ends before
+				'' the advertised number of explicit parameters.
+				if( (param = NULL) orelse (ovl_param = NULL) ) then exit function
+
 				'' We can allow overloads to have a param with the same dtype,
 				'' where one is BYDESC and the other is BYREF/BYVAL, because the
 				'' overload resolution can disambiguate based on whether an array
@@ -765,7 +767,7 @@ private function hAddOpOvlProc _
 
 	'' there's no id so it can't be added to the chain list
 
-	function = proc
+	return proc
 
 end function
 
@@ -813,7 +815,7 @@ private sub hSetupProcRegisterParameters _
 			param = symbGetParamNext( param )
 		end if
 
-		while( (param <> NULL) and (regnum <= maxregnum) )
+		while( (param <> NULL) andalso (regnum <= maxregnum) )
 			if( symbGetParamMode( param ) = FB_PARAMMODE_BYREF ) then
 				param->param.regnum = regnum
 				regnum += 1
@@ -833,7 +835,7 @@ end sub
 
 private sub hSetupProcMethod _
 	( _
-		byval proc as FBSYMBOL ptr, _
+		byref proc as FBSYMBOL, _
 		byval parent as FBSYMBOL ptr, _
 		byval id as const zstring ptr, _
 		byval options as FB_SYMBOPT _
@@ -842,14 +844,18 @@ private sub hSetupProcMethod _
 	dim as integer lookupoptions = any
 	dim as FBSYMBOL ptr overridden = any
 
-	if( symbIsMethod( proc ) = FALSE ) then
+	if( symbIsMethod( @proc ) = FALSE ) then
 		exit sub
 	end if
 
+	if( parent = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	assert( symbIsStruct( parent ) )
 
 	'' Adding an ABSTRACT? Increase ABSTRACT count
-	if( symbIsAbstract( proc ) ) then
+	if( symbIsAbstract( @proc ) ) then
 		parent->udt.ext->abstractcount += 1
 	end if
 
@@ -857,22 +863,22 @@ private sub hSetupProcMethod _
 	overridden = NULL
 	if( parent->udt.base ) then
 		'' Destructor?
-		if( symbIsDestructor1( proc ) ) then
+		if( symbIsDestructor1( @proc ) ) then
 			'' There can always only be one complete dtor, so there is no
 			'' need to do a lookup and/or overload checks.
 			overridden = symbGetCompDtor1( parent->udt.base->subtype )
-		elseif( symbIsDestructor0( proc ) ) then
+		elseif( symbIsDestructor0( @proc ) ) then
 			'' There can always only be deleting dtor, so there is no
 			'' need to do a lookup and/or overload checks.
 			overridden = symbGetCompDtor0( parent->udt.base->subtype )
-		elseif( symbIsOperator( proc ) ) then
+		elseif( symbIsOperator( @proc ) ) then
 			'' Get the corresponding operator from the base
 			'' (actually a chain of overloads for that particular operator)
 			overridden = symbGetCompOpOvlHead( parent->udt.base->subtype, _
-			                                   symbGetProcOpOvl( proc ) )
+			                                   symbGetProcOpOvl( @proc ) )
 
 			'' Find the overload with the exact same signature
-			overridden = symbFindOpOvlProc( symbGetProcOpOvl( proc ), overridden, proc )
+			overridden = symbFindOpOvlProc( symbGetProcOpOvl( @proc ), overridden, @proc )
 		elseif( id ) then
 			'' If this method has the same id and signature as
 			'' a virtual derived from some base, it overrides that
@@ -887,16 +893,16 @@ private sub hSetupProcMethod _
 
 			'' Property getters need this special flag to be looked up
 			lookupoptions = 0
-			if( symbIsProperty( proc ) ) then
+			if( symbIsProperty( @proc ) ) then
 				'' Not a sub?
-				if( symbGetType( proc ) <> FB_DATATYPE_VOID ) then
+				if( symbGetType( @proc ) <> FB_DATATYPE_VOID ) then
 					'' then it's a getter
 					lookupoptions = FB_SYMBFINDOPT_PROPGET
 				end if
 			end if
 
 			'' Find the overload with the exact same signature
-			overridden = symbFindOverloadProc( overridden, proc, lookupoptions )
+			overridden = symbFindOverloadProc( overridden, @proc, lookupoptions )
 		end if
 
 		'' Found anything?
@@ -915,13 +921,13 @@ private sub hSetupProcMethod _
 		end if
 
 		'' Use the same vtable slot as the virtual that's being overridden
-		symbProcSetVtableIndex( proc, symbProcGetVtableIndex( overridden ) )
-		proc->proc.ext->overridden = overridden
+		symbProcSetVtableIndex( @proc, symbProcGetVtableIndex( overridden ) )
+		proc.proc.ext->overridden = overridden
 	else
 		'' Allocate a *new* vtable slot, but only if this is a virtual,
 		'' and it didn't override anything (thus doesn't reuse a vtable slot).
-		if( symbIsVirtual( proc ) ) then
-			symbProcSetVtableIndex( proc, symbCompAddVirtual( parent ) )
+		if( symbIsVirtual( @proc ) ) then
+			symbProcSetVtableIndex( @proc, symbCompAddVirtual( parent ) )
 		end if
 	end if
 
@@ -929,20 +935,20 @@ end sub
 
 private sub hLinkProcOverload _
 	( _
-		byval proc as FBSYMBOL ptr, _
+		byref proc as FBSYMBOL, _
 		byval head_proc as FBSYMBOL ptr _
 	)
 
-	dim as integer params = symbGetProcParams( proc )
+	dim as integer params = symbGetProcParams( @proc )
 
-	if( symbIsMethod( proc ) ) then
+	if( symbIsMethod( @proc ) ) then
 		'' The hidden instance pointer is not part of the callable arity.
 		params -= 1
 	end if
 
 	if( head_proc <> NULL ) then
-		proc->proc.ovl.next = head_proc->proc.ovl.next
-		head_proc->proc.ovl.next = proc
+		proc.proc.ovl.next = head_proc->proc.ovl.next
+		head_proc->proc.ovl.next = @proc
 
 		if( params < symGetProcOvlMinParams( head_proc ) ) then
 			symGetProcOvlMinParams( head_proc ) = params
@@ -952,16 +958,16 @@ private sub hLinkProcOverload _
 			symGetProcOvlMaxParams( head_proc ) = params
 		end if
 	else
-		proc->proc.ovl.next = NULL
-		symGetProcOvlMinParams( proc ) = params
-		symGetProcOvlMaxParams( proc ) = params
+		proc.proc.ovl.next = NULL
+		symGetProcOvlMinParams( @proc ) = params
+		symGetProcOvlMaxParams( @proc ) = params
 	end if
 
 end sub
 
 private sub hFinalizeProcMetadata _
 	( _
-		byval proc as FBSYMBOL ptr, _
+		byref proc as FBSYMBOL, _
 		byref stats as integer, _
 		byval mode as integer, _
 		byval options as FB_SYMBOPT _
@@ -971,7 +977,7 @@ private sub hFinalizeProcMetadata _
 		stats or= FB_SYMBSTATS_RTL
 	end if
 
-	proc->proc.mode = mode
+	proc.proc.mode = mode
 
 	'' An EXTERN compound omits the parent from basic mangling, except
 	'' for C++ and rtlib declarations which retain their normal namespace.
@@ -981,16 +987,16 @@ private sub hFinalizeProcMetadata _
 		end if
 	end if
 
-	symbProcRecalcRealType( proc )
+	symbProcRecalcRealType( @proc )
 
 	if( options and FB_SYMBOPT_DECLARING ) then
 		stats or= FB_SYMBSTATS_DECLARED
 	end if
 
-	proc->proc.rtl.callback = NULL
-	proc->proc.rtl.semantic_domain = 0
-	proc->proc.rtl.semantic_effects = 0
-	proc->proc.rtl.semantic_options = 0
+	proc.proc.rtl.callback = NULL
+	proc.proc.rtl.semantic_domain = 0
+	proc.proc.rtl.semantic_effects = 0
+	proc.proc.rtl.semantic_options = 0
 
 end sub
 
@@ -1012,8 +1018,6 @@ private function hSetupProc _
 
 	dim as integer stats = any, preserve_case = any
 	dim as FBSYMBOL ptr proc = any, head_proc = any
-
-	function = NULL
 
 #if __FB_DEBUG__
 	'' Member procs generally must have either STATIC or METHOD attributes,
@@ -1099,7 +1103,7 @@ private function hSetupProc _
 			proc = hAddOvlProc( sym, head_proc, symtb, hashtb, NULL, id_alias, _
 			                    FB_DATATYPE_VOID, NULL, attrib, pattrib, FALSE )
 			if( proc = NULL ) then
-				exit function
+				return NULL
 			end if
 		end if
 
@@ -1130,7 +1134,7 @@ private function hSetupProc _
 			proc = hAddOpOvlProc( sym, head_proc, symtb, hashtb, op, id_alias, _
 			                      dtype, subtype, attrib, pattrib )
 			if( proc = NULL ) then
-				exit function
+				return NULL
 			end if
 
 			'' assign? could be a clone..
@@ -1152,13 +1156,13 @@ private function hSetupProc _
 			'' is the dup a proc symbol?
 			head_proc = symbLookupByNameAndClass( parent, id, FB_SYMBCLASS_PROC, preserve_case, FALSE )
 			if( head_proc = NULL ) then
-				exit function
+				return NULL
 			end if
 
 			'' proc was defined as overloadable?
 			if( symbIsOverloaded( head_proc ) = FALSE ) then
 				if( fbLangOptIsSet( FB_LANG_OPT_ALWAYSOVL ) = FALSE ) then
-					exit function
+					return NULL
 				end if
 			end if
 
@@ -1166,7 +1170,7 @@ private function hSetupProc _
 			proc = hAddOvlProc( sym, head_proc, symtb, hashtb, id, id_alias, _
 			                    dtype, subtype, attrib, pattrib, preserve_case )
 			if( proc = NULL ) then
-				exit function
+				return NULL
 			end if
 
 			proc->pattrib or= FB_PROCATTRIB_OVERLOADED
@@ -1177,7 +1181,7 @@ private function hSetupProc _
 				'' check overloading
 				if( (pattrib and FB_PROCATTRIB_OVERLOADED) <> 0 ) then
 					if( hCanOverload( sym ) = FALSE ) then
-						exit function
+						return NULL
 					end if
 
 				elseif( fbLangOptIsSet( FB_LANG_OPT_ALWAYSOVL ) ) then
@@ -1190,21 +1194,21 @@ private function hSetupProc _
 
 	end if
 
-	hFinalizeProcMetadata( proc, stats, mode, options )
+	hFinalizeProcMetadata( *proc, stats, mode, options )
 
 	'' if overloading, update the linked-list
 	if( symbIsOverloaded( proc ) ) then
-		hLinkProcOverload( proc, head_proc )
+		hLinkProcOverload( *proc, head_proc )
 	end if
 
 	proc->stats or= stats
 
 	'' Adding method to UDT?
-	hSetupProcMethod( proc, parent, id, options )
+	hSetupProcMethod( *proc, parent, id, options )
 
 	hSetupProcRegisterParameters( proc )
 
-	function = proc
+	return proc
 end function
 
 function symbAddProc _
@@ -1263,10 +1267,10 @@ function symbAddOperator _
 	sym = symbAddProc( proc, NULL, id_alias, dtype, subtype, attrib, pattrib, mode, options )
 	if( sym = NULL ) then
 		symbProcFreeExt( proc )
-		exit function
+		return NULL
 	end if
 
-	function = sym
+	return sym
 end function
 
 function symbAddCtor _
@@ -1340,7 +1344,7 @@ function symbLookupInternallyMangledSubtype _
 			do
 				lookup_param = symbGetProcHeadParam( sym )
 				proc_param = symbGetProcHeadParam( proc )
-				while( (lookup_param <> NULL) and (proc_param <> NULL) )
+				while( (lookup_param <> NULL) andalso (proc_param <> NULL) )
 					if astIsEqualParamInit( symbGetParamOptExpr( lookup_param ), symbGetParamOptExpr( proc_param ) ) = FALSE then
 						exit while
 					end if
@@ -1349,7 +1353,7 @@ function symbLookupInternallyMangledSubtype _
 				wend
 
 				'' no differences? return the symbol
-				if( (lookup_param = NULL) and (proc_param = NULL) ) then
+				if( (lookup_param = NULL) andalso (proc_param = NULL) ) then
 					return sym
 				end if
 
@@ -1449,7 +1453,7 @@ function symbAddProcPtr _
 		symbSetIsFuncPtr( sym )
 	end if
 
-	function = sym
+	return sym
 end function
 
 '':::::
@@ -1594,6 +1598,7 @@ sub symbGetRealParamDtype overload _
 end sub
 
 function symbByvalArrayNeedsMutableSource( byval param as FBSYMBOL ptr ) as integer
+	if( (param = NULL) orelse (param->subtype = NULL) ) then return FALSE
 	if( symbGetType( param ) <> FB_DATATYPE_STRUCT ) then return FALSE
 	var ext = param->subtype->udt.ext
 	return (ext <> NULL) andalso (ext->copyctorconst = NULL) andalso (ext->copyctor <> NULL)
@@ -1602,10 +1607,11 @@ end function
 function symbAddVarForParam( byval param as FBSYMBOL ptr ) as FBSYMBOL ptr
 	dim as FBARRAYDIM dTB(0) = any
 	dim as FBSYMBOL ptr s = any
-	dim as integer attrib = any, dtype = any, dimensions = any
+	dim as integer attrib = any, dtype = any
 
 	function = NULL
 
+	if( param = NULL ) then exit function
 	dtype = symbGetFullType( param )
 
 	select case as const param->param.mode
@@ -1666,6 +1672,7 @@ function symbAddVarForProcResultParam( byval proc as FBSYMBOL ptr ) as FBSYMBOL 
 	dim as integer dtype = any
 	dim as FBSYMBOL ptr subtype = any
 
+	if( proc = NULL ) then return NULL
 	if( symbProcReturnsOnStack( proc ) = FALSE ) then
 		return NULL
 	end if
@@ -1681,23 +1688,24 @@ function symbAddVarForProcResultParam( byval proc as FBSYMBOL ptr ) as FBSYMBOL 
 	s = symbAddVar( symbUniqueId( ), NULL, dtype, subtype, 0, _
 	                0, dTB(), FB_SYMBATTRIB_PARAMVARBYREF, FB_SYMBOPT_PRESERVECASE )
 
+	if( s = NULL ) then return NULL
 	symbProcAllocExt( proc )
 	proc->proc.ext->res = s
 
 	symbSetIsDeclared( s )
 	symbSetIsImplicit( s )
 
-	function = s
+	return s
 end function
 
 function symbAddProcResultVar( byval proc as FBSYMBOL ptr ) as FBSYMBOL ptr
 	dim as FBARRAYDIM dTB(0) = any
 	dim as FBSYMBOL ptr res = any
 	dim as integer dtype = any
-	dim as const zstring ptr id = any
 
 	'' UDT on stack? No local result var needs to be added;
 	'' the hidden result param is used instead.
+	if( proc = NULL ) then return NULL
 	if( symbProcReturnsOnStack( proc ) ) then
 		return symbGetProcResult( proc )
 	end if
@@ -1722,7 +1730,7 @@ function symbAddProcResultVar( byval proc as FBSYMBOL ptr ) as FBSYMBOL ptr
 	symbSetIsDeclared( res )
 	symbSetIsImplicit( res )
 
-	function = res
+	return res
 end function
 
 '':::::
@@ -1766,11 +1774,10 @@ function symbFindOverloadProc _
 	dim as longint semantic_candidate
 
 	dim as FBSYMBOL ptr ovl = any, ovl_param = any, param = any
-	dim as FBSYMBOL ptr ovl_subtype = any, subtype = any
-	dim as integer ovl_params = any, params = any, i = any
+	dim as integer ovl_params = any, params = any
 
 	''
-	if( (ovl_head_proc = NULL) or (proc = NULL) ) then
+	if( (ovl_head_proc = NULL) orelse (proc = NULL) ) then
 		return fbSemanticModelPrototypeEnd(semantic_prototype, 0, NULL, "invalid-input")
 	end if
 
@@ -1856,7 +1863,7 @@ function symbFindOverloadProc _
 		ovl = symbGetProcOvlNext( ovl )
 	loop while( ovl <> NULL )
 
-	function = fbSemanticModelPrototypeEnd(semantic_prototype, 0, NULL, "not-found")
+	return fbSemanticModelPrototypeEnd(semantic_prototype, 0, NULL, "not-found")
 
 end function
 
@@ -1889,7 +1896,7 @@ function symbFindOpOvlProc _
 		ovl = symbGetProcOvlNext( ovl )
 	loop
 
-	function = NULL
+	return NULL
 
 end function
 
@@ -1910,82 +1917,14 @@ function symbFindCtorProc _
 end function
 
 '':::::
-#macro hCheckCtorOvl _
-	( _
-		param_subtype, _
-		arg_expr, _
-		arg_mode, _
-		options _
-	)
+'' Minor penalties in the string matching table below. Changing the
+'' character width ranks below adapting a descriptor or taking an address.
+const STR_MATCH_ADAPT = 1
+const STR_MATCH_DESCRIPTOR = 2
+const STR_MATCH_CHANGE_WIDTH = 3
+const STR_MATCH_CHANGE_WIDTH_PTR = 4
+#assert STR_MATCH_CHANGE_WIDTH_PTR < FB_OVLPROC_MINORSCALE
 
-	if( (options and FB_SYMBFINDOPT_NO_CTOR) = 0 ) then
-		dim as integer err_num = any
-		dim as FBSYMBOL ptr proc = any
-
-		proc = symbFindCtorOvlProc( param_subtype, _
-		                            arg_expr, _
-		                            arg_mode, _
-		                            @err_num, _
-		                            FB_SYMBFINDOPT_NO_CTOR )
-
-		if( proc <> NULL ) then
-			return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
-				arg_mode, FB_OVLPROC_HALFMATCH - OvlMatchScore( FB_DATATYPE_STRUCT, 0 ), "ctor-conversion")
-		end if
-	end if
-#endmacro
-
-#macro hCheckCastOvlEx _
-	( _
-		param_mode, _
-		param_dtype, _
-		param_subtype, _
-		arg_expr, _
-		options _
-	)
-
-	if( (options and FB_SYMBFINDOPT_NO_CAST) = 0 ) then
-		dim as integer err_num = any
-		dim as FBSYMBOL ptr proc = any
-
-		proc = symbFindCastOvlProc( param_dtype, _
-		                            param_subtype, _
-		                            arg_expr, _
-		                            @err_num, _
-		                            options or FB_SYMBFINDOPT_NO_CAST )
-
-		if( proc <> NULL ) then
-			'' calculate a new match score based on the CAST() return type rank
-			'' we can't keep the FB_OVLPROC_TYPEMATCH and FB_OVLPROC_HALFMATCH
-			'' level of match scores because we don't want the score to interfere
-			'' with non-cast and non-conversion scores.  Instead, reduce the scores:
-			'' FB_OVLPROC_TYPEMATCH => FB_OVLPROC_CASTMATCH
-			'' FB_OVLPROC_HALFMATCH => FB_OVLPROC_CONVMATCH
-
-			var match = hCalcTypesDiff( param_dtype, _
-			                            param_subtype, _
-			                            symbGetFullType( proc ), _
-			                            symbGetSubType( proc ), _
-			                            NULL, _
-			                            param_mode )
-
-			if( match >= FB_OVLPROC_TYPEMATCH ) then
-				match = match - FB_OVLPROC_TYPEMATCH + FB_OVLPROC_CASTMATCH
-			elseif( match >= FB_OVLPROC_HALFMATCH ) then
-				'' Subtract the band being remapped. Subtracting TYPEMATCH
-				'' turns an exact HALFMATCH into NO_MATCH instead of CONVMATCH.
-				match = match - FB_OVLPROC_HALFMATCH + FB_OVLPROC_CONVMATCH
-			else
-				match = FB_OVLPROC_CONVMATCH - OvlMatchScore( FB_DATATYPE_STRUCT, 0 )
-			end if
-
-			return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
-				arg_mode, match, "cast-conversion")
-		end if
-	end if
-#endmacro
-
-'':::::
 private function hCalcStringParamDiff _
 	( _
 		byval arg_dtype as integer, _
@@ -2005,10 +1944,10 @@ private function hCalcStringParamDiff _
 		select case arg_dtype
 		case FB_DATATYPE_CHAR
 			'' zstring => string
-			function = FB_OVLPROC_FULLMATCH - OvlMatchScore( 0, 2 )
+			function = FB_OVLPROC_FULLMATCH - STR_MATCH_DESCRIPTOR
 		case FB_DATATYPE_WCHAR
 			'' wstring => string
-			function = FB_OVLPROC_HALFMATCH - OvlMatchScore( 0, 2 )
+			function = FB_OVLPROC_HALFMATCH - STR_MATCH_DESCRIPTOR
 		end select
 	end select
 
@@ -2025,7 +1964,7 @@ private function hCalcTypesDiff _
 		byval mode as FB_PARAMMODE = 0 _
 	) as FB_OVLPROC_MATCH_SCORE
 
-	dim as integer arg_dclass = any, param_dt = any, arg_dt = any
+	dim as integer arg_dclass = any
 	dim as integer param_dtype, arg_dtype
 
 	function = FB_OVLPROC_NO_MATCH
@@ -2067,20 +2006,20 @@ private function hCalcTypesDiff _
 				select case( arg_dtype )
 				case FB_DATATYPE_CHAR
 					'' zstring => zstring
-					return FB_OVLPROC_FULLMATCH - OvlMatchScore( 0, 0 )
+					return FB_OVLPROC_FULLMATCH
 				case FB_DATATYPE_WCHAR
 					'' wstring => zstring
-					return FB_OVLPROC_HALFMATCH - OvlMatchScore( 0, 3 )
+					return FB_OVLPROC_HALFMATCH - STR_MATCH_CHANGE_WIDTH
 				end select
 				return FB_OVLPROC_NO_MATCH
 			case FB_DATATYPE_WCHAR
 				select case( arg_dtype )
 				case FB_DATATYPE_CHAR
 					'' zstring => wstring
-					return FB_OVLPROC_HALFMATCH - OvlMatchScore( 0, 3 )
+					return FB_OVLPROC_HALFMATCH - STR_MATCH_CHANGE_WIDTH
 				case FB_DATATYPE_WCHAR
 					'' wstring => wstring
-					return FB_OVLPROC_FULLMATCH - OvlMatchScore( 0, 0 )
+					return FB_OVLPROC_FULLMATCH
 				end select
 				return FB_OVLPROC_NO_MATCH
 
@@ -2092,19 +2031,19 @@ private function hCalcTypesDiff _
 				select case( arg_dtype )
 				case FB_DATATYPE_CHAR
 					'' zstring => zstring ptr
-					return FB_OVLPROC_FULLMATCH - OvlMatchScore( 0, 1 )
+					return FB_OVLPROC_FULLMATCH - STR_MATCH_ADAPT
 				case FB_DATATYPE_WCHAR
 					'' wstring => zstring ptr
-					return FB_OVLPROC_HALFMATCH - OvlMatchScore( 0, 4 )
+					return FB_OVLPROC_HALFMATCH - STR_MATCH_CHANGE_WIDTH_PTR
 				end select
 			case typeAddrOf( FB_DATATYPE_WCHAR )
 				select case( arg_dtype )
 				case FB_DATATYPE_CHAR
 					'' zstring => wstring ptr
-					return FB_OVLPROC_HALFMATCH - OvlMatchScore( 0, 4 )
+					return FB_OVLPROC_HALFMATCH - STR_MATCH_CHANGE_WIDTH_PTR
 				case FB_DATATYPE_WCHAR
 					'' wstring => wstring ptr
-					return FB_OVLPROC_FULLMATCH - OvlMatchScore( 0, 1 )
+					return FB_OVLPROC_FULLMATCH - STR_MATCH_ADAPT
 				end select
 
 			'' Any other non-z/wstring param from FB_DATACLASS_INTEGER:
@@ -2156,7 +2095,7 @@ private function hCalcTypesDiff _
 				'' Additionally we also allow Any Ptr arguments to match all
 				'' pointer parameters, because we also allow such assignments,
 				'' unlike C++.
-				if( (param_dtype = typeAddrOf( FB_DATATYPE_VOID )) or _
+				if( (param_dtype = typeAddrOf( FB_DATATYPE_VOID )) orelse _
 				    (arg_dtype = typeAddrOf( FB_DATATYPE_VOID )) ) then
 					return FB_OVLPROC_HALFMATCH
 				end if
@@ -2186,16 +2125,16 @@ private function hCalcTypesDiff _
 			select case param_dtype
 			case FB_DATATYPE_CHAR
 				'' string => zstring
-				return FB_OVLPROC_FULLMATCH - OvlMatchScore( 0, 1 )
+				return FB_OVLPROC_FULLMATCH - STR_MATCH_ADAPT
 			case typeAddrOf( FB_DATATYPE_CHAR )
 				'' string => zstring ptr
-				return FB_OVLPROC_FULLMATCH - OvlMatchScore( 0, 2 )
+				return FB_OVLPROC_FULLMATCH - STR_MATCH_DESCRIPTOR
 			case FB_DATATYPE_WCHAR
 				'' string => wstring
-				return FB_OVLPROC_HALFMATCH - OvlMatchScore( 0, 3 )
+				return FB_OVLPROC_HALFMATCH - STR_MATCH_CHANGE_WIDTH
 			case typeAddrOf( FB_DATATYPE_WCHAR )
 				'' string => wstring ptr
-				return FB_OVLPROC_HALFMATCH - OvlMatchScore( 0, 4 )
+				return FB_OVLPROC_HALFMATCH - STR_MATCH_CHANGE_WIDTH_PTR
 			end select
 
 		end select
@@ -2226,9 +2165,9 @@ private function hCalcTypesDiff _
 	'' string?
 	case FB_DATACLASS_STRING
 		if( typeGet( param_dtype ) = FB_DATATYPE_USTRING ) then
-			return FB_OVLPROC_HALFMATCH - OvlMatchScore( 0, 3 )
+			return FB_OVLPROC_HALFMATCH - STR_MATCH_CHANGE_WIDTH
 		elseif( typeGet( arg_dtype ) = FB_DATATYPE_USTRING ) then
-			return FB_OVLPROC_HALFMATCH - OvlMatchScore( 0, 2 )
+			return FB_OVLPROC_HALFMATCH - STR_MATCH_DESCRIPTOR
 		end if
 		return hCalcStringParamDiff( arg_dtype, arg_dclass )
 
@@ -2236,10 +2175,42 @@ private function hCalcTypesDiff _
 
 end function
 
+private function hRemapCastMatch( byval match as FB_OVLPROC_MATCH_SCORE ) as FB_OVLPROC_MATCH_SCORE
+	'' TYPEMATCH maps to CASTMATCH and HALFMATCH to CONVMATCH.
+	'' Both translations must preserve the same offset within the band.
+	const CAST_PENALTY = FB_OVLPROC_HALFMATCH - FB_OVLPROC_CONVMATCH
+	#assert CAST_PENALTY = FB_OVLPROC_TYPEMATCH - FB_OVLPROC_CASTMATCH
+
+	if( match >= FB_OVLPROC_HALFMATCH ) then return match - CAST_PENALTY
+	return FB_OVLPROC_CONVMATCH - OvlMatchScore( FB_DATATYPE_STRUCT, 0 )
+end function
+
+private function hCastConversionScore _
+	( _
+		byval param_mode as FB_PARAMMODE, _
+		byval param_dtype as integer, _
+		byval param_subtype as FBSYMBOL ptr, _
+		byval arg_expr as ASTNODE ptr, _
+		byval options as FB_SYMBFINDOPT _
+	) as FB_OVLPROC_MATCH_SCORE
+
+	if( options and FB_SYMBFINDOPT_NO_CAST ) then return FB_OVLPROC_NO_MATCH
+
+	dim as FB_ERRMSG err_num = any
+	var proc = symbFindCastOvlProc( param_dtype, param_subtype, arg_expr, _
+		@err_num, options or FB_SYMBFINDOPT_NO_CAST )
+	if( proc = NULL ) then return FB_OVLPROC_NO_MATCH
+
+	var match = hCalcTypesDiff( param_dtype, param_subtype, _
+		symbGetFullType( proc ), symbGetSubType( proc ), NULL, param_mode )
+	return hRemapCastMatch( match )
+
+end function
+
 '':::::
 private function hCheckOvlParam _
 	( _
-		byval param as FBSYMBOL ptr, _
+		byref param as FBSYMBOL, _
 		byval arg_expr as ASTNODE ptr, _
 		byval arg_mode as integer, _
 		byval options as FB_SYMBFINDOPT, _
@@ -2255,19 +2226,19 @@ private function hCheckOvlParam _
 	'' arg not passed?
 	if( arg_expr = NULL ) then
 		'' is param optional?
-		if( symbParamIsOptional( param ) ) then
-			return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
+		if( symbParamIsOptional( @param ) ) then
+			return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
 				arg_mode, FB_OVLPROC_FULLMATCH, "optional-default")
 		else
-			return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
+			return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
 				arg_mode, FB_OVLPROC_NO_MATCH, "required-omission")
 		end if
 	end if
 
-	param_dtype = symbGetFullType( param )
-	param_subtype = symbGetSubType( param )
-	param_ptrcnt = symbGetPtrCnt( param )
-	param_mode = symbGetParamMode( param )
+	param_dtype = symbGetFullType( @param )
+	param_subtype = symbGetSubType( @param )
+	param_ptrcnt = symbGetPtrCnt( @param )
+	param_mode = symbGetParamMode( @param )
 
 	arg_dtype = astGetFullType( arg_expr )
 	arg_subtype = astGetSubType( arg_expr )
@@ -2276,28 +2247,28 @@ private function hCheckOvlParam _
 	'' by descriptor param?
 	case FB_PARAMMODE_BYDESC
 		'' Explicit BYVAL with array syntax requires a copying parameter.
-		dim as integer copies_array = symbIsByvalArray( param )
+		dim as integer copies_array = symbIsByvalArray( @param )
 		if( arg_mode <> FB_PARAMMODE_BYDESC andalso _
 		    (arg_mode <> FB_PARAMMODE_BYVALARRAY orelse copies_array = FALSE) ) then
-			return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
+			return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
 				arg_mode, FB_OVLPROC_NO_MATCH, "descriptor-mode")
 		end if
 
 		var match = FB_OVLPROC_FULLMATCH
 
 		if( copies_array ) then
-			if( typeUnsetIsConst( param_dtype ) <> typeUnsetIsConst( arg_dtype ) or _
-			    param_subtype <> arg_subtype or _
-			    (typeIsConst( arg_dtype ) andalso symbByvalArrayNeedsMutableSource( param )) ) then
+			if( typeUnsetIsConst( param_dtype ) <> typeUnsetIsConst( arg_dtype ) orelse _
+			    param_subtype <> arg_subtype orelse _
+			    (typeIsConst( arg_dtype ) andalso symbByvalArrayNeedsMutableSource( @param )) ) then
 				match = FB_OVLPROC_NO_MATCH
 			end if
-		elseif( symbParamWasDeclaredAsAny( param ) = FALSE ) then
+		elseif( symbParamWasDeclaredAsAny( @param ) = FALSE ) then
 			match = typeCalcMatch( param_dtype, param_subtype, param_mode, arg_dtype, arg_subtype )
 		end if
 
 		'' not same type?
 		if( match < FB_OVLPROC_TYPEMATCH ) then
-			return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
+			return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
 				arg_mode, FB_OVLPROC_NO_MATCH, "descriptor-type")
 		end if
 
@@ -2309,26 +2280,26 @@ private function hCheckOvlParam _
 
 		'' If the BYDESC parameter has unknown dimensions, any array can be passed.
 		'' Otherwise, only arrays with unknown or matching dimensions can be passed.
-		if( param->param.bydescdimensions > 0 ) then
-			if( (param->param.bydescdimensions <> symbGetArrayDimensions( array )) and _
+		if( param.param.bydescdimensions > 0 ) then
+			if( (param.param.bydescdimensions <> symbGetArrayDimensions( array )) and _
 			    (symbGetArrayDimensions( array ) > 0) ) then
-				return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
+				return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
 					arg_mode, FB_OVLPROC_NO_MATCH, "descriptor-rank")
 			end if
 		end if
 
-		return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
+		return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
 			arg_mode, match, "descriptor-match")
 
 	'' byref param?
 	case FB_PARAMMODE_BYREF
-		if( symbParamWasDeclaredAsAny( param ) ) then
+		if( symbParamWasDeclaredAsAny( @param ) ) then
 			if( arg_mode = FB_PARAMMODE_BYDESC ) then
-				return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
+				return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
 					arg_mode, FB_OVLPROC_NO_MATCH, "byref-descriptor")
 			end if
 
-			return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
+			return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
 				arg_mode, FB_OVLPROC_HALFMATCH, "byref-any")
 		end if
 
@@ -2340,7 +2311,7 @@ private function hCheckOvlParam _
 			'' invalid type? refuse..
 			if( (typeGetClass( arg_dtype ) <> FB_DATACLASS_INTEGER) or _
 				(typeGetSize( arg_dtype ) <> env.pointersize) ) then
-				return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
+				return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
 					arg_mode, FB_OVLPROC_NO_MATCH, "byref-byval-width")
 			end if
 
@@ -2356,13 +2327,13 @@ private function hCheckOvlParam _
 
 	case else
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-		return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
+		return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
 			arg_mode, FB_OVLPROC_NO_MATCH, "invalid-mode")
 	end select
 
 	'' arg passed by descriptor? refuse..
-	if( arg_mode = FB_PARAMMODE_BYDESC or arg_mode = FB_PARAMMODE_BYVALARRAY ) then
-		return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
+	if( arg_mode = FB_PARAMMODE_BYDESC orelse arg_mode = FB_PARAMMODE_BYVALARRAY ) then
+		return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
 			arg_mode, FB_OVLPROC_NO_MATCH, "argument-descriptor")
 	end if
 
@@ -2400,7 +2371,7 @@ private function hCheckOvlParam _
 
 			'' Exact same CONSTs? Then there's no point in calling symbCheckConstAssignTopLevel().
 			if( typeGetConstMask( param_dtype ) = typeGetConstMask( arg_dtype ) ) then
-				return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
+				return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
 					arg_mode, match, "same-type")
 			end if
 
@@ -2412,58 +2383,42 @@ private function hCheckOvlParam _
 					match -= OvlMatchScore( FB_DATATYPES, 0 )
 				end if
 				match += OvlMatchScore( const_matches, 0 )
-				return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
+				return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
 					arg_mode, match, "compatible-const")
 			end if
 
 			'' Same/compatible type, but mismatch due to CONSTness
-			return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
+			return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
 				arg_mode, FB_OVLPROC_NO_MATCH, "incompatible-const")
 		end if
 	end if
 
-	'' different types..
-
-	select case param_dtype
-	'' UDT? try to find a ctor
-	case FB_DATATYPE_STRUCT ', FB_DATATYPE_CLASS
-		hCheckCtorOvl( param_subtype, _
-		               arg_expr, _
-		               arg_mode, _
-		               options )
-
-		'' and at last, try implicit casting..
-		hCheckCastOvlEx( param_mode, _
-		                 param_dtype, _
-		                 param_subtype, _
-		                 arg_expr, _
-		                 options )
-
-		return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
-			arg_mode, FB_OVLPROC_NO_MATCH, "udt-no-conversion")
-
-	'' enum param? refuse any other argument type, even integers,
-	'' or operator overloading wouldn't work (as in C++)
-	case FB_DATATYPE_ENUM
-		return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
+	'' Prefer a converting constructor over an implicit cast.
+	if( param_dtype = FB_DATATYPE_STRUCT ) then
+		if( (options and FB_SYMBFINDOPT_NO_CTOR) = 0 ) then
+			dim as FB_ERRMSG err_num = any
+			if( symbFindCtorOvlProc( param_subtype, arg_expr, arg_mode, @err_num, FB_SYMBFINDOPT_NO_CTOR ) <> NULL ) then
+				return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
+					arg_mode, FB_OVLPROC_HALFMATCH - OvlMatchScore( FB_DATATYPE_STRUCT, 0 ), "ctor-conversion")
+			end if
+		end if
+	elseif( param_dtype = FB_DATATYPE_ENUM ) then
+		'' Even integers must be rejected here for enum operator overloads.
+		return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
 			arg_mode, FB_OVLPROC_NO_MATCH, "enum-mismatch")
+	end if
 
-	case else
-		select case arg_dtype
-		'' UDT arg? try implicit casting..
-		case FB_DATATYPE_STRUCT ', FB_DATATYPE_CLASS
-			hCheckCastOvlEx( param_mode, _
-			                 param_dtype, _
-			                 param_subtype, _
-			                 arg_expr, _
-			                 options )
+	if( (param_dtype = FB_DATATYPE_STRUCT) orelse (arg_dtype = FB_DATATYPE_STRUCT) ) then
+		var score = hCastConversionScore( param_mode, param_dtype, param_subtype, arg_expr, options )
+		if( score = FB_OVLPROC_NO_MATCH ) then
+			return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
+				arg_mode, score, "udt-no-conversion")
+		end if
+		return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
+			arg_mode, score, "cast-conversion")
+	end if
 
-			return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
-				arg_mode, FB_OVLPROC_NO_MATCH, "udt-no-conversion")
-		end select
-	end select
-
-	'' last resource, calc the differences
+	'' Fall back to the built-in type conversions.
 	dim as FB_OVLPROC_MATCH_SCORE semantic_score = hCalcTypesDiff( param_dtype, _
 	                           param_subtype, _
 	                           arg_dtype, _
@@ -2471,7 +2426,7 @@ private function hCheckOvlParam _
 	                           arg_expr, _
 	                           param_mode )
 
-	return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, param, arg_expr, _
+	return fbSemanticModelResolutionArgument(semantic_candidate, semantic_ordinal, @param, arg_expr, _
 		arg_mode, semantic_score, "type-difference")
 
 end function
@@ -2479,11 +2434,11 @@ end function
 '':::::
 private function hCheckOvlProc _
 	( _
-		byval ovl_head_proc as FBSYMBOL ptr, _
+		byref ovl_head_proc as FBSYMBOL, _
 		byval args as integer, _
 		byval arg_head as FB_CALL_ARG ptr, _
 		byval options as FB_SYMBFINDOPT, _
-		byval ovl as FBSYMBOL ptr, _
+		byref ovl as FBSYMBOL, _
 		byref exact_matches as integer, _
 		byref is_match as integer, _
 		byval semantic_candidate as longint _
@@ -2492,18 +2447,17 @@ private function hCheckOvlProc _
 	dim as FBSYMBOL ptr param = any
 	dim as FB_OVLPROC_MATCH_SCORE arg_matchscore = any
 	dim as FB_OVLPROC_MATCH_SCORE matchscore = FB_OVLPROC_NO_MATCH
-	dim as integer matchcount = any
 	dim as FB_CALL_ARG ptr arg = any
 
 	dim as string semantic_reason = "argument-count"
 	dim as integer semantic_exact_known = FALSE, semantic_exact = -1
 
-	dim as integer is_property = symbIsProperty( ovl_head_proc )
+	dim as integer is_property = symbIsProperty( @ovl_head_proc )
 
 	is_match = FALSE
 
-	dim as integer params = symbGetProcParams( ovl )
-	if( symbIsMethod( ovl ) ) then
+	dim as integer params = symbGetProcParams( @ovl )
+	if( symbIsMethod( @ovl ) ) then
 		params -= 1
 	end if
 
@@ -2512,14 +2466,14 @@ private function hCheckOvlProc _
 		'' get?
 		if( (options and FB_SYMBFINDOPT_PROPGET) <> 0 ) then
 			'' don't check if it's set
-			if( symbGetType( ovl ) = FB_DATATYPE_VOID ) then
+			if( symbGetType( @ovl ) = FB_DATATYPE_VOID ) then
 				params = -1
 				semantic_reason = "property-accessor"
 			end if
 		'' set..
 		else
 			'' don't check if it's get
-			if( symbGetType( ovl ) <> FB_DATATYPE_VOID ) then
+			if( symbGetType( @ovl ) <> FB_DATATYPE_VOID ) then
 				params = -1
 				semantic_reason = "property-accessor"
 			end if
@@ -2530,9 +2484,9 @@ private function hCheckOvlProc _
 	if( args <= params ) then
 		semantic_reason = "parameter-checks"
 		semantic_exact_known = TRUE
-		param = symbGetProcHeadParam( ovl )
-		if( symbIsMethod( ovl ) ) then
-			param = param->next
+		param = symbGetProcHeadParam( @ovl )
+		if( symbIsMethod( @ovl ) ) then
+			if( param <> NULL ) then param = param->next
 		end if
 
 		exact_matches = 0
@@ -2542,8 +2496,16 @@ private function hCheckOvlProc _
 		for i as integer = 0 to args-1
 
 			'' Check for matching parameter.
+			'' An omitted argument has a node with a NULL expression.
+			'' A missing node means the counts and lists disagree.
+			if( (param = NULL) orelse (arg = NULL) ) then
+				semantic_reason = "incomplete-argument-list"
+				matchscore = FB_OVLPROC_NO_MATCH
+				exit for
+			end if
+
 			arg_matchscore = hCheckOvlParam( _
-				param, _
+				*param, _
 				arg->expr, _
 				arg->mode, _
 				options, _
@@ -2570,11 +2532,16 @@ private function hCheckOvlProc _
 
 		'' If there were no args, then assume it's a match and
 		'' then check the remaining params, if any.
-		is_match = (args = 0) or (matchscore > FB_OVLPROC_NO_MATCH)
+		is_match = (args = 0) orelse (matchscore > FB_OVLPROC_NO_MATCH)
 
 		'' Fewer args than params? Check whether the missing ones are optional.
 		for i as integer = args to params-1
 			'' not optional? exit
+			if( param = NULL ) then
+				semantic_reason = "incomplete-parameter-list"
+				is_match = FALSE
+				exit for
+			end if
 			if( symbParamIsOptional( param ) = FALSE ) then
 				'' Missing arg for this param - not a match afterall.
 				semantic_reason = "missing-required"
@@ -2613,6 +2580,10 @@ function symbFindClosestOvlProc _
 	dim as FB_OVLPROC_MATCH_SCORE matchscore = any, max_matchscore = any
 	dim as integer exact_matches = any, matchcount = any, is_match = any
 
+	if( err_num = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 	*err_num = FB_ERRMSG_OK
 	dim as longint semantic_scope = fbSemanticModelResolutionBegin("closest", ovl_head_proc, args, options)
 	dim as longint semantic_candidate, semantic_closest, semantic_confirmation
@@ -2632,18 +2603,18 @@ function symbFindClosestOvlProc _
 		semantic_candidate = fbSemanticModelResolutionCandidate(semantic_scope, ovl, "screen")
 		dim as string semantic_action = "rejected"
 		matchscore = hCheckOvlProc( _
-			ovl_head_proc, _
+			*ovl_head_proc, _
 			args, _
 			arg_head, _
 			options or FB_SYMBFINDOPT_NO_ERROR, _
-			ovl, _
+			*ovl, _
 			exact_matches, _
 			is_match, _
 			semantic_candidate )
 
 		if( is_match ) then
 			'' First match, or better match than any previous overload?
-			if( (matchcount = 0) or (matchscore > max_matchscore) ) then
+			if( (matchcount = 0) orelse (matchscore > max_matchscore) ) then
 				dim as integer eligible = TRUE
 				'' an operator overload candidate is only eligible if
 				'' there is at least one exact arg match
@@ -2681,29 +2652,29 @@ function symbFindClosestOvlProc _
 	'' more than one possibility?
 	if( matchcount > 1 ) then
 		*err_num = FB_ERRMSG_AMBIGUOUSCALLTOPROC
-		function = fbSemanticModelResolutionEnd(semantic_scope, 0, 0, max_matchscore, matchcount, *err_num, NULL)
+		return fbSemanticModelResolutionEnd(semantic_scope, 0, 0, max_matchscore, matchcount, *err_num, NULL)
 	else
 		if( closest_proc ) then
 			semantic_confirmation = fbSemanticModelResolutionCandidate(semantic_scope, closest_proc, "confirm")
 			matchscore = hCheckOvlProc( _
-				ovl_head_proc, _
+				*ovl_head_proc, _
 				args, _
 				arg_head, _
 				options, _
-				closest_proc, _
+				*closest_proc, _
 				exact_matches, _
 				is_match, _
 				semantic_confirmation )
 
 			if( is_match = FALSE ) then
-				function = fbSemanticModelResolutionEnd(semantic_scope, 0, semantic_confirmation, max_matchscore, matchcount, *err_num, NULL)
+				return fbSemanticModelResolutionEnd(semantic_scope, 0, semantic_confirmation, max_matchscore, matchcount, *err_num, NULL)
 			else
 				fbSemanticModelConstructorString(ovl_head_proc, closest_proc, args, arg_head, options)
-				function = fbSemanticModelResolutionEnd(semantic_scope, semantic_closest, semantic_confirmation, _
+				return fbSemanticModelResolutionEnd(semantic_scope, semantic_closest, semantic_confirmation, _
 					max_matchscore, matchcount, *err_num, closest_proc)
 			end if
 		else
-			function = fbSemanticModelResolutionEnd(semantic_scope, 0, 0, max_matchscore, matchcount, *err_num, NULL)
+			return fbSemanticModelResolutionEnd(semantic_scope, 0, 0, max_matchscore, matchcount, *err_num, NULL)
 		end if
 	end if
 
@@ -2721,7 +2692,12 @@ function symbFindBopOvlProc _
 	dim as FB_CALL_ARG arg1 = any, arg2 = any
 	dim as FBSYMBOL ptr proc = any
 
+	if( err_num = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 	*err_num = FB_ERRMSG_OK
+	if( (l = NULL) orelse (r = NULL) ) then return NULL
 
 	'' at least one must be an UDT
 	select case astGetDataType( l )
@@ -2756,7 +2732,7 @@ function symbFindBopOvlProc _
 		end if
 	end if
 
-	function = proc
+	return proc
 
 end function
 
@@ -2772,14 +2748,19 @@ function symbFindSelfBopOvlProc _
 	dim as FB_CALL_ARG arg1 = any
 	dim as FBSYMBOL ptr proc = any, head_proc = any
 
+	if( err_num = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 	*err_num = FB_ERRMSG_OK
+	if( l = NULL ) then return NULL
 
 	'' lhs must be an UDT
 	select case astGetDataType( l )
 	case FB_DATATYPE_STRUCT
 		dim as FBSYMBOL ptr subtype = astGetSubType( l )
 
-		if( subtype->udt.ext = NULL ) then
+		if( (subtype = NULL) orelse (subtype->udt.ext = NULL) ) then
 			return NULL
 		end if
 
@@ -2817,7 +2798,7 @@ function symbFindSelfBopOvlProc _
 		end if
 	end if
 
-	function = proc
+	return proc
 
 end function
 
@@ -2832,7 +2813,12 @@ function symbFindUopOvlProc _
 	dim as FB_CALL_ARG arg1 = any
 	dim as FBSYMBOL ptr proc = any
 
+	if( err_num = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 	*err_num = FB_ERRMSG_OK
+	if( l = NULL ) then return NULL
 
 	'' arg must be an UDT
 	select case astGetDataType( l )
@@ -2856,7 +2842,7 @@ function symbFindUopOvlProc _
 		end if
 	end if
 
-	function = proc
+	return proc
 
 end function
 
@@ -2870,14 +2856,19 @@ function symbFindSelfUopOvlProc _
 
 	dim as FBSYMBOL ptr proc = any, head_proc = any
 
+	if( err_num = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 	*err_num = FB_ERRMSG_OK
+	if( l = NULL ) then return NULL
 
 	'' lhs must be an UDT
 	select case astGetDataType( l )
 	case FB_DATATYPE_STRUCT
 		dim as FBSYMBOL ptr subtype = astGetSubType( l )
 
-		if( subtype->udt.ext = NULL ) then
+		if( (subtype = NULL) orelse (subtype->udt.ext = NULL) ) then
 			return NULL
 		end if
 
@@ -2913,14 +2904,14 @@ function symbFindSelfUopOvlProc _
 		end if
 	end if
 
-	function = proc
+	return proc
 
 end function
 
 '':::::
 private function hCheckCastOvl _
 	( _
-		byval proc as FBSYMBOL ptr, _
+		byref proc as FBSYMBOL, _
 		byval to_dtype as integer, _
 		byval to_subtype as FBSYMBOL ptr, _
 		byval options as FB_SYMBFINDOPT, _
@@ -2930,8 +2921,8 @@ private function hCheckCastOvl _
 	dim as integer proc_dtype = any
 	dim as FBSYMBOL ptr proc_subtype = any
 
-	proc_dtype = symbGetFullType( proc )
-	proc_subtype = symbGetSubType( proc )
+	proc_dtype = symbGetFullType( @proc )
+	proc_subtype = symbGetSubType( @proc )
 
 	'' same types?
 	if( typeGetDtAndPtrOnly( proc_dtype ) = typeGetDtAndPtrOnly( to_dtype ) ) then
@@ -2942,23 +2933,23 @@ private function hCheckCastOvl _
 			'' same const?
 			if( proc_dtype = to_dtype ) then
 				return fbSemanticModelResolutionCastScore(semantic_candidate, FB_OVLPROC_FULLMATCH, _
-					proc->proc.params, "cast-exact")
+					proc.proc.params, "cast-exact")
 			end if
 
 			return fbSemanticModelResolutionCastScore(semantic_candidate, FB_OVLPROC_TYPEMATCH, _
-				proc->proc.params, "cast-const")
+				proc.proc.params, "cast-const")
 		end if
 
 		if( typeIsPtr( proc_dtype ) ) then
 			return fbSemanticModelResolutionCastScore(semantic_candidate, FB_OVLPROC_NO_MATCH, _
-				proc->proc.params, "cast-pointer-subtype")
+				proc.proc.params, "cast-pointer-subtype")
 		end if
 	end if
 
 	'' different types..
 	if( (options and FB_SYMBFINDOPT_EXPLICIT) <> 0 ) then
 		return fbSemanticModelResolutionCastScore(semantic_candidate, FB_OVLPROC_NO_MATCH, _
-			proc->proc.params, "cast-explicit-mismatch")
+			proc.proc.params, "cast-explicit-mismatch")
 	end if
 
 	select case typeGet( proc_dtype )
@@ -2966,14 +2957,14 @@ private function hCheckCastOvl _
 	'' don't try to do coercion inside a casting routine)
 	case FB_DATATYPE_STRUCT, FB_DATATYPE_ENUM ', FB_DATATYPE_CLASS
 		return fbSemanticModelResolutionCastScore(semantic_candidate, FB_OVLPROC_NO_MATCH, _
-			proc->proc.params, "cast-nominal-result")
+			proc.proc.params, "cast-nominal-result")
 
 	case else
 		select case typeGet( to_dtype )
 		'' UDT arg? refuse
 		case FB_DATATYPE_STRUCT ', FB_DATATYPE_CLASS
 			return fbSemanticModelResolutionCastScore(semantic_candidate, FB_OVLPROC_NO_MATCH, _
-				proc->proc.params, "cast-nominal-target")
+				proc.proc.params, "cast-nominal-target")
 		end select
 
 	end select
@@ -2985,7 +2976,7 @@ private function hCheckCastOvl _
 	                           to_subtype, _
 	                           NULL )
 
-	return fbSemanticModelResolutionCastScore(semantic_candidate, semantic_score, proc->proc.params, "cast-type-difference")
+	return fbSemanticModelResolutionCastScore(semantic_candidate, semantic_score, proc.proc.params, "cast-type-difference")
 
 end function
 
@@ -2996,12 +2987,17 @@ function symbFindCastOvlProc _
 		byval to_subtype as FBSYMBOL ptr, _
 		byval l as ASTNODE ptr, _
 		byval err_num as FB_ERRMSG ptr, _
-		byval options as FB_SYMBFINDOPT = FB_SYMBFINDOPT_NONE _
+		byval options as FB_SYMBFINDOPT _
 	) as FBSYMBOL ptr
 
 	dim as FBSYMBOL ptr proc_head = any
 
+	if( err_num = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 	*err_num = FB_ERRMSG_OK
+	if( l = NULL ) then return NULL
 
 	'' arg must be an UDT
 	select case astGetDataType( l )
@@ -3029,7 +3025,7 @@ function symbFindCastOvlProc _
 	dim as longint semantic_scope = fbSemanticModelResolutionBegin(semantic_kind, proc_head, 0, options, to_dtype, to_subtype)
 	dim as longint semantic_candidate, semantic_closest
 
-	dim as FBSYMBOL ptr p = any, proc = any, closest_proc = any
+	dim as FBSYMBOL ptr proc = any, closest_proc = any
 	dim as FB_OVLPROC_MATCH_SCORE matchscore = any, max_matchscore = any
 	dim as integer matchcount = any
 
@@ -3045,7 +3041,7 @@ function symbFindCastOvlProc _
 
 			semantic_candidate = fbSemanticModelResolutionCandidate(semantic_scope, proc, "cast")
 			dim as string semantic_action = "rejected"
-			matchscore = hCheckCastOvl( proc, to_dtype, to_subtype, options, semantic_candidate )
+			matchscore = hCheckCastOvl( *proc, to_dtype, to_subtype, options, semantic_candidate )
 			if( matchscore > max_matchscore ) then
 				closest_proc = proc
 				max_matchscore = matchscore
@@ -3125,7 +3121,7 @@ function symbFindCastOvlProc _
 		end if
 	end if
 
-	function = fbSemanticModelResolutionEnd(semantic_scope, iif(closest_proc <> NULL, semantic_closest, 0), _
+	return fbSemanticModelResolutionEnd(semantic_scope, iif(closest_proc <> NULL, semantic_closest, 0), _
 		0, max_matchscore, matchcount, *err_num, closest_proc)
 
 end function
@@ -3137,7 +3133,7 @@ function symbFindCtorOvlProc _
 		byval expr as ASTNODE ptr, _
 		byval arg_mode as FB_PARAMMODE, _
 		byval err_num as FB_ERRMSG ptr, _
-		byval options as FB_SYMBFINDOPT = FB_SYMBFINDOPT_NONE _
+		byval options as FB_SYMBFINDOPT _
 	) as FBSYMBOL ptr
 
 	dim as FB_CALL_ARG arg1 = any
@@ -3197,23 +3193,23 @@ end sub
 '':::::
 private function hAddToGlobCtorList _
 	( _
-		byval list as FB_GLOBCTORLIST ptr, _
+		byref list as FB_GLOBCTORLIST, _
 		byval proc as FBSYMBOL ptr _
 	) as FB_GLOBCTORLIST_ITEM ptr
 
 	dim as FB_GLOBCTORLIST_ITEM ptr n = any
 
-	n = listNewNode( @list->list )
+	n = listNewNode( @list.list )
 
 	'' add to list
-	if( list->tail <> NULL ) then
-		list->tail->next = n
+	if( list.tail <> NULL ) then
+		list.tail->next = n
 	else
-		list->head = n
+		list.head = n
 	end if
 
 	n->next = NULL
-	list->tail = n
+	list.tail = n
 
 	''
 	n->sym = proc
@@ -3224,13 +3220,13 @@ end function
 
 function symbAddGlobalCtor( byval proc as FBSYMBOL ptr ) as FB_GLOBCTORLIST_ITEM ptr
 	symbSetIsGlobalCtor( proc )
-	function = hAddToGlobCtorList( @symb.globctorlist, proc )
+	function = hAddToGlobCtorList( symb.globctorlist, proc )
 	fbSemanticModelStartupRegistration(proc, "constructor")
 end function
 
 function symbAddGlobalDtor( byval proc as FBSYMBOL ptr ) as FB_GLOBCTORLIST_ITEM ptr
 	symbSetIsGlobalDtor( proc )
-	function = hAddToGlobCtorList( @symb.globdtorlist, proc )
+	function = hAddToGlobCtorList( symb.globdtorlist, proc )
 	fbSemanticModelStartupRegistration(proc, "destructor")
 end function
 
@@ -3263,7 +3259,7 @@ private function symbCalcParamMatch _
 		end if
 	end if
 
-	function = match
+	return match
 end function
 
 ''
@@ -3311,6 +3307,10 @@ function symbCalcProcMatch _
 		byref errmsg as integer _
 	) as FB_OVLPROC_MATCH_SCORE
 
+	if( (l = NULL) orelse (r = NULL) ) then
+		errmsg = FB_ERRMSG_INTERNAL
+		return FB_OVLPROC_NO_MATCH
+	end if
 	assert( symbIsProc( l ) )
 	assert( symbIsProc( r ) )
 
@@ -3369,7 +3369,7 @@ function symbCalcProcMatch _
 	'' the override will only be called with a proper object, and we can ignore the
 	'' possible type mismatch.
 	if( symbIsVirtual( l ) and symbIsMethod( l ) and symbIsMethod( r ) ) then
-		if( (lparam <> NULL) and (rparam <> NULL) ) then
+		if( (lparam <> NULL) andalso (rparam <> NULL) ) then
 			if( symbIsInstanceParam( lparam ) and symbIsInstanceParam( rparam ) ) then
 				lparam = lparam->next
 				rparam = rparam->next
@@ -3382,6 +3382,10 @@ function symbCalcProcMatch _
 		'' lparam/rparam swapped here, because in case of params we have
 		'' to check whether the lparam could be passed to the rparam,
 		'' when calling r through l.
+		if( rparam = NULL ) then
+			errmsg = FB_ERRMSG_OVERRIDEPARAMSDIFFER
+			return FB_OVLPROC_NO_MATCH
+		end if
 		var parammatch = symbCalcParamMatch( rparam, lparam )
 		if( parammatch = FB_OVLPROC_NO_MATCH ) then
 			errmsg = FB_ERRMSG_OVERRIDEPARAMSDIFFER
@@ -3397,7 +3401,11 @@ function symbCalcProcMatch _
 		rparam = rparam->next
 	wend
 
-	function = match
+	if( rparam <> NULL ) then
+		errmsg = FB_ERRMSG_OVERRIDEPARAMSDIFFER
+		return FB_OVLPROC_NO_MATCH
+	end if
+	return match
 end function
 
 sub symbProcCheckOverridden _
@@ -3446,20 +3454,23 @@ end sub
 
 function symbProcGetVtableIndex( byval proc as FBSYMBOL ptr ) as integer
 	if( proc->proc.ext ) then
-		function = proc->proc.ext->vtableindex
+		return proc->proc.ext->vtableindex
 	end if
+	return 0
 end function
 
 function symbProcGetOverridden( byval proc as FBSYMBOL ptr ) as FBSYMBOL ptr
 	if( proc->proc.ext ) then
-		function = proc->proc.ext->overridden
+		return proc->proc.ext->overridden
 	end if
+	return NULL
 end function
 
 function symbGetProcResult( byval proc as FBSYMBOL ptr ) as FBSYMBOL ptr
 	if( proc->proc.ext ) then
-		function = proc->proc.ext->res
+		return proc->proc.ext->res
 	end if
+	return NULL
 end function
 
 function symbProcHasFwdRefInSignature( byval proc as FBSYMBOL ptr ) as integer
@@ -3483,7 +3494,7 @@ function symbProcHasFwdRefInSignature( byval proc as FBSYMBOL ptr ) as integer
 		param = symbGetParamNext( param )
 	wend
 
-	function = FALSE
+	return FALSE
 end function
 
 private sub hSubOrFuncToStr( byref s as string, byval proc as FBSYMBOL ptr )
@@ -3651,20 +3662,19 @@ end function
 function symbGetFullProcName( byval proc as FBSYMBOL ptr ) as zstring ptr
 	static as string res
 
+	if( proc = NULL ) then return @""
 	res = ""
 
 	dim as FBSYMBOL ptr ns = symbGetNamespace( proc )
 
-	do while( ns <> @symbGetGlobalNamespc( ) )
+	do while( (ns <> NULL) andalso (ns <> @symbGetGlobalNamespc( )) )
 		res = *symbGetName( ns ) + "." + res
 		ns = symbGetNamespace( ns )
 	loop
 
 	if( symbIsConstructor( proc ) ) then
 		res += "constructor"
-	elseif( symbIsDestructor1( proc ) ) then
-		res += "destructor"
-	elseif( symbIsDestructor0( proc ) ) then
+	elseif( symbIsDestructor1( proc ) orelse symbIsDestructor0( proc ) ) then
 		res += "destructor"
 	elseif( symbIsOperator( proc ) ) then
 		res += "operator."
@@ -3683,15 +3693,16 @@ function symbGetFullProcName( byval proc as FBSYMBOL ptr ) as zstring ptr
 		res += *symbGetName( proc )
 	end if
 
-	function = strptr( res )
+	return strptr( res )
 end function
 
 function symbMethodToStr( byval proc as FBSYMBOL ptr ) as string
+	if( proc = NULL ) then return ""
 	var s = *symbGetFullProcName( proc )
 	hProcModeToStr( s, proc )
 	hParamsToStr( s, proc )
 	hResultToStr( s, proc )
-	function = s
+	return s
 end function
 
 function symbGetDefaultParamMode _
@@ -3734,7 +3745,7 @@ function symbAreProcModesEqual _
 		end select
 	end select
 
-	function = (a = b)
+	return (a = b)
 end function
 
 '':::::
@@ -3745,6 +3756,9 @@ function symbAllocOvlCallArg _
 		byval to_head as integer _
 	) as FB_CALL_ARG ptr
 
+	'' Callers fill in the argument immediately, just as for listNewNode().
+	const INVALID_LIST_ARGUMENT = 5  '' Illegal function call
+	if( arg_list = NULL ) then error( INVALID_LIST_ARGUMENT )
 	dim as FB_CALL_ARG ptr arg = listNewNode( list )
 	arg->semantic_source = NULL
 
@@ -3787,6 +3801,7 @@ sub symbFreeOvlCallArgs _
 
 	dim as FB_CALL_ARG ptr arg, nxt
 
+	if( arg_list = NULL ) then exit sub
 	arg = arg_list->head
 	do while( arg <> NULL )
 		nxt = arg->next

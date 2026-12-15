@@ -108,15 +108,26 @@ private function hGlobalId _
 end function
 
 '':::::
+'' Incomplete symbols can lack a hash table while the parser is
+'' recovering. An ambiguity diagnostic must still show the known names.
+private function hChainOwner( byval sym as FBSYMBOL ptr ) as FBSYMBOL ptr
+	if( sym = NULL ) then return NULL
+	if( symbGetHashtb( sym ) = NULL ) then return NULL
+	return symbGetNamespace( sym )
+end function
+
 private function hGetChainNames( byval chain_ as FBSYMCHAIN ptr ) as string
 	dim as FBSYMBOL ptr ns = any
 	dim as DZSTRING names
 	DZstrZero( names )
-	do
-		dim s as string
-		ns = symbGetNamespace( chain_->sym )
-		while( ns <> @symbGetGlobalNamespc( ) )
-			if( (symbGetAttrib( ns ) and FB_SYMBATTRIB_ANONYMOUS) <> 0 ) then
+	while( chain_ <> NULL )
+		dim as string s
+		dim as FBSYMBOL ptr sym = chain_->sym
+		if( sym = NULL ) then exit while
+		ns = hChainOwner( sym )
+		while( (ns <> NULL) andalso (ns <> @symbGetGlobalNamespc( )) )
+			if( ((symbGetAttrib( ns ) and FB_SYMBATTRIB_ANONYMOUS) <> 0) orelse _
+			    (symbGetName( ns ) = NULL) ) then
 				if( symbIsEnum( ns ) ) then
 					s = "<enum>." + s
 				else
@@ -125,24 +136,19 @@ private function hGetChainNames( byval chain_ as FBSYMCHAIN ptr ) as string
 			else
 				s = *symbGetName( ns ) + "." + s
 			end if
-			if( symbGetHashtb( ns ) = NULL ) then
-				exit while
-			end if
-			ns = symbGetNamespace( ns )
+			ns = hChainOwner( ns )
 		wend
-		if( (symbGetAttrib( chain_->sym ) and FB_SYMBATTRIB_ANONYMOUS) <> 0 ) then
+		if( ((symbGetAttrib( sym ) and FB_SYMBATTRIB_ANONYMOUS) <> 0) orelse _
+		    (symbGetName( sym ) = NULL) ) then
 			DZstrConcatAssign( names, s + "<unnamed>" )
 		else
-			DZstrConcatAssign( names, s + *symbGetName( chain_->sym ) )
+			DZstrConcatAssign( names, s + *symbGetName( sym ) )
 		end if
 
 		chain_ = chain_->next
-		if( chain_ = NULL ) then
-			exit do
-		end if
-		DZstrConcatAssign( names, ", " )
-	loop
-	function = *names.data
+		if( chain_ <> NULL ) then DZstrConcatAssign( names, ", " )
+	wend
+	if( names.data <> NULL ) then function = *names.data
 	DZstrAllocate( names, 0 )
 end function
 
@@ -176,8 +182,8 @@ private function hCheckDecl _
 				if( chain_->next <> NULL ) then
 					'' imported namespace?
 					if( chain_->isimport ) then
-						dim as FBSYMBOL ptr ns = symbGetNamespace( chain_->sym )
-						dim as FBSYMBOL ptr ns2 = symbGetNamespace( chain_->next->sym )
+						dim as FBSYMBOL ptr ns = hChainOwner( chain_->sym )
+						dim as FBSYMBOL ptr ns2 = hChainOwner( chain_->next->sym )
 						'' first symbol declared in other namespace?
 						if( iif( parent, ns <> parent, ns <> ns2 ) ) then
 							'' more than one imported symbol
@@ -190,7 +196,7 @@ private function hCheckDecl _
 		end if
 	end if
 
-	function = TRUE
+	return TRUE
 
 end function
 
@@ -200,7 +206,7 @@ private function hIsStructAllowed _
 		byval options as FB_IDOPT _
 	) as integer
 
-	if( (options and FB_IDOPT_ALLOWSTRUCT) = 0 ) then
+	if( (sym = NULL) orelse ((options and FB_IDOPT_ALLOWSTRUCT) = 0) ) then
 		return FALSE
 	end if
 
@@ -229,7 +235,7 @@ private function hIsStructAllowed _
 		return symbGetUdtHasStaticVar( sym )
 	end if
 
-	function = TRUE
+	return TRUE
 end function
 
 '':::::
@@ -243,7 +249,7 @@ private sub hCheckStaticMemberAccess _
 		byval options as FB_IDOPT _
 	)
 
-	if( (options and FB_IDOPT_CHECKSTATIC) = 0 ) then
+	if( (parent = NULL) orelse ((options and FB_IDOPT_CHECKSTATIC) = 0) ) then
 		exit sub
 	end if
 
@@ -253,19 +259,19 @@ private sub hCheckStaticMemberAccess _
 		'' Check every duplicate in the chain because one field is enough
 		'' to make this member access non-static.
 		dim as FBSYMCHAIN ptr iter = chain_
-		do
+		do while( iter <> NULL )
 			dim as FBSYMBOL ptr sym = iter->sym
-			do
+			do while( sym <> NULL )
 				if( symbGetClass( sym ) = FB_SYMBCLASS_FIELD ) then
 					errReport( FB_ERRMSG_ACCESSTONONSTATICMEMBER )
 					exit do, do
 				end if
 
 				sym = sym->hash.next
-			loop while( sym <> NULL )
+			loop
 
 			iter = symbChainGetNext( iter )
-		loop while( iter <> NULL )
+		loop
 	end select
 
 end sub
@@ -341,15 +347,14 @@ function cIdentifier _
 					exit while
 				end if
 			wend
-			if( sym = NULL ) then
-				if( (options and FB_IDOPT_SHOWERROR) <> 0 ) then
-					errReportUndef( FB_ERRMSG_UNDEFINEDSYMBOL, lexGetText( ) )
-				else
-					hSkipSymbol( )
-				end if
-
-				return NULL
+		end if
+		if( sym = NULL ) then
+			if( (options and FB_IDOPT_SHOWERROR) <> 0 ) then
+				errReportUndef( FB_ERRMSG_UNDEFINEDSYMBOL, lexGetText( ) )
+			else
+				hSkipSymbol( )
 			end if
+			return NULL
 		end if
 
 		select case as const symbGetClass( sym )
@@ -382,6 +387,9 @@ function cIdentifier _
 			exit do
 		end select
 
+		'' An unresolved typedef has no member table to search.
+		if( sym = NULL ) then exit do
+
 		'' Check visibility of the UDT only, because symbols can be
 		'' overloaded or the names duplicated, so that check can only
 		'' be done by specific functions)
@@ -413,7 +421,7 @@ function cIdentifier _
 			exit do
 		end if
 
-		if( namespace_prefix_is_physical and _
+		if( namespace_prefix_is_physical andalso _
 			symbGetClass( sym ) = FB_SYMBCLASS_NAMESPACE ) then
 			fbSemanticModelExportBinding(sym, semantic_site, FALSE)
 		end if
@@ -494,7 +502,7 @@ function cIdentifier _
 		return NULL
 	end if
 
-	function = chain_
+	return chain_
 
 end function
 
@@ -534,7 +542,11 @@ function cParentId _
 		dim as LEX_LOCATION semantic_site = lexGetCurrentLocation( )
 		dim as FBSYMBOL ptr binding_sym = chain_->sym
 
-		sym = chain_->sym
+		sym = binding_sym
+		if( sym = NULL ) then
+			sym = parent
+			exit do
+		end if
 		select case as const symbGetClass( sym )
 		case FB_SYMBCLASS_NAMESPACE, FB_SYMBCLASS_CLASS, FB_SYMBCLASS_ENUM
 			exit select
@@ -568,6 +580,10 @@ function cParentId _
 			sym = parent
 			exit do
 		end select
+		if( sym = NULL ) then
+			sym = parent
+			exit do
+		end if
 
 		'' Check visibility of the UDT only, because symbols can be
 		'' overloaded or the names duplicated, so that check can only
@@ -648,7 +664,7 @@ function cParentId _
 		return NULL
 	end if
 
-	function = sym
+	return sym
 
 end function
 
@@ -685,8 +701,8 @@ end sub
 ''
 function cIdentifierOrUDTMember _
 	( _
-		byref base_parent as FBSYMBOL ptr = NULL, _
-		byval chain_ as FBSYMCHAIN ptr = NULL _
+		byref base_parent as FBSYMBOL ptr, _
+		byval chain_ as FBSYMCHAIN ptr _
 	) as FBSYMBOL ptr
 
 	const idopts = FB_IDOPT_NOSKIP or _

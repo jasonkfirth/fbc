@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-generated-leaves.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Omit unreachable private bodies and unused external declarations.
 	Responsibilities: Own per-output C-name records, observe actual references,
 	trace private and adapter dependencies, retain roots, and compact checked spans.
@@ -84,10 +85,10 @@ end sub
 
 private sub hCLeafInit( )
 	hCLeafFinish( )
-	listInit(@c_leaf_nodes, 32, sizeof(CPROCLEAF), LIST_FLAGS_CLEAR) '' Match expression-pool block sizing.
-	listInit(@c_leaf_edges, 32, sizeof(CPROCLEAFEDGE), LIST_FLAGS_CLEAR)
-	listInit(@c_leaf_spans, 32, sizeof(CPROCLEAFSPAN), LIST_FLAGS_CLEAR)
-	hashInit(@c_leaf_names, 128, FALSE) '' Chained buckets do not limit procedure count.
+	listInit(@c_leaf_nodes, C_POOL_NODES, sizeof(CPROCLEAF), LIST_FLAGS_CLEAR) '' Match expression-pool block sizing.
+	listInit(@c_leaf_edges, C_POOL_NODES, sizeof(CPROCLEAFEDGE), LIST_FLAGS_CLEAR)
+	listInit(@c_leaf_spans, C_POOL_NODES, sizeof(CPROCLEAFSPAN), LIST_FLAGS_CLEAR)
+	hashInit(@c_leaf_names, C_PROC_HASH_BUCKETS, FALSE) '' Chained buckets do not limit procedure count.
 	c_leaf_ready = TRUE
 	c_leaf_opaque = FALSE
 	c_asm_procedure_refs_complete = FALSE
@@ -107,6 +108,7 @@ private function hCLeafGetName( byref identifier as string ) as CPROCLEAF ptr
 end function
 
 private function hCLeafGet( byval proc as FBSYMBOL ptr ) as CPROCLEAF ptr
+	if( proc = NULL ) then return NULL
 	if( symbIsPrivate(proc) = FALSE ) then return NULL
 	var identifier = hGetCId(proc)
 	var entry = hCLeafGetName(identifier)
@@ -131,7 +133,7 @@ private function hCLeafGet( byval proc as FBSYMBOL ptr ) as CPROCLEAF ptr
 end function
 
 private function hCLeafExternal(byval proc as FBSYMBOL ptr) as CPROCLEAF ptr
-	if( c_leaf_ready = FALSE or proc = NULL ) then return NULL
+	if( c_leaf_ready = FALSE orelse proc = NULL ) then return NULL
 	if( symbIsPrivate(proc) ) then return NULL
 	if( symbGetIsFuncPtr(proc) or symbGetIsParsed(proc) or symbGetProcIsEmitted(proc) ) then return NULL
 	'' A discarded private helper can leave this declaration's AST access
@@ -181,23 +183,28 @@ private sub hCLeafDependency( byval target as CPROCLEAF ptr, byval needs_abi as 
 	hCLeafLink(c_leaf_current, target, needs_abi)
 end sub
 
+private sub hCLeafEnqueue( byref first as CPROCLEAF ptr, byref last as CPROCLEAF ptr, _
+	byref entry as CPROCLEAF )
+	entry.work_next = NULL
+	if( last = NULL ) then
+		first = @entry
+	else
+		last->work_next = @entry
+	end if
+	last = @entry
+end sub
+
 '' The output owns every node and edge until pruning finishes. Edges borrow
 '' pooled nodes, never FBSYMBOL pointers that may expire during IR flushing.
 private sub hCLeafReachable( byval native_only as integer )
 	dim as CPROCLEAF ptr first = NULL, last = NULL
 	var entry = cptr(CPROCLEAF ptr, listGetHead(@c_leaf_nodes))
 	while( entry <> NULL )
-		entry->work_next = NULL
-		var referenced = iif(native_only, @entry->native_referenced, @entry->referenced)
-		var required = iif(native_only, FALSE, entry->must_keep)
-		if( *referenced or required ) then
-			*referenced = TRUE
-			if( last <> NULL ) then
-				last->work_next = entry
-			else
-				first = entry
-			end if
-			last = entry
+		if( native_only ) then
+			if( entry->native_referenced ) then hCLeafEnqueue(first, last, *entry)
+		elseif( entry->referenced or entry->must_keep ) then
+			entry->referenced = TRUE
+			hCLeafEnqueue(first, last, *entry)
 		end if
 		entry = listGetNext(entry)
 	wend
@@ -210,21 +217,26 @@ private sub hCLeafReachable( byval native_only as integer )
 		var edge = entry->dependencies
 		while( edge <> NULL )
 			var target = edge->target
-			if( native_only ) then target->native_asm_referenced or= edge->asm_reference
-			'' Address and adapter edges require the original C entry even if a
-			'' direct-call edge has already made its implementation reachable.
-			var abi_referenced = iif(native_only, @target->native_abi_referenced, @target->abi_referenced)
-			var referenced = iif(native_only, @target->native_referenced, @target->referenced)
-			*abi_referenced or= edge->needs_abi
-			if( *referenced = FALSE ) then
-				*referenced = TRUE
-				target->work_next = NULL
-				if( last <> NULL ) then
-					last->work_next = target
-				else
-					first = target
+			if( target = NULL ) then
+				c_leaf_opaque = TRUE
+				errReportEx(FB_ERRMSG_INTERNAL, __FUNCTION__)
+				exit sub
+			end if
+			'' A second edge may require the ABI wrapper or an ASM
+			'' reference even when the body is already in the queue.
+			if( native_only ) then
+				target->native_asm_referenced or= edge->asm_reference
+				target->native_abi_referenced or= edge->needs_abi
+				if( target->native_referenced = FALSE ) then
+					target->native_referenced = TRUE
+					hCLeafEnqueue(first, last, *target)
 				end if
-				last = target
+			else
+				target->abi_referenced or= edge->needs_abi
+				if( target->referenced = FALSE ) then
+					target->referenced = TRUE
+					hCLeafEnqueue(first, last, *target)
+				end if
 			end if
 			edge = edge->next_edge
 		wend
@@ -255,7 +267,7 @@ private sub hCLeafRememberDebugAttribute(byref header as string)
 end sub
 
 private function hCLeafNeeded(byval proc as FBSYMBOL ptr) as integer
-	if( c_leaf_ready = FALSE or c_leaf_opaque ) then return TRUE
+	if( c_leaf_ready = FALSE orelse c_leaf_opaque ) then return TRUE
 	var entry = hCLeafGet(proc)
 	if( entry = NULL ) then return TRUE
 	return entry->referenced or entry->must_keep
@@ -263,7 +275,7 @@ end function
 
 private function hCLeafEntryNeeded(byval proc as FBSYMBOL ptr) as integer
 	if( astCProcHasAsmReference(proc) ) then return TRUE
-	if( c_leaf_ready = FALSE or c_leaf_opaque ) then return TRUE
+	if( c_leaf_ready = FALSE orelse c_leaf_opaque ) then return TRUE
 	var entry = hCLeafGet(proc)
 	if( entry = NULL ) then return TRUE
 	return entry->abi_referenced
@@ -275,7 +287,7 @@ private sub hCLeafSeparateEntry(byval proc as FBSYMBOL ptr)
 end sub
 
 private sub hCLeafReference( byval sym as FBSYMBOL ptr, byval needs_abi as integer = TRUE )
-	if( c_leaf_ready = FALSE ) then exit sub
+	if( c_leaf_ready = FALSE orelse sym = NULL ) then exit sub
 	if( symbIsProc(sym) ) then
 		var entry = hCLeafGet(sym)
 		if( entry = NULL ) then entry = hCLeafExternal(sym)
@@ -352,7 +364,7 @@ end sub
 private sub hCLeafBegin( byval proc as FBSYMBOL ptr )
 	c_leaf_current = NULL
 	c_asm_procedure_refs_complete = FALSE
-	if( symbIsNaked(proc) ) then
+	if( proc = NULL orelse astGetProc() = NULL orelse symbIsNaked(proc) ) then
 		c_leaf_opaque = TRUE
 		exit sub
 	end if
@@ -402,12 +414,14 @@ end sub
 private function hCLeafRangesValid( byval is_header as integer, byref section_entry as const SECTIONENTRY ) as integer
 	var span = iif(is_header, c_leaf_protos, c_leaf_bodies)
 	dim as uinteger previous_last = 0
+	if( section_entry.bufferlen > 0 andalso section_entry.buffer = NULL ) then return FALSE
 	while( span <> NULL )
 		var first = span->first
 		var last = span->last
-		if( (first < previous_last) or (last < first) or _
+		if( (first < previous_last) orelse (last < first) orelse _
 			(last > section_entry.bufferlen) ) then return FALSE
 		var entry = span->owner
+		if( entry = NULL ) then return FALSE
 		if( (is_header = FALSE) andalso (span = entry->body_span) andalso _
 		    (entry->debug_attribute_last > entry->debug_attribute_first) ) then
 			if( (entry->debug_attribute_first < first) or _

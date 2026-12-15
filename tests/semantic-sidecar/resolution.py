@@ -447,9 +447,9 @@ def check_source_bytes(test):
 
 def check_cast_bands(test):
     original = (test.root / "src/compiler/symbols/symb-proc.bas").read_text()
-    macro = original.index("#macro hCheckCastOvlEx")
-    start = original.index("\t\t\tif( match >= FB_OVLPROC_TYPEMATCH ) then", macro)
-    end = original.index("\n\t\t\treturn fbSemanticModelResolutionArgument", start)
+    # Compile the complete production function with the real score constants.
+    start = original.index("private function hRemapCastMatch(")
+    end = original.index("\nend function", start) + len("\nend function")
     body = original[start:end]
     source = test.working / "resolution-band-guards.bas"
     source.write_text("""' Project: FreeBASIC native cast ranking tests
@@ -459,17 +459,22 @@ def check_cast_bands(test):
 ' This file intentionally does NOT choose an overload.
 #include once "core/fbint.bi"
 #include once "symbols/symb.bi"
-function NativeRemap(byval match as FB_OVLPROC_MATCH_SCORE) as FB_OVLPROC_MATCH_SCORE
 """ + body + """
-    return match
-end function
-if NativeRemap(FB_OVLPROC_HALFMATCH) <> FB_OVLPROC_CONVMATCH then end 1
-if NativeRemap(FB_OVLPROC_HALFMATCH + 1) <> FB_OVLPROC_CONVMATCH + 1 then end 2
-if NativeRemap(FB_OVLPROC_TYPEMATCH - 1) <> FB_OVLPROC_CASTMATCH - 1 then end 3
-if NativeRemap(FB_OVLPROC_TYPEMATCH) <> FB_OVLPROC_CASTMATCH then end 4
-if NativeRemap(FB_OVLPROC_TYPEMATCH + 1) <> FB_OVLPROC_CASTMATCH + 1 then end 5
-if NativeRemap(FB_OVLPROC_FULLMATCH) <> FB_OVLPROC_FULLMATCH - FB_OVLPROC_TYPEMATCH + FB_OVLPROC_CASTMATCH then end 6
-if NativeRemap(0) <> FB_OVLPROC_CONVMATCH - OvlMatchScore(FB_DATATYPE_STRUCT, 0) then end 7
+if hRemapCastMatch(FB_OVLPROC_HALFMATCH) <> FB_OVLPROC_CONVMATCH then end 1
+if hRemapCastMatch(FB_OVLPROC_HALFMATCH + 1) <> FB_OVLPROC_CONVMATCH + 1 then end 2
+if hRemapCastMatch(FB_OVLPROC_TYPEMATCH - 1) <> FB_OVLPROC_CASTMATCH - 1 then end 3
+if hRemapCastMatch(FB_OVLPROC_TYPEMATCH) <> FB_OVLPROC_CASTMATCH then end 4
+if hRemapCastMatch(FB_OVLPROC_TYPEMATCH + 1) <> FB_OVLPROC_CASTMATCH + 1 then end 5
+if hRemapCastMatch(FB_OVLPROC_FULLMATCH) <> FB_OVLPROC_FULLMATCH - FB_OVLPROC_TYPEMATCH + FB_OVLPROC_CASTMATCH then end 6
+if hRemapCastMatch(0) <> FB_OVLPROC_CONVMATCH - OvlMatchScore(FB_DATATYPE_STRUCT, 0) then end 7
+if hRemapCastMatch(FB_OVLPROC_HALFMATCH - 1) <> hRemapCastMatch(0) then end 8
+for score as integer = FB_OVLPROC_HALFMATCH to FB_OVLPROC_FULLMATCH
+    if score < FB_OVLPROC_TYPEMATCH then
+        if hRemapCastMatch(score) <> score - FB_OVLPROC_HALFMATCH + FB_OVLPROC_CONVMATCH then end 9
+    else
+        if hRemapCastMatch(score) <> score - FB_OVLPROC_TYPEMATCH + FB_OVLPROC_CASTMATCH then end 10
+    end if
+next
 print "RESOLUTION_BAND_GUARDS_PASS"
 ' end of resolution-band-guards.bas
 """)

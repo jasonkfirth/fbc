@@ -397,6 +397,9 @@ end function
 
 private function hMacro_getArgZ( byval argtb as LEXPP_ARGTB ptr, byval num as integer = 0 ) as zstring ptr
 	dim as zstring ptr res = NULL
+	if( (argtb = NULL) orelse (num < 0) orelse (num >= FB_MAXDEFINEARGS) ) then
+		return NULL
+	end if
 
 	if( env.inf.format = FBFILE_FORMAT_ASCII ) then
 		var dt = argtb->tb(num).text.data
@@ -412,7 +415,7 @@ private function hMacro_getArgZ( byval argtb as LEXPP_ARGTB ptr, byval num as in
 		ZstrAssignW(@res, dt)
 	end if
 
-	function = res
+	return res
 
 end function
 
@@ -421,6 +424,9 @@ private function hMacro_getArgW( byval argtb as LEXPP_ARGTB ptr, byval num as in
 	static as DWSTRING res
 	DWstrAssign( res, NULL )
 	arglen = 0
+	if( (argtb = NULL) orelse (num < 0) orelse (num >= FB_MAXDEFINEARGS) ) then
+		return NULL
+	end if
 
 	if( env.inf.format = FBFILE_FORMAT_ASCII ) then
 		var dt = argtb->tb(num).text.data
@@ -437,7 +443,7 @@ private function hMacro_getArgW( byval argtb as LEXPP_ARGTB ptr, byval num as in
 	end if
 	arglen = res.len
 
-	function = res.data
+	return res.data
 
 end function
 
@@ -501,14 +507,14 @@ private function hCanPushEvalCtx( ) as integer
 		(lex.ctx <> @lex.ctxTB(FB_MAXINCRECLEVEL))
 end function
 
-private function hMacro_EvalZ( byval arg as zstring ptr, byval errnum as integer ptr ) as string
+private function hMacro_EvalZ( byval arg as zstring ptr, byref errnum as integer ) as string
 
 	'' the expression should have already been handled in hLoadMacro|hLoadMacroW
 	'' so, if we do get here, just pass the argument back as-is
 	dim as string res = ""
 
 	if( hCanPushEvalCtx( ) = FALSE ) then
-		*errnum = FB_ERRMSG_RECLEVELTOODEEP
+		errnum = FB_ERRMSG_RECLEVELTOODEEP
 		return res
 	end if
 
@@ -568,16 +574,16 @@ private function hMacro_EvalZ( byval arg as zstring ptr, byval errnum as integer
 			'' The evaluation context has already been popped. Scanning here
 			'' would re-enter the outer macro while its callback is still active.
 			'' Let the macro loader report the failure and discard this result.
-			*errnum = errmsg
+			errnum = errmsg
 		end if
 
 	end if
 
-	function = res
+	return res
 
 end function
 
-private function hMacro_EvalW( byval arg as wstring ptr, byval errnum as integer ptr ) as wstring ptr
+private function hMacro_EvalW( byval arg as wstring ptr, byref errnum as integer ) as wstring ptr
 
 	'' the expression should have already been handled in hLoadMacro|hLoadMacroW
 	'' so, if we do get here, just pass the argument back as-is
@@ -588,7 +594,7 @@ private function hMacro_EvalW( byval arg as wstring ptr, byval errnum as integer
 	DWStrAssign( res, NULL )
 
 	if( hCanPushEvalCtx( ) = FALSE ) then
-		*errnum = FB_ERRMSG_RECLEVELTOODEEP
+		errnum = FB_ERRMSG_RECLEVELTOODEEP
 		return res.data
 	end if
 
@@ -647,16 +653,16 @@ private function hMacro_EvalW( byval arg as wstring ptr, byval errnum as integer
 		if( errmsg <> FB_ERRMSG_OK ) then
 			'' Recovery belongs to the caller after this callback returns, not
 			'' to the restored outer lexer context while expansion is active.
-			*errnum = errmsg
+			errnum = errmsg
 		end if
 
 	end if
 
-	function = res.data
+	return res.data
 
 end function
 
-private function hDefUniqueIdPush_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as string
+private function hDefUniqueIdPush_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as string
 
 	'' __FB_UNIQUEID_PUSH__( STACKID )
 
@@ -667,7 +673,7 @@ private function hDefUniqueIdPush_cb( byval argtb as LEXPP_ARGTB ptr, byval errn
 
 	var id = hMacro_getArgZ( argtb )
 	if( id = null ) then
-		*errnum = FB_ERRMSG_ARGCNTMISMATCH
+		errnum = FB_ERRMSG_ARGCNTMISMATCH
 		return ""
 	end if
 
@@ -689,10 +695,10 @@ private function hDefUniqueIdPush_cb( byval argtb as LEXPP_ARGTB ptr, byval errn
 
 	stk->top = elm
 
-	function = ""
+	return ""
 end function
 
-private function hDefUniqueId_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as string
+private function hDefUniqueId_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as string
 
 	'' __FB_UNIQUEID__( STACKID )
 
@@ -703,7 +709,7 @@ private function hDefUniqueId_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum a
 
 	var id = hMacro_getArgZ( argtb )
 	if( id = null ) then
-		*errnum = FB_ERRMSG_ARGCNTMISMATCH
+		errnum = FB_ERRMSG_ARGCNTMISMATCH
 		return ""
 	end if
 
@@ -713,15 +719,14 @@ private function hDefUniqueId_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum a
 
 	if( stk <> NULL ) then
 		if( stk->top <> NULL ) then
-			function = *stk->top->name
-			exit function
+			return *stk->top->name
 		end if
 	end if
 
-	function = ""
+	return ""
 end function
 
-private function hDefUniqueIdPop_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as string
+private function hDefUniqueIdPop_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as string
 
 	'' __FB_UNIQUEID_POP__( STACKID )
 
@@ -732,7 +737,7 @@ private function hDefUniqueIdPop_cb( byval argtb as LEXPP_ARGTB ptr, byval errnu
 
 	var id = hMacro_getArgZ( argtb )
 	if( id = null ) then
-		*errnum = FB_ERRMSG_ARGCNTMISMATCH
+		errnum = FB_ERRMSG_ARGCNTMISMATCH
 		return ""
 	end if
 
@@ -745,29 +750,29 @@ private function hDefUniqueIdPop_cb( byval argtb as LEXPP_ARGTB ptr, byval errnu
 			deallocate(stk->top->name)
 			stk->top = stk->top->prev
 		else
-			*errnum = FB_ERRMSG_SYNTAXERROR
+			errnum = FB_ERRMSG_SYNTAXERROR
 		end if
 	else
-		*errnum = FB_ERRMSG_SYNTAXERROR
+		errnum = FB_ERRMSG_SYNTAXERROR
 	end if
 
-	function = ""
+	return ""
 end function
 
-private function hDefArgCount_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as string
+private function hDefArgCount_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as string
 
 	'' __FB_ARG_COUNT__( ARGS... )
 
 	if( argtb ) then
 		return str( argtb->count )
 	end if
-	function = str(0)
+	return str(0)
 end function
 
-private function hDefArgExtract_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as string
+private function hDefArgExtract_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as string
 
 	'' __FB_ARG_EXTRACT__(NUMARG, ARGS...)
-	'' Retuns empty string on invalid index, rather than compile error
+	'' Returns empty string on invalid index, rather than compile error
 
 	var res = ""
 	var numStr = hMacro_getArgZ( argtb, 0 )
@@ -780,41 +785,41 @@ private function hDefArgExtract_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum
 		dim as string varstr = hMacro_EvalZ( numStr, errnum )
 		dim as long index
 
-		if( hStr2long( varstr, index ) ) then
-			if( index >= 0 ) then
-				dim numVarArgs As ULong = argtb->count - 1
-				if(index < numVarArgs) then
-					var argString = hMacro_getArgZ( argtb, 1 )
-					dim varArgs() as string
-
-					if( hStr2Args( argString, varArgs() ) > 0 ) then
-						res = varArgs(index)
-					end if
-
-					ZStrFree(argString)
-				end if
-			else
-				'' expected positive
-				*errnum = FB_ERRMSG_SYNTAXERROR
+		if( (hStr2long( varstr, index ) = FALSE) orelse (index < 0) ) then
+			errnum = FB_ERRMSG_SYNTAXERROR
+		elseif( (argtb <> NULL) andalso (index < argtb->count - 1) ) then
+			var argString = hMacro_getArgZ( argtb, 1 )
+			dim varArgs() as string
+			'' The variadic tail is stored as one string. Only index
+			'' arguments actually found when splitting that string.
+			if( index < hStr2Args( argString, varArgs() ) ) then
+				res = varArgs(index)
 			end if
-		else
-			'' NUMARG isn't a number
-			*errnum = FB_ERRMSG_SYNTAXERROR
+			ZstrFree( argString )
 		end if
 
 		ZStrFree(numStr)
 
 	else '' No args
-		*errnum = FB_ERRMSG_ARGCNTMISMATCH
+		errnum = FB_ERRMSG_ARGCNTMISMATCH
 	end if
 	return res
 
 end function
 
-private function hDefArgListExpandZ_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as string
+'' A positive count emits fixed-size groups, a negative one emits
+'' successive tails. Limit the step before negating it so LONG_MIN is
+'' safe even on 32-bit hosts. A count of zero bypasses splitting.
+private function hArgListStep( byval amount as long, byval remaining as integer ) as integer
+	if( (amount >= remaining) orelse (amount <= -remaining) ) then
+		return remaining
+	end if
+	return abs( amount )
+end function
+
+private function hDefArgListExpandZ_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as string
 
 	'' __FB_ARG_LISTEXPAND__(MACRONAME, MACROARGCOUNT, ARGS...)
-	'' Retuns empty string on invalid index, rather than compile error.
 	'' MacroName     : the name of the macro used for extension calls.
 	'' MacroArgCount : the number of parameters for the MacroName macro.Expand the parameter list Args according to the MacroArgCount value.
 	''                 1, MacroArgCount>0, pass MacroArgCount parameters each time;
@@ -851,155 +856,121 @@ private function hDefArgListExpandZ_cb( byval argtb as LEXPP_ARGTB ptr, byval er
 	'/
 
 	dim as DZSTRING res
-	DZstrZero( res )
-	var MacroNameStr = hMacro_getArgZ( argtb, 0 )
+	var macroName = hMacro_getArgZ( argtb, 0 )
 	var numStr = hMacro_getArgZ( argtb, 1 )
 
-	if( MacroNameStr<>NULL andalso numStr <> NULL ) then
-		dim as string varstr = hMacro_EvalZ(numStr, errnum)
-
-		dim as long ArgCount, index, index2 = 0
-		If hStr2long(varstr, ArgCount) Then
-			dim As Long numVarArgs = argtb->count-2
-			dim As Long MaxVarArgs = any
-			if numVarArgs>0 then
-				var argStr = hMacro_getArgZ( argtb, 2 )
-			dim varArgs() as string
-			if ArgCount = 0 then
-				DZstrConcatAssign( res, MacroNameStr )
+	if( (macroName = NULL) orelse (numStr = NULL) orelse (argtb = NULL) orelse (argtb->count <= 2) ) then
+		errnum = FB_ERRMSG_ARGCNTMISMATCH
+	else
+		dim as long amount
+		dim as string number = hMacro_EvalZ( numStr, errnum )
+		if( hStr2long( number, amount ) ) then
+			var argStr = hMacro_getArgZ( argtb, 2 )
+			if( amount = 0 ) then
+				DZstrConcatAssign( res, macroName )
 				DZstrConcatAssign( res, "(" )
 				DZstrConcatAssign( res, argStr )
 				DZstrConcatAssign( res, ")" )
 			else
-				numVarArgs = hStr2Args( argStr, varArgs() ) - 1
-				if ArgCount < 0 then ' Is Negate ?
-					for index = 0 to numVarArgs step -ArgCount
-						if( index > 0 ) then
-							DZstrConcatAssign( res, NEWLINE )
-						end if
-						DZstrConcatAssign( res, MacroNameStr )
-						DZstrConcatAssign( res, "(" )
-						for index2 = index to numVarArgs
-							DZstrConcatAssign( res, strptr( varArgs(index2) ) )
-							if index2 <> numVarArgs then
-								DZstrConcatAssign( res, "," )
-							end if
-						next
-						DZstrConcatAssign( res, ")" )
-					next
-				else
-					for index = 0 to numVarArgs step ArgCount
-						if( index > 0 ) then
-							DZstrConcatAssign( res, NEWLINE )
-						end if
-						DZstrConcatAssign( res, MacroNameStr )
-						DZstrConcatAssign( res, "(" )
-						MaxVarArgs = iif(ArgCount>numVarArgs-index,numVarArgs,index+ArgCount-1)
-						for index2 = index to MaxVarArgs
-							DZstrConcatAssign( res, strptr( varArgs(index2) ) )
-							if index2 <> MaxVarArgs then
-								DZstrConcatAssign( res, "," )
-							end if
-						next
-						DZstrConcatAssign( res, ")" )
-						next
+				dim varArgs() as string
+				var count = hStr2Args( argStr, varArgs() )
+				dim as integer first = 0
+				while( first < count )
+					var advance = hArgListStep( amount, count - first )
+					var last = count - 1
+					if( amount > 0 ) then
+						last = first + advance - 1
 					end if
-				end if
-				ZStrFree(argStr)
-			else '' No args
-				*errnum = FB_ERRMSG_ARGCNTMISMATCH
+					if( first > 0 ) then
+						DZstrConcatAssign( res, NEWLINE )
+					end if
+					DZstrConcatAssign( res, macroName )
+					DZstrConcatAssign( res, "(" )
+					for i as integer = first to last
+						if( i > first ) then
+							DZstrConcatAssign( res, "," )
+						end if
+						DZstrConcatAssign( res, strptr( varArgs(i) ) )
+					next
+					DZstrConcatAssign( res, ")" )
+					first += advance
+				wend
 			end if
+			ZstrFree( argStr )
 		end if
-
-	else '' No args
-		*errnum = FB_ERRMSG_ARGCNTMISMATCH
 	end if
-	ZStrFree(numStr)
-	ZStrFree(MacroNameStr)
 
+	ZstrFree( numStr )
+	ZstrFree( macroName )
+	dim as string result
 	if( res.data <> NULL ) then
-		function = *res.data
+		result = *res.data
 		DZstrAllocate( res, 0 )
-	else
-		function = ""
 	end if
-
+	return result
 end function
 
-private function hDefArgListExpandW_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as wstring ptr
+private function hDefArgListExpandW_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as wstring ptr
 
 	'' __FB_ARG_LISTEXPAND__(MACRONAME, MACROARGCOUNT, ARGS...)
-	'' Retuns empty string on invalid index, rather than compile error
+	'' Returns empty string on invalid index, rather than compile error
 
-	static res as DWSTRING
-	DWstrAssign(res, NULL)
-	dim as DWSTRING MacroNameStr
-	DWstrAssign(MacroNameStr, hMacro_getArgW( argtb, 0 ))
+	static as DWSTRING res
+	DWstrAllocate( res, 0 )
+	'' hMacro_getArgW reuses its buffer on the next call.
+	dim as DWSTRING macroName
+	DWstrAssign( macroName, hMacro_getArgW( argtb, 0 ) )
 	var numStr = hMacro_getArgW( argtb, 1 )
 
-	if( MacroNameStr.len<>0 andalso numStr <> NULL ) then
-		dim as Wstring ptr pvarstr = hMacro_EvalW(numStr, errnum)
-
-		dim as long ArgCount, index, index2 = 0
-		If hWStr2long(*pvarstr, ArgCount) Then
-			dim As Long numVarArgs = argtb->count-2
-			dim As Long MaxVarArgs = any
-			if numVarArgs>0 then
-				dim as Wstring ptr argStr = hMacro_getArgW( argtb, 2 )
-				if ArgCount = 0 then
-					DWstrAssign(res, MacroNameStr.data )
-					DWstrConcatAssignA(res, "(" )
-					DWstrConcatAssign(res, argStr )
-					DWstrConcatAssignA(res, ")" )
-				else
-					dim varArgs() as DWSTRING
-					numVarArgs = hWStr2Args( argStr, varArgs() ) - 1
-					if ArgCount < 0 then ' Is Negate ?
-						for index = 0 to numVarArgs step -ArgCount
-							if( index > 0 ) then
-								DWstrConcatAssignA(res, NEWLINE )
-							end if
-							DWstrConcatAssign(res, MacroNameStr.data )
-							DWstrConcatAssignA(res, "(" )
-							for index2 = index to numVarArgs
-								DWstrConcatAssign(res, varArgs(index2).data )
-								if index2 <> numVarArgs then
-									DWstrConcatAssignA(res,  "," )
-								end if
-							next
-							DWstrConcatAssignA(res, ")" )
-						next
-					else
-						for index = 0 to numVarArgs step ArgCount
-							if( index > 0 ) then
-								DWstrConcatAssignA(res, NEWLINE )
-							end if
-							DWstrConcatAssign(res, MacroNameStr.data )
-							DWstrConcatAssignA(res, "(" )
-							MaxVarArgs = iif(ArgCount>numVarArgs-index,numVarArgs,index+ArgCount-1)
-							for index2 = index to MaxVarArgs
-								DWstrConcatAssign(res, varArgs(index2).data )
-								if index2 <> MaxVarArgs then
-									DWstrConcatAssignA(res,  "," )
-								end if
-							next
-							DWstrConcatAssignA(res, ")" )
-						next
+	if( (macroName.data = NULL) orelse (numStr = NULL) orelse (argtb = NULL) orelse (argtb->count <= 2) ) then
+		errnum = FB_ERRMSG_ARGCNTMISMATCH
+	else
+		dim as long amount
+		var number = hMacro_EvalW( numStr, errnum )
+		if( (number <> NULL) andalso hWStr2long( *number, amount ) ) then
+			var argStr = hMacro_getArgW( argtb, 2 )
+			if( amount = 0 ) then
+				DWstrConcatAssign( res, macroName.data )
+				DWstrConcatAssignA( res, "(" )
+				DWstrConcatAssign( res, argStr )
+				DWstrConcatAssignA( res, ")" )
+			else
+				dim varArgs() as DWSTRING
+				var count = hWStr2Args( argStr, varArgs() )
+				dim as integer first = 0
+				while( first < count )
+					var advance = hArgListStep( amount, count - first )
+					var last = count - 1
+					if( amount > 0 ) then
+						last = first + advance - 1
 					end if
-				end if
-			else '' No args
-				*errnum = FB_ERRMSG_ARGCNTMISMATCH
+					if( first > 0 ) then
+						DWstrConcatAssignA( res, NEWLINE )
+					end if
+					DWstrConcatAssign( res, macroName.data )
+					DWstrConcatAssignA( res, "(" )
+					for i as integer = first to last
+						if( i > first ) then
+							DWstrConcatAssignA( res, "," )
+						end if
+						DWstrConcatAssign( res, varArgs(i).data )
+					next
+					DWstrConcatAssignA( res, ")" )
+					first += advance
+				wend
+				'' DWSTRING has no destructor. Each copied argument owns its data.
+				for i as integer = 0 to count - 1
+					DWstrAllocate( varArgs(i), 0 )
+				next
 			end if
 		end if
-
-	else '' No args
-		*errnum = FB_ERRMSG_ARGCNTMISMATCH
 	end if
-	return res.data
 
+	DWstrAllocate( macroName, 0 )
+	return res.data
 end function
 
-private function hDefArgLeft_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr) as string
+private function hDefArgLeft_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer) as string
 
 	'' __FB_ARG_LEFTTOF__( ARG, SEP [, RET = ""] )
 
@@ -1009,7 +980,7 @@ private function hDefArgLeft_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as
 	var sep = hMacro_getArgZ( argtb, 1 )
 	var ret = hMacro_getArgZ( argtb, 2 )
 
-	if( (arg <> NULL) and (sep <> NULL) ) then
+	if( (arg <> NULL) andalso (sep <> NULL) ) then
 		dim tokens() as string
 		var numtoks = hStr2Tok(arg, tokens())
 
@@ -1032,10 +1003,10 @@ private function hDefArgLeft_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as
 				DZstrAssign( res, ret )
 			end if
 		else
-			*errnum = FB_ERRMSG_SYNTAXERROR
+			errnum = FB_ERRMSG_SYNTAXERROR
 		end if
 	else
-		*errnum = FB_ERRMSG_ARGCNTMISMATCH
+		errnum = FB_ERRMSG_ARGCNTMISMATCH
 	end if
 
 	ZstrFree(ret)
@@ -1051,7 +1022,7 @@ private function hDefArgLeft_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as
 
 end function
 
-private function hDefArgRight_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as string
+private function hDefArgRight_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as string
 
 	'' __FB_ARG_RIGHTOF__( ARG, SEP [, RET = ""] )
 
@@ -1061,7 +1032,7 @@ private function hDefArgRight_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum a
 	var sep = hMacro_getArgZ( argtb, 1 )
 	var ret = hMacro_getArgZ( argtb, 2 )
 
-	if( (arg <> NULL) and (sep <> NULL) ) then
+	if( (arg <> NULL) andalso (sep <> NULL) ) then
 		dim tokens() as string
 		var numtoks = hStr2Tok(arg, tokens())
 
@@ -1083,10 +1054,10 @@ private function hDefArgRight_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum a
 				DZstrAssign( res, ret )
 			end if
 		else
-			*errnum = FB_ERRMSG_SYNTAXERROR
+			errnum = FB_ERRMSG_SYNTAXERROR
 		end if
 	else
-		*errnum = FB_ERRMSG_ARGCNTMISMATCH
+		errnum = FB_ERRMSG_ARGCNTMISMATCH
 	end if
 
 	ZstrFree(ret)
@@ -1102,7 +1073,7 @@ private function hDefArgRight_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum a
 
 end function
 
-private function hDefJoinZ_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as string
+private function hDefJoinZ_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as string
 
 	'' __FB_JOIN__( L, R )
 
@@ -1110,10 +1081,10 @@ private function hDefJoinZ_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as i
 	var l = hMacro_getArgZ( argtb, 0 )
 	var r = hMacro_getArgZ( argtb, 1 )
 
-	if( (l <> NULL) and (r <> NULL) ) then
+	if( (l <> NULL) andalso (r <> NULL) ) then
 		res = *l + *r
 	else
-		*errnum = FB_ERRMSG_ARGCNTMISMATCH
+		errnum = FB_ERRMSG_ARGCNTMISMATCH
 	end if
 
 	ZstrFree(l)
@@ -1123,7 +1094,7 @@ private function hDefJoinZ_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as i
 
 end function
 
-private function hDefJoinW_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as wstring ptr
+private function hDefJoinW_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as wstring ptr
 
 	'' __FB_JOIN__( L, R )
 
@@ -1137,14 +1108,14 @@ private function hDefJoinW_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as i
 		DWstrConcatAssign( res, l.data )
 		DWstrConcatAssign( res, r.data )
 	else
-		*errnum = FB_ERRMSG_ARGCNTMISMATCH
+		errnum = FB_ERRMSG_ARGCNTMISMATCH
 	end if
 
 	function = res.data
 
 end function
 
-private function hDefQuoteZ_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as string
+private function hDefQuoteZ_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as string
 
 	'' __FB_QUOTE__( arg )
 
@@ -1167,7 +1138,7 @@ private function hDefQuoteZ_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as 
 
 end function
 
-private function hDefQuoteW_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as wstring ptr
+private function hDefQuoteW_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as wstring ptr
 
 	'' __FB_QUOTE__( arg )
 
@@ -1199,7 +1170,7 @@ private function hDefQuoteW_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as 
 
 end function
 
-private function hDefUnquoteZ_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as string
+private function hDefUnquoteZ_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as string
 
 	'' __FB_UNQUOTE__( arg )
 
@@ -1243,7 +1214,7 @@ private function hDefUnquoteZ_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum a
 
 end function
 
-private function hDefUnquoteW_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as wstring ptr
+private function hDefUnquoteW_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as wstring ptr
 
 	'' __FB_UNQUOTE__( arg )
 
@@ -1299,7 +1270,7 @@ private function hDefUnquoteW_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum a
 
 end function
 
-private function hDefEvalZ_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as string
+private function hDefEvalZ_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as string
 
 	'' __FB_EVAL__( arg )
 
@@ -1315,7 +1286,7 @@ private function hDefEvalZ_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as i
 
 end function
 
-private function hDefEvalW_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as wstring ptr
+private function hDefEvalW_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as wstring ptr
 
 	'' __FB_EVAL__( arg )
 
@@ -1330,7 +1301,7 @@ private function hDefEvalW_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as i
 
 end function
 
-private function hDefIifZ_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as string
+private function hDefIifZ_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as string
 
 	'' __FB_IIF__( CMPEXPR, TEXPR, FEXPR )
 
@@ -1339,11 +1310,11 @@ private function hDefIifZ_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as in
 	var texpr = hMacro_getArgZ( argtb, 1 )  '' true-expression
 	var fexpr = hMacro_getArgZ( argtb, 2 )  '' false-expression
 
-	if( (cexpr <> NULL) and (texpr <> NULL) and (fexpr <> NULL) ) then
+	if( (cexpr <> NULL) andalso (texpr <> NULL) andalso (fexpr <> NULL) ) then
 		dim as string varstr = hMacro_EvalZ( cexpr, errnum )
 		res = iif( cbool( varstr ), *texpr, *fexpr )
 	else
-		*errnum = FB_ERRMSG_ARGCNTMISMATCH
+		errnum = FB_ERRMSG_ARGCNTMISMATCH
 	end if
 
 	ZstrFree(fexpr)
@@ -1354,7 +1325,7 @@ private function hDefIifZ_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as in
 
 end function
 
-private function hDefIifW_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as wstring ptr
+private function hDefIifW_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as wstring ptr
 
 	'' __FB_IIF__( CMPEXPR, TEXPR, FEXPR )
 
@@ -1374,7 +1345,7 @@ private function hDefIifW_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as in
 		varstr = str( wvarstr.data )
 		DWstrAssign( res, iif( cbool( varstr ), *texpr.data, *fexpr.data ) )
 	else
-		*errnum = FB_ERRMSG_ARGCNTMISMATCH
+		errnum = FB_ERRMSG_ARGCNTMISMATCH
 	end if
 
 	function = res.data
@@ -1408,24 +1379,24 @@ enum FB_QUERY_SYMBOL explicit
 
 end enum
 
-private function hDefQuerySymZ_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum as integer ptr ) as string
+private function hDefQuerySymZ_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as string
 
 	'' __FB_QUERY_SYMBOL__( WHAT, SYM )
 
 	var res = ""
 
 	if( hCanPushEvalCtx( ) = FALSE ) then
-		*errnum = FB_ERRMSG_RECLEVELTOODEEP
+		errnum = FB_ERRMSG_RECLEVELTOODEEP
 		return res
 	end if
 
 	var wexpr = hMacro_getArgZ( argtb, 0 )  '' what to look for
 	var sexpr = hMacro_getArgZ( argtb, 1 )  '' symbol to look up
 
-	if( (wexpr <> NULL) and (sexpr <> NULL) ) then
+	if( (wexpr <> NULL) andalso (sexpr <> NULL) ) then
 
 		dim as string whatstr = hMacro_EvalZ( wexpr, errnum )
-		dim as long whatvalue = clng( whatstr )
+		dim as long whatvalue
 
 		if( hStr2long( whatstr, whatvalue ) ) then
 			dim as FB_DATATYPE dtype = FB_DATATYPE_INVALID
@@ -1534,7 +1505,7 @@ private function hDefQuerySymZ_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum 
 					sym = NULL
 
 					'' reset the current lexer context and refresh the text to parse.
-					fbSemanticModelEvaluationEnd(semantic_evaluation, NULL, 0, FALSE, *errnum, "replay")
+					fbSemanticModelEvaluationEnd(semantic_evaluation, NULL, 0, FALSE, errnum, "replay")
 					lexReinitEvalCtx( )
 					semantic_evaluation = fbSemanticModelEvaluationBegin(lex.ctx - 1, "symbol-query", sexpr, len(*sexpr), FALSE, semantic_evaluation)
 
@@ -1599,39 +1570,39 @@ private function hDefQuerySymZ_cb( byval argtb as LEXPP_ARGTB ptr, byval errnum 
 			case FB_QUERY_SYMBOL.exists
 				res = str( sym <> NULL )
 			case else
-				*errnum = FB_ERRMSG_SYNTAXERROR
+				errnum = FB_ERRMSG_SYNTAXERROR
 				res = str( -1 )
 			end select
 
-			if( *errnum <> FB_ERRMSG_OK ) then
-				errReport( *errnum )
+			if( errnum <> FB_ERRMSG_OK ) then
+				errReport( errnum )
 				'' error recovery: skip until next line (in the buffer)
 				hSkipUntil( FB_TK_EOL, TRUE )
 			end if
 
 			lex.ctx->reclevel -= 1
 
-			fbSemanticModelEvaluationEnd(semantic_evaluation, strptr(res), len(res), FALSE, *errnum)
+			fbSemanticModelEvaluationEnd(semantic_evaluation, strptr(res), len(res), FALSE, errnum)
 			lexPopCtx( )
 
 		else
 			'' NUMARG isn't a number
-			*errnum = FB_ERRMSG_SYNTAXERROR
+			errnum = FB_ERRMSG_SYNTAXERROR
 		end if
 
 	else
-		*errnum = FB_ERRMSG_ARGCNTMISMATCH
+		errnum = FB_ERRMSG_ARGCNTMISMATCH
 	end if
 
 	ZstrFree(wexpr)
 	ZstrFree(sexpr)
 
-	function =  res
+	return res
 
 end function
 
 '' Intrinsic #defines which are always defined
-dim shared defTb(0 to ...) as SYMBDEF => _
+dim shared defTb(0 to ...) as const SYMBDEF => _
 { _
 	_ '' name                     constant value  flags                callback (if value isn't constant)
 	(@"__CMDLINE__"           , NULL          , FB_DEFINE_FLAGS_STR, @hDefCmdline_cb    ), _
@@ -1701,7 +1672,7 @@ type SYMBMACRO
 end type
 
 '' Intrinsic #macros which are always defined
-dim shared macroTb(0 to ...) as SYMBMACRO => _
+dim shared macroTb(0 to ...) as const SYMBMACRO => _
 { _
 	(@"__FB_UNIQUEID_PUSH__"  , 0                       , @hDefUniqueIdPush_cb, NULL                 , 1, { (@"ID") } ),  _
 	(@"__FB_UNIQUEID__"       , 0                       , @hDefUniqueId_cb    , NULL                 , 1, { (@"ID") } ), _
@@ -1725,7 +1696,6 @@ sub symbDefineInit _
 	)
 
 	dim as string value
-	dim as const zstring ptr def = any
 
 	listInit( @symb.def.paramlist, FB_INITDEFARGNODES, len( FB_DEFPARAM ), LIST_FLAGS_NOCLEAR )
 	listInit( @symb.def.toklist, FB_INITDEFTOKNODES, len( FB_DEFTOK ), LIST_FLAGS_NOCLEAR )
@@ -1733,9 +1703,11 @@ sub symbDefineInit _
 
 	'' add the pre-defines
 	for i as integer = 0 to ubound( defTb )
-		value = *defTb(i).value
-
-		if( defTb(i).value <> NULL ) then
+		'' Callback and marker definitions can have no replacement text.
+		if( defTb(i).value = NULL ) then
+			value = ""
+		else
+			value = *defTb(i).value
 			if( defTb(i).flags and FB_DEFINE_FLAGS_STR ) then
 				value = QUOTE + value + QUOTE
 			end if
@@ -1996,8 +1968,6 @@ function symbAddDefineParam _
 	dim as FB_DEFPARAM ptr param
 	dim as uinteger index
 
-	function = NULL
-
 	param = listNewNode( @symb.def.paramlist )
 
 	if( lastparam <> NULL ) then
@@ -2037,7 +2007,7 @@ function symbAddDefineParam _
 
 	symb.def.param += 1
 
-	function = param
+	return param
 
 end function
 

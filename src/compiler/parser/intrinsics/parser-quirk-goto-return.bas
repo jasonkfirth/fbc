@@ -51,8 +51,6 @@ private function hFuncReturn _
 	dim as LEX_LOCATION semantic_source = lexGetCurrentLocation( )
 	dim as longint semantic_nonphysical = lexGetNonphysicalTokenCount( )
 
-	function = FALSE
-
 	dim as FBSYMBOL ptr label = NULL
 	if( parser.stmt.proc <> NULL ) then
 		label = parser.stmt.proc->proc.endlabel
@@ -83,15 +81,15 @@ private function hFuncReturn _
 
 	if( checkexpr ) then
 		if( cAssignFunctResult( TRUE ) = FALSE ) then
-			exit function
+			return FALSE
 		end if
 	end if
 
-	'' do an implicit exit function
+	'' do an implicit return FALSE
 	fbSemanticModelSetPendingScopeExitSource(semantic_source, semantic_nonphysical)
 	astScopeBreak( label )
 	fbSemanticModelStatementOperation("procedure-return")
-	function = TRUE
+	return TRUE
 
 end function
 
@@ -135,7 +133,7 @@ private function hGetLabelId _
 	fbSemanticModelExportBinding(sym, semantic_site, FALSE)
 	lexSkipToken( LEXCHECK_POST_SUFFIX )
 
-	function = sym
+	return sym
 
 end function
 
@@ -201,8 +199,6 @@ function cGotoStmt _
 	dim as LEX_LOCATION semantic_source = lexGetCurrentLocation( )
 	dim as longint semantic_nonphysical = lexGetNonphysicalTokenCount( )
 
-	function = FALSE
-
 	select case as const tk
 	'' GOTO LABEL
 	case FB_TK_GOTO
@@ -214,7 +210,7 @@ function cGotoStmt _
 			astScopeBreak( l )
 			fbSemanticModelStatementOperation("goto")
 		end if
-		function = TRUE
+		return TRUE
 
 	'' GOSUB LABEL
 	case FB_TK_GOSUB
@@ -261,8 +257,9 @@ function cGotoStmt _
 
 		rtlErrorResume( hMatch( FB_TK_NEXT, LEXCHECK_POST_SUFFIX ) )
 
-		function = TRUE
+		return TRUE
 	end select
+	return FALSE
 
 end function
 

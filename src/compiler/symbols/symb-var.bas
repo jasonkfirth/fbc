@@ -30,6 +30,10 @@
 #include once "support/containers/list.bi"
 #include once "ast/ast.bi"
 
+'' FBARRAY starts with data, ptr, size, element_len, dimensions and flags.
+'' Each field occupies a target pointer-sized slot.
+const ARRAY_HEADER_SLOTS = 6
+
 sub symbVarInit( )
 	'' assuming it's safe to create UDT symbols here, the array
 	'' dimension type must be allocated at module-level or it
@@ -60,13 +64,13 @@ sub symbVarInit( )
 	''
 
 	'' (should have been set by now)
-	assert( (env.pointersize = 4) or (env.pointersize = 8) )
+	assert( (env.pointersize = sizeof( ulong )) orelse (env.pointersize = sizeof( ulongint )) )
 
 	'' FBARRAY
 	symb.fbarray_data  = 0
 	symb.fbarray_ptr   = env.pointersize     '' behind: data
 	symb.fbarray_size  = env.pointersize * 2 '' behind: data, ptr
-	symb.fbarray_dimtb = env.pointersize * 6 '' behind: data, ptr, size, element_len, dimensions, flags
+	symb.fbarray_dimtb = env.pointersize * ARRAY_HEADER_SLOTS
 
 	'' FBARRAYDIM
 	symb.fbarraydim_lbound = env.pointersize      '' behind: elements
@@ -103,24 +107,27 @@ end sub
 
 '' Retrieve the dimension count for which an array descriptor type was created
 function symbGetDescTypeDimensions( byval desctype as FBSYMBOL ptr ) as integer
-	dim as integer dimtbsize = any, dimensions = any
+	if( desctype = NULL ) then return -1
 
 	assert( symbIsStruct( desctype) and symbIsDescriptor( desctype ) )
 
 	'' If the dimensions were unknown, return -1 again, not FB_MAXARRAYDIMS,
 	'' so that if this is used in a call to symbAddArrayDescriptorType(), it
 	'' would produce/re-use the same descriptor type as this one.
-	if( *desctype->id.alias = "FBARRAY" ) then
+	if( (desctype->id.alias = NULL) orelse (*desctype->id.alias = "FBARRAY") ) then
 		return -1
 	end if
 
-	'' dimensions = sizeof(dimTB) \ sizeof(FBARRAYDIM)
-	dimtbsize = symbGetSizeOf( desctype ) - (env.pointersize * 6)
-	dimensions = dimtbsize \ (env.pointersize * 3)
-
-	assert( (dimensions > 0) and (dimensions <= FB_MAXARRAYDIMS) )
+	'' Use the target layout built by symbVarInit, including when the
+	'' descriptor is for a target of different pointer width.
+	dim as longint dimtbsize = symbGetSizeOf( desctype ) - symb.fbarray_dimtb
+	dim as longint stride = symbGetSizeOf( symb.fbarraydim )
+	if( (stride <= 0) orelse (dimtbsize < stride) orelse (dimtbsize mod stride <> 0) ) then return -1
+	dim as longint count = dimtbsize \ stride
+	if( count > FB_MAXARRAYDIMS ) then return -1
+	dim as integer dimensions = cint( count )
 	assert( *desctype->id.alias = "FBARRAY" & dimensions )
-	function = dimensions
+	return dimensions
 end function
 
 function symbAddArrayDescriptorType _
@@ -133,7 +140,7 @@ function symbAddArrayDescriptorType _
 	static as FBARRAYDIM dTB(0)
 
 	dim as string id, aliasid
-	dim as FBSYMBOL ptr sym = any, parent = any
+	dim as FBSYMBOL ptr sym = any
 	dim as FBSYMBOLTB ptr symtb = any
 	dim as FBHASHTB ptr hashtb = any
 	dim as integer attrib = any, pattrib = any
@@ -213,7 +220,7 @@ function symbAddArrayDescriptorType _
 	'' If it is a struct and also a simple local struct, then mark the descriptor as local too
 
 	if( (arraydtype = FB_DATATYPE_STRUCT) andalso _
-	    (symbIsStruct(arraySubType)) andalso _
+	    (arraySubType <> NULL) andalso symbIsStruct( arraySubType ) andalso _
 	    (symbIsLocal(arraySubType)) ) then
 		attrib or= FB_SYMBATTRIB_LOCAL
 	end if
@@ -239,10 +246,11 @@ function symbAddArrayDescriptorType _
 	symbAddField( sym, "dimTB", 1, dTB(), FB_DATATYPE_STRUCT, symb.fbarraydim, 0, 0, 0 )
 	symbStructEnd( sym )
 
-	function = sym
+	return sym
 end function
 
 function symbAddArrayDesc( byval array as FBSYMBOL ptr ) as FBSYMBOL ptr
+	if( array = NULL ) then return NULL
 	static as string tempid
 
 	dim as zstring ptr id = any, id_alias = any
@@ -250,8 +258,6 @@ function symbAddArrayDesc( byval array as FBSYMBOL ptr ) as FBSYMBOL ptr
 	dim as FB_SYMBATTRIB attrib = any
 	dim as FBSYMBOLTB ptr symtb = any
 	dim as integer isdynamic = any, stats = any
-
-	function = NULL
 
 	id_alias = NULL
 	stats = 0
@@ -354,11 +360,12 @@ function symbAddArrayDesc( byval array as FBSYMBOL ptr ) as FBSYMBOL ptr
 
 	desctype = symbAddArrayDescriptorType( symbGetArrayDimensions( array ), array->typ, array->subtype )
 
+	if( desctype = NULL ) then return NULL
 	desc = symbNewSymbol( FB_SYMBOPT_PRESERVECASE, NULL, symtb, NULL, _
 	                      FB_SYMBCLASS_VAR, id, id_alias, _
 	                      FB_DATATYPE_STRUCT, desctype, attrib, FB_PROCATTRIB_NONE )
 	if( desc = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	desc->lgt = symbGetSizeOf( desctype )
@@ -369,53 +376,38 @@ function symbAddArrayDesc( byval array as FBSYMBOL ptr ) as FBSYMBOL ptr
 	symbVarInitFields( desc )
 	desc->var_.desc.array = array '' back link
 
-	function = desc
+	return desc
 end function
 
-private sub symbDropArrayDims( byval s as FBSYMBOL ptr )
-	deallocate( s->var_.array.dimtb )
-	s->var_.array.dimtb = NULL
+private sub symbDropArrayDims( byref bounds as FBS_ARRAY )
+	deallocate( bounds.dimtb )
+	bounds.dimtb = NULL
 end sub
 
-private sub symbRecalcArrayDiff( byval sym as FBSYMBOL ptr )
-	dim as longint diff = any, elements = any
-	dim as integer last = any
-	dim as FBARRAYDIM ptr dimtb = any
-
-	assert( symbIsDynamic( sym ) = FALSE )
-	assert( symbGetArrayDimensions( sym ) > 0 )
-
-	dimtb = sym->var_.array.dimtb
-	diff = 0
-	last = sym->var_.array.dimensions - 1
-	for i as integer = 0 to last - 1
-		elements = (dimtb[i+1].upper - dimtb[i+1].lower) + 1
-		diff = (diff + dimtb[i].lower) * elements
+'' Recompute the linear offset and the element count in the same pass.
+'' A lower bound may be negative or far from zero. The bias is an address
+'' adjustment, so use unsigned arithmetic before storing the signed bit pattern.
+private sub symbRecalcArrayDiffAndElements( byref sym as FBSYMBOL )
+	assert( symbGetIsDynamic( @sym ) = FALSE )
+	dim byref bounds as FBS_ARRAY = sym.var_.array
+	dim as ulongint diff = 0
+	dim as ulongint total = 1
+	for i as integer = 0 to bounds.dimensions - 1
+		dim byref axis as FBARRAYDIM = bounds.dimtb[i]
+		dim as ulongint extent = culngint( axis.upper ) - culngint( axis.lower ) + 1ull
+		diff = diff * extent + culngint( axis.lower )
+		total *= extent
 	next
-
-	diff = (diff + dimtb[last].lower) * sym->lgt
-
-	sym->var_.array.diff = -diff
-end sub
-
-private sub symbRecalcArrayDiffAndElements( byval sym as FBSYMBOL ptr )
-	assert( symbGetIsDynamic( sym ) = FALSE )
-	if( symbGetArrayDimensions( sym ) > 0 ) then
-		symbRecalcArrayDiff( sym )
-		sym->var_.array.elements = symbCalcArrayElements( sym, 0 )
-	else
-		sym->var_.array.diff = 0
-		sym->var_.array.elements = 1
-	end if
+	bounds.diff = clngint( 0ull - diff * culngint( sym.lgt ) )
+	bounds.elements = clngint( total )
 end sub
 
 function symbArrayHasUnknownBounds( byval sym as FBSYMBOL ptr ) as integer
+	if( sym = NULL ) then return TRUE
 	assert( symbIsVar( sym ) or symbIsField( sym ) )
 
-	function = FALSE
-
 	if( symbGetIsDynamic( sym ) ) then
-		exit function
+		return FALSE
 	end if
 
 	for i as integer = 0 to symbGetArrayDimensions( sym ) - 1
@@ -423,6 +415,7 @@ function symbArrayHasUnknownBounds( byval sym as FBSYMBOL ptr ) as integer
 			return TRUE
 		end if
 	next
+	return FALSE
 end function
 
 ''
@@ -437,6 +430,7 @@ end function
 '' descriptor associated anyways.
 ''
 sub symbMaybeAddArrayDesc( byval sym as FBSYMBOL ptr )
+	if( sym = NULL ) then exit sub
 	assert( symbIsField( sym ) = FALSE )
 	assert( symbIsParamVarBydesc( sym ) = FALSE )
 
@@ -450,10 +444,14 @@ sub symbMaybeAddArrayDesc( byval sym as FBSYMBOL ptr )
 	end if
 
 	if( sym->var_.array.desc = NULL ) then
-		sym->var_.array.desc = symbAddArrayDesc( sym )
-		sym->var_.array.desctype = sym->var_.array.desc->subtype
-		sym->var_.array.desc->var_.initree = _
-			astBuildArrayDescIniTree( sym->var_.array.desc, sym, NULL )
+		dim as FBSYMBOL ptr desc = symbAddArrayDesc( sym )
+		if( desc = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			exit sub
+		end if
+		sym->var_.array.desc = desc
+		sym->var_.array.desctype = desc->subtype
+		desc->var_.initree = astBuildArrayDescIniTree( desc, sym, NULL )
 	end if
 end sub
 
@@ -463,12 +461,16 @@ sub symbSetArrayDimTb _
 		byval dimensions as integer, _
 		dTB() as FBARRAYDIM _
 	)
+	if( (sym = NULL) orelse (dimensions <= 0) orelse (dimensions > FB_MAXARRAYDIMS) orelse _
+	    (lbound( dTB ) > 0) orelse (ubound( dTB ) < dimensions - 1) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	assert( symbGetIsDynamic( sym ) = FALSE )
-	assert( dimensions > 0 )
 
 	'' Delete existing dimensions, if any
-	symbDropArrayDims( sym )
+	symbDropArrayDims( sym->var_.array )
 
 	sym->var_.array.dimensions = dimensions
 
@@ -478,7 +480,7 @@ sub symbSetArrayDimTb _
 		sym->var_.array.dimtb[i] = dTB(i)
 	next
 
-	symbRecalcArrayDiffAndElements( sym )
+	symbRecalcArrayDiffAndElements( *sym )
 
 end sub
 
@@ -488,15 +490,19 @@ sub symbSetFixedSizeArrayDimensionElements _
 		byval dimension as integer, _
 		byval elements as longint _
 	)
+	if( (sym = NULL) orelse (dimension < 0) orelse (dimension >= symbGetArrayDimensions( sym )) orelse _
+	    (sym->var_.array.dimtb = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	assert( symbGetIsDynamic( sym ) = FALSE )
-	assert( (dimension >= 0) and (dimension < symbGetArrayDimensions( sym )) )
 
 	with( symbGetArrayDim( sym, dimension ) )
-		.upper = .lower + elements - 1
+		.upper = clngint( culngint( .lower ) + culngint( elements ) - 1ull )
 	end with
 
-	symbRecalcArrayDiffAndElements( sym )
+	symbRecalcArrayDiffAndElements( *sym )
 
 end sub
 
@@ -506,17 +512,18 @@ end sub
 sub symbCheckDynamicArrayDimensions( byval sym as FBSYMBOL ptr, byval dimensions as integer )
 	'' Secondary declarations with dimensions = -1 don't make a difference.
 	'' (e.g. secondary REDIMs)
-	if( dimensions = -1 ) then
+	if( (sym = NULL) orelse (dimensions = -1) ) then
 		exit sub
 	end if
 
 	var existingdimensions = symbGetArrayDimensions( sym )
-	if( (existingdimensions <> -1) and (existingdimensions <> dimensions) ) then
+	if( (existingdimensions <> -1) andalso (existingdimensions <> dimensions) ) then
 		errReportEx( FB_ERRMSG_WRONGDIMENSIONS, symbGetName( sym ) )
 	end if
 end sub
 
 sub symbVarInitFields( byval sym as FBSYMBOL ptr )
+	if( sym = NULL ) then exit sub
 	sym->var_.initree = NULL
 	sym->var_.array.dimensions = 0
 	sym->var_.array.dimtb = NULL
@@ -538,6 +545,7 @@ sub symbVarInitArrayDimensions _
 		byval dimensions as integer, _
 		dTB() as FBARRAYDIM _
 	)
+	if( sym = NULL ) then exit sub
 
 	if( dimensions <> 0 ) then
 		if( symbGetIsDynamic( sym ) ) then
@@ -546,7 +554,7 @@ sub symbVarInitArrayDimensions _
 			symbSetArrayDimTb( sym, dimensions, dTB() )
 		end if
 
-		if( (not symbIsField( sym )) and (not symbIsParamVarBydesc( sym )) ) then
+		if( (symbIsField( sym ) = FALSE) andalso (symbIsParamVarBydesc( sym ) = FALSE) ) then
 			symbMaybeAddArrayDesc( sym )
 		end if
 	end if
@@ -736,13 +744,19 @@ end function
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
 function symbGetRealSize( byval sym as FBSYMBOL ptr ) as longint
+	if( sym = NULL ) then return 0
 	assert( symbIsVar( sym ) or symbIsField( sym ) )
 	var size = iif( symbIsRef( sym ), env.pointersize, symbGetSizeOf( sym ) )
 	size *= symbGetArrayElements( sym )
-	function = size
+	return size
 end function
 
 sub symbGetRealType( byval sym as FBSYMBOL ptr, byref dtype as integer, byref subtype as FBSYMBOL ptr )
+	if( sym = NULL ) then
+		dtype = FB_DATATYPE_INVALID
+		subtype = NULL
+		exit sub
+	end if
 	assert( symbIsVar( sym ) or symbIsField( sym ) )
 	dtype = symbGetFullType( sym )
 	subtype = sym->subtype
@@ -759,7 +773,7 @@ sub symbGetRealType( byval sym as FBSYMBOL ptr, byref dtype as integer, byref su
 			parammode = FB_PARAMMODE_BYVAL
 		end if
 		symbGetRealParamDtype( parammode, bydescrealsubtype, dtype, subtype )
-	elseif( symbIsRef( sym ) or symbIsImport( sym ) ) then
+	elseif( symbIsRef( sym ) orelse symbIsImport( sym ) ) then
 		dtype = typeAddrOf( dtype )
 	end if
 end sub
@@ -773,14 +787,13 @@ function symbCalcArrayElements _
 		byval first as integer _
 	) as longint
 
-	dim as longint totalelements = any
-
-	totalelements = 1
+	if( (sym = NULL) orelse (first < 0) ) then return 0
+	dim as ulongint total = 1
 	for i as integer = first to sym->var_.array.dimensions - 1
-		totalelements *= (sym->var_.array.dimtb[i].upper - sym->var_.array.dimtb[i].lower) + 1
+		dim byref axis as FBARRAYDIM = sym->var_.array.dimtb[i]
+		total *= culngint( axis.upper ) - culngint( axis.lower ) + 1ull
 	next
-
-	function = totalelements
+	return clngint( total )
 end function
 
 function symbCheckArraySize _
@@ -791,62 +804,39 @@ function symbCheckArraySize _
 		byval is_on_stack as integer _
 	) as integer
 
-	dim as ulongint allelements = any
-	dim as ulongint elements = any
-	dim as integer found_too_big = any
+	'' Both the element count and the byte size must fit the signed
+	'' 32-bit array limit, even when the host has wider integers.
+	const ARRAY_LIMIT = &h7FFFFFFFull
+	if( (dimensions > FB_MAXARRAYDIMS) orelse (lgt < 0) ) then return FALSE
+	if( (dimensions > 0) andalso (dimtb = NULL) ) then return FALSE
 
-	found_too_big = FALSE
-	allelements = 1
-
+	dim as ulongint total = 1
 	for i as integer = 0 to dimensions - 1
-		'' ellipsis upper bound?
-		if( dimtb[i].upper = FB_ARRAYDIM_UNKNOWN ) then
-			'' Each dimension using ellipsis will have at least 1 element,
-			'' this is what can be assumed for now. (The check will need
-			'' to be repeated later when the real size is known)
-			elements = 1
-		else
-			'' elements for this array dimension
-			elements = (dimtb[i].upper - dimtb[i].lower) + 1
-		end if
+		'' Ellipsis contributes one element until the initializer supplies
+		'' the upper bound. Its caller repeats this check after inference.
+		if( dimtb[i].upper = FB_ARRAYDIM_UNKNOWN ) then continue for
 
-		'' Too many elements in this dimension?
-		if( elements > &h7FFFFFFFu ) then
-			found_too_big = TRUE
-			exit for
-		end if
-
-		allelements *= elements
-
-		'' Too many elements overall after adding this dimension?
-		if( allelements > &h7FFFFFFFull ) then
-			found_too_big = TRUE
-			exit for
-		end if
+		'' Check the span before adding one. The full signed range has
+		'' 2^64 elements and would otherwise wrap to zero.
+		dim as ulongint span = culngint( dimtb[i].upper ) - culngint( dimtb[i].lower )
+		if( span >= ARRAY_LIMIT ) then return FALSE
+		'' Both factors are now at most ARRAY_LIMIT, so the product fits.
+		total *= span + 1ull
+		if( total > ARRAY_LIMIT ) then return FALSE
 	next
 
-	if( found_too_big = FALSE ) then
-		'' Apply data type size
-		allelements *= lgt
-		if( allelements > &h7FFFFFFFull ) then
-			found_too_big = TRUE
-		end if
+	if( culngint( lgt ) > ARRAY_LIMIT ) then return FALSE
+	dim as ulongint bytes = total * culngint( lgt )
+	if( bytes > ARRAY_LIMIT ) then return FALSE
+	if( is_on_stack andalso (bytes > culngint( env.clopt.stacksize )) ) then
+		errReportWarn( FB_WARNINGMSG_HUGEARRAYONSTACK )
 	end if
-
-	if( found_too_big ) then
-		function = FALSE
-	else
-		if( is_on_stack and (allelements > culngint( env.clopt.stacksize )) ) then
-			errReportWarn( FB_WARNINGMSG_HUGEARRAYONSTACK )
-		end if
-		function = TRUE
-	end if
-
+	return TRUE
 end function
 
-function symbGetVarHasCtor( byval s as FBSYMBOL ptr ) as integer
-	'' shared, static, ref, param or temp?
-	if( (s->attrib and (FB_SYMBATTRIB_SHARED or _
+'' Local lifetime management excludes caller-owned storage, result
+'' variables, temporaries and storage with static duration.
+const NONLOCAL_LIFETIME = (FB_SYMBATTRIB_SHARED or _
 	                    FB_SYMBATTRIB_STATIC or _
 	                    FB_SYMBATTRIB_COMMON or _
 	                    FB_SYMBATTRIB_REF or _
@@ -854,9 +844,11 @@ function symbGetVarHasCtor( byval s as FBSYMBOL ptr ) as integer
 	                    FB_SYMBATTRIB_PARAMVARBYVAL or _
 	                    FB_SYMBATTRIB_PARAMVARBYREF or _
 	                    FB_SYMBATTRIB_TEMP or _
-	                    FB_SYMBATTRIB_FUNCRESULT)) <> 0 ) then
-		return FALSE
-	end if
+	                    FB_SYMBATTRIB_FUNCRESULT)
+
+function symbGetVarHasCtor( byval s as FBSYMBOL ptr ) as integer
+	if( s = NULL ) then return FALSE
+	if( s->attrib and NONLOCAL_LIFETIME ) then return FALSE
 
 	select case( symbGetType( s ) )
 	'' var-len string?
@@ -880,22 +872,12 @@ function symbGetVarHasCtor( byval s as FBSYMBOL ptr ) as integer
 	end if
 
 	'' UDT var with ctor?
-	function = symbHasCtor( s )
+	return symbHasCtor( s )
 end function
 
 function symbGetVarHasDtor( byval s as FBSYMBOL ptr ) as integer
-	'' shared, static, ref, param or temporary?
-	if( (s->attrib and (FB_SYMBATTRIB_SHARED or _
-	                    FB_SYMBATTRIB_STATIC or _
-	                    FB_SYMBATTRIB_COMMON or _
-	                    FB_SYMBATTRIB_REF or _
-	                    FB_SYMBATTRIB_PARAMVARBYDESC or _
-	                    FB_SYMBATTRIB_PARAMVARBYVAL or _
-	                    FB_SYMBATTRIB_PARAMVARBYREF or _
-	                    FB_SYMBATTRIB_TEMP or _
-	                    FB_SYMBATTRIB_FUNCRESULT)) <> 0 ) then
-		return FALSE
-	end if
+	if( s = NULL ) then return FALSE
+	if( s->attrib and NONLOCAL_LIFETIME ) then return FALSE
 
 	select case( symbGetType( s ) )
 	'' var-len string?
@@ -919,19 +901,20 @@ function symbGetVarHasDtor( byval s as FBSYMBOL ptr ) as integer
 	end if
 
 	'' UDT var with dtor?
-	function = symbHasDtor( s )
+	return symbHasDtor( s )
 end function
 
 function symbCloneVar( byval sym as FBSYMBOL ptr ) as FBSYMBOL ptr
+	if( sym = NULL ) then return NULL
 	static as FBARRAYDIM dTB(0 to FB_MAXARRAYDIMS-1)
 
 	'' assuming only temp vars or temp array descs will be cloned
 	if( symbIsDescriptor( sym ) ) then
-		function = symbAddArrayDesc( sym->var_.desc.array )
+		return symbAddArrayDesc( sym->var_.desc.array )
 		'' no need to dup desc.initree, it was flushed in newARG() and
 		'' should be fixed up with the new symbol in TypeIniFlush()
 	elseif( symbIsTemp( sym ) ) then
-		function = symbAddTempVar( symbGetType( sym ), symbGetSubType( sym ) )
+		return symbAddTempVar( symbGetType( sym ), symbGetSubType( sym ) )
 	else
 		if( symbIsDynamic( sym ) = FALSE ) then
 			'' Fill the dTB() with the array's dimensions, if any
@@ -940,13 +923,14 @@ function symbCloneVar( byval sym as FBSYMBOL ptr ) as FBSYMBOL ptr
 			next
 		end if
 
-		function = symbAddVar( symbGetName( sym ), NULL, _
+		return symbAddVar( symbGetName( sym ), NULL, _
 		                       symbGetType( sym ), symbGetSubType( sym ), 0, _
 		                       symbGetArrayDimensions( sym ), dTB(), symbGetAttrib( sym ), 0 )
 	end if
 end function
 
 function symbVarCheckAccess( byval sym as FBSYMBOL ptr ) as integer
+	if( sym = NULL ) then return FALSE
 	'' inside a proc?
 	if( fbIsModLevel( ) = FALSE ) then
 		'' local?
@@ -961,7 +945,7 @@ function symbVarCheckAccess( byval sym as FBSYMBOL ptr ) as integer
 		end if
 	end if
 
-	function = TRUE
+	return TRUE
 end function
 
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
@@ -969,7 +953,8 @@ end function
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
 sub symbDelVar( byval s as FBSYMBOL ptr, byval is_tbdel as integer )
-	symbDropArrayDims( s )
+	if( s = NULL ) then exit sub
+	symbDropArrayDims( s->var_.array )
 	if( is_tbdel = FALSE ) then
 		'' del the array descriptor, recursively
 		if( s->var_.array.desc ) then

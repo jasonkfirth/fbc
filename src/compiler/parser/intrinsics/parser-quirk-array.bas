@@ -83,6 +83,19 @@ function cEraseStmt() as integer
 	function = TRUE
 end function
 
+'' SWAP accepts a string-like UDT only when it supplies the conversion
+'' for the other operand's string width.
+private sub hSwapStringOperand( byref expr as ASTNODE ptr, byval otherdtype as integer )
+	var sym = astGetSubtype( expr )
+	if( sym = NULL ) then exit sub
+
+	if( symbGetUdtIsZstring( sym ) ) then
+		if( otherdtype = FB_DATATYPE_CHAR ) then astTryOvlStringCONV( expr )
+	elseif( symbGetUdtIsWstring( sym ) ) then
+		if( otherdtype = FB_DATATYPE_WCHAR ) then astTryOvlStringCONV( expr )
+	end if
+end sub
+
 private function hScopedSwap( ) as integer
 
 	'' SWAP
@@ -120,38 +133,17 @@ private function hScopedSwap( ) as integer
 	dim as integer ldtype = astGetDataType( l )
 	dim as integer rdtype = astGetDataType( r )
 
-	'' Maybe UDT extends Z|WSTRING? Check for string conversions...
 	if( ldtype <> rdtype ) then
 		if( ldtype = FB_DATATYPE_STRUCT ) then
-			var sym = astGetSubType( l )
-			if( symbGetUdtIsZstring( sym ) ) then
-				if( rdtype = FB_DATATYPE_CHAR ) then
-					astTryOvlStringCONV( l )
-					ldtype = astGetDataType( l )
-				end if
-			elseif( symbGetUdtIsWstring( sym ) ) then
-				if( rdtype = FB_DATATYPE_WCHAR ) then
-					astTryOvlStringCONV( l )
-					ldtype = astGetDataType( l )
-				end if
-			end if
+			hSwapStringOperand( l, rdtype )
+			ldtype = astGetDataType( l )
 		elseif( rdtype = FB_DATATYPE_STRUCT ) then
-			var sym = astGetSubType( r )
-			if( symbGetUdtIsZstring( sym ) ) then
-				if( ldtype = FB_DATATYPE_CHAR ) then
-					astTryOvlStringCONV( r )
-					rdtype = astGetDataType( r )
-				end if
-			elseif( symbGetUdtIsWstring( sym ) ) then
-				if( ldtype = FB_DATATYPE_WCHAR ) then
-					astTryOvlStringCONV( r )
-					rdtype = astGetDataType( r )
-				end if
-			end if
+			hSwapStringOperand( r, ldtype )
+			rdtype = astGetDataType( r )
 		end if
 	end if
 
-	if( ldtype <> rdtype and (ldtype = FB_DATATYPE_WCHAR or rdtype = FB_DATATYPE_WCHAR) and _
+	if( ldtype <> rdtype andalso (ldtype = FB_DATATYPE_WCHAR orelse rdtype = FB_DATATYPE_WCHAR) and _
 	    symbIsString(ldtype) and symbIsString(rdtype) ) then
 		'' Capture both lvalues before converting either operand. A Unicode
 		'' temporary preserves wide scalars and makes aliased expressions safe.
@@ -172,19 +164,19 @@ private function hScopedSwap( ) as integer
 	case FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_FIXSTR, FB_DATATYPE_CHAR
 		select case rdtype
 		case FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_FIXSTR, FB_DATATYPE_CHAR
-			function = rtlStrSwap( l, r )
+			return rtlStrSwap( l, r )
 		case else
 			errReport( FB_ERRMSG_TYPEMISMATCH )
 		end select
-		exit function
+		return FALSE
 
 	case FB_DATATYPE_WCHAR
 		if( rdtype = FB_DATATYPE_WCHAR ) then
-			function = rtlWstrSwap( l, r )
+			return rtlWstrSwap( l, r )
 		else
 			errReport( FB_ERRMSG_TYPEMISMATCH )
 		end if
-		exit function
+		return FALSE
 	end select
 
 	'' Check whether a "raw" assignment (no operator overloads) would work.
@@ -194,10 +186,10 @@ private function hScopedSwap( ) as integer
 	if( (astCheckASSIGN( l, r, TRUE ) = FALSE) or _
 	    (astCheckASSIGN( r, l, TRUE ) = FALSE) ) then
 		errReport( FB_ERRMSG_TYPEMISMATCH )
-		exit function
+		return FALSE
 	end if
 
-	if( (ldtype = FB_DATATYPE_STRUCT) or (rdtype = FB_DATATYPE_STRUCT) ) then
+	if( (ldtype = FB_DATATYPE_STRUCT) orelse (rdtype = FB_DATATYPE_STRUCT) ) then
 		'' This should all be guaranteed by the assignment check above
 		assert( ldtype = FB_DATATYPE_STRUCT )
 		assert( rdtype = FB_DATATYPE_STRUCT )
@@ -262,7 +254,7 @@ private function hScopedSwap( ) as integer
 	end if
 
 	astAdd( t )
-	function = TRUE
+	return TRUE
 end function
 
 '' SwapStmt = SWAP VarOrDeref ',' VarOrDeref
@@ -274,10 +266,15 @@ function cSwapStmt( ) as integer
 	'' given to SWAP, otherwise any temporaries they use would be destroyed
 	'' too early by astScopeBegin() because that flushes the AST dtor list.
 	scopenode = astScopeBegin( )
+	if( scopenode = NULL ) then
+		'' A failed temporary scope must not borrow the enclosing one.
+		hSkipStmt( )
+		return TRUE
+	end if
 
-	function = hScopedSwap( )
-
+	var parsed = hScopedSwap( )
 	astScopeEnd( scopenode )
+	return parsed
 end function
 
 '':::::
@@ -289,8 +286,6 @@ function cArrayFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 	dim as LEX_LOCATION dimension_start = any, dimension_end = any
 	dim as longint dimension_nonphysical_start = 0, dimension_nonphysical_end = 0
 	dim as integer dimension_is_explicit = FALSE
-
-	function = NULL
 
 	select case tk
 	'' (LBOUND|UBOUND) '(' ID (',' Expression)? ')'
@@ -322,6 +317,7 @@ function cArrayFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 		end if
 
 		if( s = NULL ) then
+			astDelTree( arrayexpr )
 			errReport( FB_ERRMSG_EXPECTEDARRAY, TRUE )
 			'' error recovery: skip until next ')' and fake an expr
 			hSkipUntil( CHAR_RPRNT, TRUE )
@@ -339,7 +335,11 @@ function cArrayFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 			dimension_is_explicit = TRUE
 			dimension_start = lexGetCurrentLocation( )
 			dimension_nonphysical_start = lexGetNonphysicalTokenCount( )
-			hMatchExpressionEx( dimexpr, FB_DATATYPE_INTEGER )
+			dimexpr = hMatchExpr( FB_DATATYPE_INTEGER )
+			if( dimexpr = NULL ) then
+				astDelTree( arrayexpr )
+				return NULL
+			end if
 			dimension_end = lexGetLastLocation( )
 			dimension_nonphysical_end = lexGetNonphysicalTokenCount( )
 		else
@@ -385,7 +385,9 @@ function cArrayFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 			astDelTree( selected_dimension_expr )
 		end if
 		fbSemanticModelArrayBound(result, s, tk, original_dimension, selected_dimension, source_start, nonphysical_start, receiver_id)
-		function = result
+		return result
+	case else
+		return NULL
 	end select
 end function
 

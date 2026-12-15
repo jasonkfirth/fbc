@@ -28,7 +28,7 @@
 #include once "lexer/lex.bi"
 #include once "runtime/rtl.bi"
 
-	dim shared as FB_RTL_PROCDEF funcdata( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata( 0 to ... ) = _
 	{ _
 		/' function fb_ArrayRedimEx cdecl _
 			( _
@@ -353,7 +353,7 @@ private function hBuildProcPtr(byval proc as FBSYMBOL ptr) as ASTNODE ptr
 	if( proc = NULL ) then
 		return astNewCONSTi( 0 )
 	end if
-	function = astBuildProcAddrof( proc )
+	return astBuildProcAddrof( proc )
 end function
 
 private sub hCheckDefCtor _
@@ -455,7 +455,7 @@ function rtlArrayClear( byval arrayexpr as ASTNODE ptr ) as ASTNODE ptr
 
 	end if
 
-	if( (ctor <> NULL) or (dtor <> NULL) ) then
+	if( (ctor <> NULL) orelse (dtor <> NULL) ) then
 		hCheckDefCtor( ctor, TRUE, TRUE )
 		hCheckDtor( dtor, TRUE, TRUE )
 
@@ -553,7 +553,7 @@ function rtlArrayErase _
 		dtor = NULL
 	end if
 
-	if( (ctor <> NULL) or (dtor <> NULL) ) then
+	if( (ctor <> NULL) orelse (dtor <> NULL) ) then
 		hCheckDtor( dtor, check_access, TRUE )
 
 		if( is_dynamic ) then
@@ -648,7 +648,7 @@ function rtlArrayRedim _
 	'' no const filtering needed... dynamic arrays can't be const
 
 	dim as ASTNODE ptr proc = any, expr = any
-	dim as FBSYMBOL ptr f = any, sym = any, subtype = any
+	dim as FBSYMBOL ptr f = any, sym = any
 	dim as FBSYMBOL ptr ctor = any, dtor = any
 	dim as integer dtype = any
 	dim as longint elementlen = any
@@ -663,7 +663,7 @@ function rtlArrayRedim _
 
 	hGetCtorDtorForRedim( dtype, symbGetSubtype( sym ), ctor, dtor )
 
-	if( (ctor = NULL) and (dtor = NULL) ) then
+	if( (ctor = NULL) andalso (dtor = NULL) ) then
 		if( dopreserve = FALSE ) then
 			f = PROCLOOKUP( ARRAYREDIM )
 		else
@@ -689,7 +689,7 @@ function rtlArrayRedim _
 		exit function
 	end if
 
-	if( (ctor = NULL) and (dtor = NULL) ) then
+	if( (ctor = NULL) andalso (dtor = NULL) ) then
 		'' byval doclear as integer
 
 		if( doclear ) then
@@ -766,7 +766,7 @@ function rtlArrayRedim _
 	next
 
 	dim as ASTNODE ptr result = rtlErrorCheck( proc )
-	if( (result <> NULL) and (selected_ctor <> NULL) ) then
+	if( (result <> NULL) andalso (selected_ctor <> NULL) ) then
 		*selected_ctor = ctor
 	end if
 	function = result
@@ -789,18 +789,18 @@ function rtlArrayRedimTo _
 
 	'' dest() as any
 	if( astNewARG( proc, dstexpr ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' source() as any
 	if( astNewARG( proc, srcexpr ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' byval isvarlen as long
 	if( astNewARG( proc, astNewCONSTi( _
 	    (typeIsDynamicString( typeGetDtAndPtrOnly( dtype ) )) ) ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	hCheckDefCtor( ctor, FALSE, FALSE )
@@ -808,15 +808,15 @@ function rtlArrayRedimTo _
 
 	'' byval ctor as sub cdecl( )
 	if( astNewARG( proc, hBuildProcPtr( ctor ) ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' byval dtor as sub cdecl( )
 	if( astNewARG( proc, hBuildProcPtr( dtor ) ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
-	function = rtlErrorCheck( proc )
+	return rtlErrorCheck( proc )
 end function
 
 function rtlArrayCopyDesc _

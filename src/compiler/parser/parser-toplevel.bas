@@ -48,6 +48,16 @@ declare sub parserLetEnd( )
 	dim shared as PARSERCTX parser
 
 '':::::
+'' A nested parse saves and restores individual options. Restoring
+'' the whole mask would discard changes to unrelated parser state.
+sub parserSetOption( byval flag as FB_PARSEROPT, byval enabled as integer )
+	if( enabled ) then
+		parser.options or= flag
+	else
+		parser.options and= not flag
+	end if
+end sub
+
 sub parserSetCtx( )
 
 	parser.stage = 0 '' start in preprocessor stage
@@ -138,9 +148,7 @@ sub cProgram()
 	#endmacro
 
 	#macro maybeRestartParser()
-		if( fbShouldRestart() ) then
-			exit sub
-		elseif( fbShouldContinue() = FALSE ) then
+		if( fbShouldRestart() orelse (fbShouldContinue() = FALSE) ) then
 			exit sub
 		end if
 	#endmacro
@@ -236,9 +244,6 @@ sub cProgram()
 		'' (and EOF too, for implicitly generated code)
 		parser.stmt.cnt += 1  '' end-of-statement seen
 	loop while (lexGetToken() <> FB_TK_EOF)
-
-	'' EOF
-	assert(lexGetToken() = FB_TK_EOF)
 
 	if (pp.level <> startlevel) then '' inside #IF block?
 		errReport( FB_ERRMSG_EXPECTEDPPENDIF )

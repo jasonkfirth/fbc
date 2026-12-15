@@ -55,6 +55,16 @@ FBCALL int fb_NotifyClose(void *context);
 FBCALL int fb_NotifyDestroy(void **context);
 FBCALL int fb_NotifyPermission(void *context, int request);
 
+#if defined(__ANDROID__)
+/* Run one bounded platform operation while holding a temporary activity
+   reference. The callback receives borrowed JNI handles valid only until it
+   returns. Unattached native threads need at least a one MiB stack. */
+typedef int (*FB_ANDROID_ACTIVITY_CALLBACK)(void *environment,
+	void *activity, void *context);
+int fb_hAndroidWithActivity(FB_ANDROID_ACTIVITY_CALLBACK callback,
+	void *context);
+#endif
+
 int fb_hNotifyCreate(const char *app_name, void **context);
 int fb_hNotifySend(void *context, const char *title, const char *body);
 int fb_hNotifyPoll(void *context);

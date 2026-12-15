@@ -36,7 +36,7 @@ def main() -> int:
             backends.append("clang")
     sources = [root / "tests/compiler-support/storage.bas"]
     sources.extend(compiler / name for name in (
-        "support/allocate.bas", "support/containers/list.bas",
+        "support/allocate.bas", "support/containers/list.bas", "support/containers/hash.bas",
         "support/containers/flist.bas", "support/containers/stack.bas",
         "support/containers/pool.bas", "support/strings/dstr.bas",
     ))
@@ -50,7 +50,7 @@ def main() -> int:
             executable = working / (backend + "-storage")
             command = [str(options.fbc.resolve()), "-prefix", str(toolchain_prefix),
                        "-i", str(root / "inc"), "-i", str(compiler), "-gen", backend,
-                       "-exx", "-m", "storage", "-x", str(executable),
+                       "-exx", "-eassert", "-m", "storage", "-x", str(executable),
                        *(str(source) for source in sources)]
             try:
                 built = subprocess.run(command, cwd=working, text=True, capture_output=True,

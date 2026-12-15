@@ -122,7 +122,7 @@ sub fbSemanticModelObjectSnapshot( byval udt as FBSYMBOL ptr, byval identity as 
 	dim as string state = "plain"
 	if( symbGetHasRTTI(udt) ) then
 		state = "pending"
-		if( (table <> NULL) and (rtti <> NULL) ) then state = "owned"
+		if( (table <> NULL) andalso (rtti <> NULL) ) then state = "owned"
 		if( udt = symb.rtti.fb_object ) then
 			state = iif(rtti = NULL, "runtime-pending", "runtime")
 		end if
@@ -130,9 +130,10 @@ sub fbSemanticModelObjectSnapshot( byval udt as FBSYMBOL ptr, byval identity as 
 	'' Resolve identities before numbering. Exporting another native symbol
 	'' may recursively export an independent UDT snapshot first.
 	dim as longint base_id = fbSemanticModelSymbolId(hBase(udt))
-	dim as longint table_id = fbSemanticModelSymbolId(table), rtti_id = fbSemanticModelSymbolId(rtti)
-	if( (snapshot_count >= OBJECT_MODEL_LIMIT) or (elements < 0) or (elements > OBJECT_MODEL_LIMIT) or _
-		(abstracts < 0) or (abstracts > OBJECT_MODEL_LIMIT) ) then
+	dim as longint table_id = fbSemanticModelSymbolId(table)
+	dim as longint rtti_id = fbSemanticModelSymbolId(rtti)
+	if( (snapshot_count >= OBJECT_MODEL_LIMIT) orelse (elements < 0) orelse (elements > OBJECT_MODEL_LIMIT) orelse _
+		(abstracts < 0) orelse (abstracts > OBJECT_MODEL_LIMIT) ) then
 		fbSemanticModelFailAt("object model snapshot exceeds its bound")
 		exit sub
 	end if
@@ -160,16 +161,19 @@ sub fbSemanticModelObjectVtable( byval udt as FBSYMBOL ptr, byval table as FBSYM
 		exit sub
 	end if
 	dim as integer elements = udt->udt.ext->vtableelements
-	if( (table_count >= OBJECT_MODEL_LIMIT) or (elements < VTABLE_PREFIX) or (elements > OBJECT_MODEL_LIMIT) or _
-		(base_elements < 0) or (base_elements > elements) or (copied_elements < 0) or (copied_elements > elements - VTABLE_PREFIX) ) then
+	if( (table_count >= OBJECT_MODEL_LIMIT) orelse (elements < VTABLE_PREFIX) orelse (elements > OBJECT_MODEL_LIMIT) orelse _
+		(base_elements < 0) orelse (base_elements > elements) orelse (copied_elements < 0) orelse (copied_elements > elements - VTABLE_PREFIX) ) then
 		fbSemanticModelFailAt("virtual table observation exceeds its bound")
 		exit sub
 	end if
-	dim as FBSYMBOL ptr base_type = hBase(udt), base_table = NULL
+	dim as FBSYMBOL ptr base_type = hBase(udt)
+	dim as FBSYMBOL ptr base_table = NULL
 	if( (base_type <> NULL) andalso (base_type->udt.ext <> NULL) ) then base_table = base_type->udt.ext->vtable
-	dim as longint owner_id = fbSemanticModelSymbolId(udt), table_id = fbSemanticModelSymbolId(table)
+	dim as longint owner_id = fbSemanticModelSymbolId(udt)
+	dim as longint table_id = fbSemanticModelSymbolId(table)
 	dim as longint rtti_id = fbSemanticModelSymbolId(udt->udt.ext->rtti)
-	dim as longint base_id = fbSemanticModelSymbolId(base_type), base_table_id = fbSemanticModelSymbolId(base_table)
+	dim as longint base_id = fbSemanticModelSymbolId(base_type)
+	dim as longint base_table_id = fbSemanticModelSymbolId(base_table)
 	table_count += 1
 	dim as longint build = table_count
 	hProperty(hGlobal( ), "virtual-table-build:" + fbSemanticModelNumber(build), _
@@ -252,8 +256,10 @@ sub fbSemanticModelObjectRtti( byval udt as FBSYMBOL ptr, byval rtti as FBSYMBOL
 		fbSemanticModelFailAt("RTTI observation lacks native ownership")
 		exit sub
 	end if
-	dim as FBSYMBOL ptr base_type = hBase(udt), targets(0 to RTTI_FIELDS - 1)
-	dim as string offsets(0 to RTTI_FIELDS - 1), stdlib_state = "unavailable"
+	dim as FBSYMBOL ptr base_type = hBase(udt)
+	dim as FBSYMBOL ptr targets(0 to RTTI_FIELDS - 1)
+	dim as string offsets(0 to RTTI_FIELDS - 1)
+	dim as string stdlib_state = "unavailable"
 	dim as integer values = 0
 	if( state = "deferred" ) then
 		if( (tree = NULL) orElse (tree->class <> AST_NODECLASS_NOP) ) then
@@ -284,9 +290,11 @@ sub fbSemanticModelObjectRtti( byval udt as FBSYMBOL ptr, byval rtti as FBSYMBOL
 		fbSemanticModelFailAt("RTTI observation has an unknown initialization state")
 		exit sub
 	end if
-	dim as longint owner_id = fbSemanticModelSymbolId(udt), rtti_id = fbSemanticModelSymbolId(rtti)
+	dim as longint owner_id = fbSemanticModelSymbolId(udt)
+	dim as longint rtti_id = fbSemanticModelSymbolId(rtti)
 	dim as longint base_id = fbSemanticModelSymbolId(base_type)
-	dim as longint name_id = fbSemanticModelSymbolId(targets(1)), base_rtti_id = fbSemanticModelSymbolId(targets(2))
+	dim as longint name_id = fbSemanticModelSymbolId(targets(1))
+	dim as longint base_rtti_id = fbSemanticModelSymbolId(targets(2))
 	if( rtti_count >= OBJECT_MODEL_LIMIT ) then
 		fbSemanticModelFailAt("RTTI observations exceed their bound")
 		exit sub

@@ -42,6 +42,7 @@ SKIP_PACKAGE=0
 SKIP_INSTALLER=0
 SKIP_VALIDATE=0
 KEEP_BUILDROOT=0
+RESUME_BUILD=0
 
 usage() {
 	cat <<EOF
@@ -50,6 +51,7 @@ Usage: ./build_scripts/msys2-build-freebasic-js.sh [options]
 Options:
   --skip-deps         Do not install or update MSYS2 packages
   --skip-source-sync  Reuse the existing build worktree
+  --resume-build      Reuse the completed native compiler and continue packaging
   --skip-build        Skip the fbc-js build
   --skip-package      Skip distribution tree assembly and zip creation
   --skip-installer    Skip NSIS installer creation
@@ -62,6 +64,7 @@ Environment:
   OUT                 Output directory (default: <repo>/out/mingw32-js)
   HOST_FBC_ROOT       Optional existing FreeBASIC install used as host compiler fallback
   UCRT64_ROOT         UCRT64 root used for Emscripten/Node (default: /ucrt64)
+  BUILD_TOOL_PATH     Optional host-tool overlay prepended while building fbc-js
   NSIS_EXE            Explicit makensis path (default: /mingw64/bin/makensis.exe)
   BINARYEN_OVERLAY    Overlay official Binaryen Windows tools (default: 1)
   BINARYEN_RELEASE    Official Binaryen release to overlay (default: version_133)
@@ -77,6 +80,7 @@ for arg in "$@"; do
 	case "$arg" in
 		--skip-deps) SKIP_DEPS=1 ;;
 		--skip-source-sync) SKIP_SOURCE_SYNC=1 ;;
+		--resume-build) RESUME_BUILD=1 ;;
 		--skip-build) SKIP_BUILD=1 ;;
 		--skip-package) SKIP_PACKAGE=1 ;;
 		--skip-installer) SKIP_INSTALLER=1 ;;
@@ -116,6 +120,14 @@ run() {
 
 have() {
 	command -v "$1" >/dev/null 2>&1
+}
+
+with_build_temp() {
+	local tool="$1"
+	# Native UCRT compiler children can fall back to the Windows system temp
+	# directory when launched by Make, so pin their temp paths per command.
+	printf 'env TEMP="%s" TMP="%s" TMPDIR="%s" "%s"' \
+		"$BUILD_TEMP_WIN" "$BUILD_TEMP_WIN" "$BUILD_TEMP_ROOT" "$tool"
 }
 
 download_file() {
@@ -310,6 +322,10 @@ FBVERSION="$(extract_var FBVERSION)"
 [ -n "$FBVERSION" ] || fail "could not determine FBVERSION"
 
 BUILDROOT="${BUILDROOT:-/tmp/freebasic-js-build}"
+BUILD_TEMP_ROOT="$BUILDROOT/tmp"
+mkdir -p "$BUILD_TEMP_ROOT"
+BUILD_TEMP_WIN="$(cygpath -aw "$BUILD_TEMP_ROOT")"
+BUILD_TEMP_WIN_C="${BUILD_TEMP_WIN//\\/\\\\}"
 WORKROOT="$BUILDROOT/work"
 STAGEROOT="$BUILDROOT/stage"
 DISTROOT_BASE="$BUILDROOT/dist"
@@ -317,12 +333,13 @@ OUT="${OUT:-$ROOT/out/mingw32-js}"
 INSTALL_DIR_WIN="${INSTALL_DIR_WIN:-C:\\freebasic-js}"
 INSTALL_SUBDIR="${INSTALL_SUBDIR:-freebasic-js}"
 UCRT64_ROOT="${UCRT64_ROOT:-/ucrt64}"
+BUILD_TOOL_PATH="${BUILD_TOOL_PATH:-}"
 NSIS_EXE="${NSIS_EXE:-/mingw64/bin/makensis.exe}"
 BINARYEN_OVERLAY="${BINARYEN_OVERLAY:-1}"
-BINARYEN_RELEASE="${BINARYEN_RELEASE:-version_133}"
+BINARYEN_RELEASE="${BINARYEN_RELEASE:-version_131}"
 BINARYEN_ARCHIVE="${BINARYEN_ARCHIVE:-binaryen-${BINARYEN_RELEASE}-x86_64-windows.tar.gz}"
 BINARYEN_URL="${BINARYEN_URL:-https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_RELEASE}/${BINARYEN_ARCHIVE}}"
-BINARYEN_SHA256="${BINARYEN_SHA256:-17a2cbeac6b5693c5fbafab3838d3c65fd9c1eb38b05f5baec6c657e8c84995b}"
+BINARYEN_SHA256="${BINARYEN_SHA256:-2f4edac1703a2f695254d6ff52ede03481e67db1f094915763d863158c17d9bc}"
 NODE_OVERLAY="${NODE_OVERLAY:-1}"
 NODE_RELEASE="${NODE_RELEASE:-v24.14.1}"
 NODE_ARCHIVE="${NODE_ARCHIVE:-node-${NODE_RELEASE}-win-x64.zip}"
@@ -411,8 +428,16 @@ build_freebasic_js() {
 	local ranlib="$UCRT64_ROOT/bin/ranlib.exe"
 	local strip="$UCRT64_ROOT/bin/strip.exe"
 	local dlltool="$UCRT64_ROOT/bin/dlltool.exe"
+	local emcmake="${EMSCRIPTEN_EMCMAKE:-emcmake}"
+	local cmake="${EMSCRIPTEN_CMAKE:-cmake}"
+	local extra_build_args=()
+	local extra_library
+	local extra_build_count=0
 	local gcc_compat="$worktree/tools/gcc-generated-c.exe"
 	local gcc_compat_c="$worktree/tools/gcc-generated-c.c"
+	local cc_command
+	local cxx_command
+	local build_tool_prefix=""
 	local cc_win
 
 	[ -x "$cc" ] || fail "UCRT64 gcc not found at $cc"
@@ -427,11 +452,23 @@ build_freebasic_js() {
 	mkdir -p "$stagedir"
 
 	cd "$worktree"
-	PATH="$worktree/bin:$UCRT64_ROOT/bin:/mingw64/bin:/usr/bin:/c/Windows/System32:/c/Windows"
+	if [ -n "$BUILD_TOOL_PATH" ]; then
+		build_tool_prefix="$BUILD_TOOL_PATH:"
+	fi
+	PATH="$worktree/bin:${build_tool_prefix}$UCRT64_ROOT/bin:/mingw64/bin:/usr/bin:/c/Windows/System32:/c/Windows"
 	export PATH
 
+	if [ "$RESUME_BUILD" -eq 1 ]; then
+		build_fbc="$worktree/bin/fbc.exe"
+		[ -f "$build_fbc" ] || fail "resume requested but native bootstrap compiler is missing"
+		[ -f "$worktree/bin/fbc-js.exe" ] || fail "resume requested but fbc-js.exe is missing"
+		[ -f "$gcc_compat" ] || fail "resume requested but GCC compatibility wrapper is missing"
+		msg "Reusing completed native compiler build"
+	else
 	cc_win="$(cygpath -am "$cc")"
 	mkdir -p "$worktree/tools"
+	cc_command="$(with_build_temp "$cc")"
+	cxx_command="$(with_build_temp "$cxx")"
 	cat > "$gcc_compat_c" <<EOF
 #include <process.h>
 #include <stdio.h>
@@ -444,6 +481,13 @@ int main(int argc, char **argv)
 	char **args;
 	int i;
 	int status;
+
+	if (_putenv_s("TEMP", "$BUILD_TEMP_WIN_C") != 0 ||
+		_putenv_s("TMP", "$BUILD_TEMP_WIN_C") != 0 ||
+		_putenv_s("TMPDIR", "$BUILD_TEMP_ROOT") != 0) {
+		fprintf(stderr, "gcc-generated-c: could not set task temp directory\\n");
+		return 1;
+	}
 
 	args = (char **)calloc((size_t)argc + (size_t)extra_argc + 1u, sizeof(char *));
 	if (args == NULL) {
@@ -490,7 +534,7 @@ EOF
 			bootstrap-emit \
 			FBC_EXE="$host_fbc" \
 			TARGET_TRIPLET="$HOST_TRIPLET" \
-			CC="$cc" CXX="$cxx" AR="$ar" AS="$as" LD="$ld" RANLIB="$ranlib" STRIP="$strip" DLLTOOL="$dlltool"
+			CC="$cc_command" CXX="$cxx_command" AR="$ar" AS="$as" LD="$ld" RANLIB="$ranlib" STRIP="$strip" DLLTOOL="$dlltool"
 	elif [ -d "$bootstrap_sources_dir" ] && find "$bootstrap_sources_dir" -maxdepth 1 -type f \( -name '*.c' -o -name '*.asm' \) -print -quit | grep -q .; then
 		msg "Bootstrap sources already present for win64"
 	else
@@ -498,7 +542,7 @@ EOF
 		run make -j"$JOBS" \
 			bootstrap-seed-peer \
 			TARGET_TRIPLET="$HOST_TRIPLET" \
-			CC="$cc" CXX="$cxx" AR="$ar" AS="$as" LD="$ld" RANLIB="$ranlib" STRIP="$strip" DLLTOOL="$dlltool"
+			CC="$cc_command" CXX="$cxx_command" AR="$ar" AS="$as" LD="$ld" RANLIB="$ranlib" STRIP="$strip" DLLTOOL="$dlltool"
 	fi
 
 	clean_fbc="$host_fbc"
@@ -514,7 +558,7 @@ EOF
 	run make -j"$JOBS" \
 		bootstrap-minimal \
 		TARGET_TRIPLET="$HOST_TRIPLET" \
-		CC="$cc" CXX="$cxx" AR="$ar" AS="$as" LD="$ld" RANLIB="$ranlib" STRIP="$strip" DLLTOOL="$dlltool"
+		CC="$cc_command" CXX="$cxx_command" AR="$ar" AS="$as" LD="$ld" RANLIB="$ranlib" STRIP="$strip" DLLTOOL="$dlltool"
 
 	[ -f "$worktree/bootstrap/fbc.exe" ] || fail "bootstrap-minimal did not produce bootstrap/fbc.exe"
 	build_fbc="$worktree/bin/fbc.exe"
@@ -528,6 +572,7 @@ EOF
 		TARGET_TRIPLET="$HOST_TRIPLET" \
 		TARGET="$HOST_TRIPLET" \
 		CC="$gcc_compat" CXX="$cxx" AR="$ar" AS="$as" LD="$ld" RANLIB="$ranlib" STRIP="$strip" DLLTOOL="$dlltool"
+	fi
 
 	msg "Building js-asmjs runtime libraries"
 	if [ -f "$UCRT64_ROOT/etc/profile.d/emscripten.sh" ]; then
@@ -537,6 +582,10 @@ EOF
 		# shellcheck disable=SC1090,SC1091
 		. "$UCRT64_ROOT/etc/profile.d/emscripten.sh"
 	fi
+	# MINGW64 shells may not mount UCRT64 at /ucrt64, which is the profile's
+	# default path. Use the explicit root selected for this build instead.
+	PATH="$UCRT64_ROOT/lib/emscripten:$PATH"
+	export PATH
 	ensure_emscripten_toolchain
 
 	msg "Building raylib for WebAssembly"
@@ -544,18 +593,50 @@ EOF
 	if [ ! -f "$raylib_source/src/raylib.h" ]; then
 		run python "$worktree/build_scripts/build-js-libraries.py" prepare "$raylib_source"
 	fi
-	run python "$worktree/build_scripts/build-js-libraries.py" build \
-		"$raylib_source" "$worktree/lib/freebasic/js-asmjs"
+	if [ "$RESUME_BUILD" -eq 0 ] || [ ! -s "$worktree/lib/freebasic/js-asmjs/libraylib.a" ]; then
+		run python "$worktree/build_scripts/build-js-libraries.py" build \
+			"$raylib_source" "$worktree/lib/freebasic/js-asmjs"
+	fi
 	local zlib_source="$BUILDROOT/sources/zlib-1.4"
 	if [ ! -f "$zlib_source/zlib.h" ]; then
 		run python "$worktree/build_scripts/build-js-libraries.py" prepare --library zlib "$zlib_source"
 	fi
-	run python "$worktree/build_scripts/build-js-libraries.py" build --library zlib \
-		"$zlib_source" "$worktree/lib/freebasic/js-asmjs"
+	if [ "$RESUME_BUILD" -eq 0 ] || [ ! -s "$worktree/lib/freebasic/js-asmjs/libz.a" ]; then
+		run python "$worktree/build_scripts/build-js-libraries.py" build --library zlib \
+			"$zlib_source" "$worktree/lib/freebasic/js-asmjs"
+	fi
 	local extra_sources="$BUILDROOT/sources/extra"
 	run python "$worktree/build_scripts/build-js-libraries.py" prepare-extras "$extra_sources"
-	run python "$worktree/build_scripts/build-js-libraries.py" build-extras \
-		"$extra_sources" "$worktree/lib/freebasic/js-asmjs" --zlib-source "$zlib_source" --jobs "$JOBS"
+	extra_build_args=(
+		--emcmake "$emcmake"
+		--cmake "$cmake"
+	)
+	if [ "$RESUME_BUILD" -eq 1 ]; then
+		while IFS=: read -r extra_library archive_name; do
+			[ -n "$extra_library" ] || continue
+			if [ ! -s "$worktree/lib/freebasic/js-asmjs/$archive_name" ]; then
+				extra_build_args+=(--only "$extra_library")
+				extra_build_count=$((extra_build_count + 1))
+			fi
+		done <<'EOF'
+sdl3:libSDL3.a
+sdl2_image:libSDL2_image.a
+sdl2_ttf:libSDL2_ttf.a
+freetype:libfreetype.a
+sqlite:libsqlite3.a
+png:libpng.a
+jpeg:libjpeg.a
+bzip2:libbz2.a
+expat:libexpat.a
+EOF
+	fi
+	if [ "$RESUME_BUILD" -eq 0 ] || [ "$extra_build_count" -gt 0 ]; then
+		run python "$worktree/build_scripts/build-js-libraries.py" build-extras \
+			"$extra_sources" "$worktree/lib/freebasic/js-asmjs" --zlib-source "$zlib_source" --jobs "$JOBS" \
+			"${extra_build_args[@]}"
+	else
+		msg "Reusing completed WebAssembly archives"
+	fi
 
 	run make -j"$JOBS" \
 		rtlib fbrt gfxlib2 sfxlib \
@@ -577,7 +658,7 @@ EOF
 		BUILD_FBC_TARGET="win64" \
 		TARGET_TRIPLET="$HOST_TRIPLET" \
 		TARGET="$HOST_TRIPLET" \
-		CC="$cc" CXX="$cxx" AR="$ar" AS="$as" LD="$ld" RANLIB="$ranlib" STRIP="$strip" DLLTOOL="$dlltool"
+		CC="$gcc_compat" CXX="$cxx" AR="$ar" AS="$as" LD="$ld" RANLIB="$ranlib" STRIP="$strip" DLLTOOL="$dlltool"
 
 	[ -f "$stagedir/fbc-js.exe" ] || fail "staged fbc-js.exe is missing"
 	[ -f "$stagedir/fbc-js-app" ] || fail "staged fbc-js-app is missing"
@@ -633,10 +714,11 @@ copy_ucrt64_toolchain() {
 
 repair_emscripten_windows_launchers() {
 	local emroot="$DISTROOT/toolchain/ucrt64/lib/emscripten"
+	local launcher_source="$ROOT/build_scripts/msys2-emscripten-launcher.c"
+	local launcher_exe="$BUILDROOT/toolcache/emscripten-launcher.exe"
 	local dir
 	local py
 	local base
-	local exe
 	local bat
 	local python_rel
 
@@ -664,10 +746,8 @@ repair_emscripten_windows_launchers() {
 
 			base="${py##*/}"
 			base="${base%.py}"
-			exe="$dir/${base}.exe"
 			bat="$dir/${base}.bat"
-			# Preserve any native frontend launchers: subprocess.Popen cannot
-			# launch the .bat wrappers generated below for interactive use.
+			# Python's subprocess API cannot start a .bat launcher directly.
 
 			cat > "$bat" <<EOF
 @echo off
@@ -682,6 +762,30 @@ exit /b %ERRORLEVEL%
 EOF
 		done
 	done
+
+	# Emscripten invokes these frontends with Python subprocess.Popen. Native
+	# launchers are required because Windows cannot start a .bat file that way.
+	msg "Building native Emscripten launchers for Windows subprocesses"
+	[ -x "$UCRT64_ROOT/bin/gcc.exe" ] || fail "UCRT64 gcc not found at $UCRT64_ROOT/bin/gcc.exe"
+	[ -f "$launcher_source" ] || fail "Emscripten launcher source is missing: $launcher_source"
+	mkdir -p "$(dirname "$launcher_exe")"
+	"$UCRT64_ROOT/bin/gcc.exe" "$launcher_source" -o "$launcher_exe"
+	for dir in "$emroot" "$emroot/tools"; do
+		[ -d "$dir" ] || continue
+		for py in "$dir"/*.py; do
+			[ -f "$py" ] || continue
+			base="${py##*/}"
+			base="${base%.py}"
+			cp -f "$launcher_exe" "$dir/${base}.exe"
+		done
+	done
+
+	cat > "$emroot/fbc-js-toolchain.cmake" <<'EOF'
+get_filename_component(_FBC_JS_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../.." ABSOLUTE)
+set(EMSCRIPTEN_ROOT_PATH "${_FBC_JS_ROOT}/toolchain/ucrt64/lib/emscripten")
+include("${EMSCRIPTEN_ROOT_PATH}/cmake/Modules/Platform/Emscripten.cmake")
+unset(_FBC_JS_ROOT)
+EOF
 }
 
 write_emscripten_config() {
@@ -792,11 +896,17 @@ write_launchers() {
 @echo off
 setlocal
 set "FBJS_ROOT=%~dp0..\\.."
-set "EMCC="
-set "EMLD="
-set "EMAS="
-set "EMAR="
-set "EMRANLIB="
+set "PATH=%FBJS_ROOT%\\toolchain\\ucrt64\\bin;%FBJS_ROOT%\\toolchain\\ucrt64\\lib\\emscripten;%PATH%"
+set "EM_CONFIG=%FBJS_ROOT%\\toolchain\\ucrt64\\lib\\emscripten\\.emscripten"
+set "EMSDK_PYTHON=%FBJS_ROOT%\\toolchain\\ucrt64\\bin\\python.exe"
+set "FBC_JS_EMSCRIPTEN_ROOT=%FBJS_ROOT%\\toolchain\\ucrt64\\lib\\emscripten"
+set "FBC_JS_EMSCRIPTEN_PYTHON=%FBJS_ROOT%\\toolchain\\ucrt64\\bin\\python.exe"
+set "FBC_JS_EMSCRIPTEN_TOOLCHAIN_FILE=%FBJS_ROOT%\\toolchain\\ucrt64\\lib\\emscripten\\fbc-js-toolchain.cmake"
+set "EMCC=%FBJS_ROOT%\\toolchain\\ucrt64\\lib\\emscripten\\emcc.exe"
+set "EMLD=%FBJS_ROOT%\\toolchain\\ucrt64\\lib\\emscripten\\emcc.exe"
+set "EMAS=%FBJS_ROOT%\\toolchain\\ucrt64\\lib\\emscripten\\emcc.exe"
+set "EMAR=%FBJS_ROOT%\\toolchain\\ucrt64\\lib\\emscripten\\emar.exe"
+set "EMRANLIB=%FBJS_ROOT%\\toolchain\\ucrt64\\lib\\emscripten\\emranlib.exe"
 "%FBJS_ROOT%\\toolchain\\ucrt64\\bin\\python.exe" "%FBJS_ROOT%\\toolchain\\ucrt64\\lib\\emscripten\\${tool}.py" %*
 exit /b %ERRORLEVEL%
 EOF
@@ -809,10 +919,14 @@ set "FBJS_ROOT=%~dp0"
 set "PATH=%FBJS_ROOT%toolchain\cmd-shims;%FBJS_ROOT%toolchain\ucrt64\bin;%FBJS_ROOT%toolchain\ucrt64\lib\emscripten;%FBJS_ROOT%;%PATH%"
 if not defined EM_CONFIG set "EM_CONFIG=%FBJS_ROOT%toolchain\ucrt64\lib\emscripten\.emscripten"
 if not defined EMSDK_PYTHON set "EMSDK_PYTHON=%FBJS_ROOT%toolchain\ucrt64\bin\python.exe"
-if not defined EMCC set "EMCC=%FBJS_ROOT%toolchain\cmd-shims\emcc.cmd"
-if not defined EMLD set "EMLD=%FBJS_ROOT%toolchain\cmd-shims\emcc.cmd"
-if not defined EMAS set "EMAS=%FBJS_ROOT%toolchain\cmd-shims\emcc.cmd"
-if not defined EMAR set "EMAR=%FBJS_ROOT%toolchain\cmd-shims\emar.cmd"
+set "FBC_JS_EMSCRIPTEN_ROOT=%FBJS_ROOT%toolchain\ucrt64\lib\emscripten"
+set "FBC_JS_EMSCRIPTEN_PYTHON=%FBJS_ROOT%toolchain\ucrt64\bin\python.exe"
+set "FBC_JS_EMSCRIPTEN_TOOLCHAIN_FILE=%FBJS_ROOT%toolchain\ucrt64\lib\emscripten\fbc-js-toolchain.cmake"
+set "EMCC=%FBJS_ROOT%toolchain\ucrt64\lib\emscripten\emcc.exe"
+set "EMLD=%FBJS_ROOT%toolchain\ucrt64\lib\emscripten\emcc.exe"
+set "EMAS=%FBJS_ROOT%toolchain\ucrt64\lib\emscripten\emcc.exe"
+set "EMAR=%FBJS_ROOT%toolchain\ucrt64\lib\emscripten\emar.exe"
+set "EMRANLIB=%FBJS_ROOT%toolchain\ucrt64\lib\emscripten\emranlib.exe"
 if not defined FBJS_CACHE_ROOT (
 	if defined LOCALAPPDATA (
 		set "FBJS_CACHE_ROOT=%LOCALAPPDATA%\FreeBASIC\fbc-js"
@@ -853,10 +967,14 @@ function Show-Usage {
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $env:PATH = "$Root\toolchain\cmd-shims;$Root\toolchain\ucrt64\bin;$Root\toolchain\ucrt64\lib\emscripten;$Root;$($env:PATH)"
 $env:EMSDK_PYTHON = "$Root\toolchain\ucrt64\bin\python.exe"
-$env:EMCC = "$Root\toolchain\cmd-shims\emcc.cmd"
-$env:EMLD = "$Root\toolchain\cmd-shims\emcc.cmd"
-$env:EMAS = "$Root\toolchain\cmd-shims\emcc.cmd"
-$env:EMAR = "$Root\toolchain\cmd-shims\emar.cmd"
+$env:FBC_JS_EMSCRIPTEN_ROOT = "$Root\toolchain\ucrt64\lib\emscripten"
+$env:FBC_JS_EMSCRIPTEN_PYTHON = "$Root\toolchain\ucrt64\bin\python.exe"
+$env:FBC_JS_EMSCRIPTEN_TOOLCHAIN_FILE = "$Root\toolchain\ucrt64\lib\emscripten\fbc-js-toolchain.cmake"
+$env:EMCC = "$Root\toolchain\ucrt64\lib\emscripten\emcc.exe"
+$env:EMLD = "$Root\toolchain\ucrt64\lib\emscripten\emcc.exe"
+$env:EMAS = "$Root\toolchain\ucrt64\lib\emscripten\emcc.exe"
+$env:EMAR = "$Root\toolchain\ucrt64\lib\emscripten\emar.exe"
+$env:EMRANLIB = "$Root\toolchain\ucrt64\lib\emscripten\emranlib.exe"
 
 if (-not $env:EM_CONFIG) {
 	$env:EM_CONFIG = "$Root\toolchain\ucrt64\lib\emscripten\.emscripten"
@@ -964,10 +1082,14 @@ set "FBJS_ROOT=%~dp0"
 set "PATH=%FBJS_ROOT%toolchain\cmd-shims;%FBJS_ROOT%toolchain\ucrt64\bin;%FBJS_ROOT%toolchain\ucrt64\lib\emscripten;%FBJS_ROOT%;%PATH%"
 if not defined EM_CONFIG set "EM_CONFIG=%FBJS_ROOT%toolchain\ucrt64\lib\emscripten\.emscripten"
 if not defined EMSDK_PYTHON set "EMSDK_PYTHON=%FBJS_ROOT%toolchain\ucrt64\bin\python.exe"
-if not defined EMCC set "EMCC=%FBJS_ROOT%toolchain\cmd-shims\emcc.cmd"
-if not defined EMLD set "EMLD=%FBJS_ROOT%toolchain\cmd-shims\emcc.cmd"
-if not defined EMAS set "EMAS=%FBJS_ROOT%toolchain\cmd-shims\emcc.cmd"
-if not defined EMAR set "EMAR=%FBJS_ROOT%toolchain\cmd-shims\emar.cmd"
+set "FBC_JS_EMSCRIPTEN_ROOT=%FBJS_ROOT%toolchain\ucrt64\lib\emscripten"
+set "FBC_JS_EMSCRIPTEN_PYTHON=%FBJS_ROOT%toolchain\ucrt64\bin\python.exe"
+set "FBC_JS_EMSCRIPTEN_TOOLCHAIN_FILE=%FBJS_ROOT%toolchain\ucrt64\lib\emscripten\fbc-js-toolchain.cmake"
+set "EMCC=%FBJS_ROOT%toolchain\ucrt64\lib\emscripten\emcc.exe"
+set "EMLD=%FBJS_ROOT%toolchain\ucrt64\lib\emscripten\emcc.exe"
+set "EMAS=%FBJS_ROOT%toolchain\ucrt64\lib\emscripten\emcc.exe"
+set "EMAR=%FBJS_ROOT%toolchain\ucrt64\lib\emscripten\emar.exe"
+set "EMRANLIB=%FBJS_ROOT%toolchain\ucrt64\lib\emscripten\emranlib.exe"
 if not defined FBJS_CACHE_ROOT (
 	if defined LOCALAPPDATA (
 		set "FBJS_CACHE_ROOT=%LOCALAPPDATA%\FreeBASIC\fbc-js"
@@ -995,13 +1117,21 @@ _fbjs_root=$(CDPATH= cd -- "$(dirname "$_fbjs_script")" && pwd)
 PATH="${_fbjs_root}/toolchain/ucrt64/bin:${_fbjs_root}/bin:${_fbjs_root}:${PATH}"
 PATH="${_fbjs_root}/toolchain/ucrt64/lib/emscripten:${PATH}"
 : "${EM_CONFIG:=${_fbjs_root}/toolchain/ucrt64/lib/emscripten/.emscripten}"
+: "${EMCC:=${_fbjs_root}/toolchain/ucrt64/lib/emscripten/emcc.exe}"
+: "${EMLD:=${_fbjs_root}/toolchain/ucrt64/lib/emscripten/emcc.exe}"
+: "${EMAS:=${_fbjs_root}/toolchain/ucrt64/lib/emscripten/emcc.exe}"
+: "${EMAR:=${_fbjs_root}/toolchain/ucrt64/lib/emscripten/emar.exe}"
+: "${EMRANLIB:=${_fbjs_root}/toolchain/ucrt64/lib/emscripten/emranlib.exe}"
+: "${FBC_JS_EMSCRIPTEN_ROOT:=${_fbjs_root}/toolchain/ucrt64/lib/emscripten}"
+: "${FBC_JS_EMSCRIPTEN_PYTHON:=${_fbjs_root}/toolchain/ucrt64/bin/python.exe}"
+: "${FBC_JS_EMSCRIPTEN_TOOLCHAIN_FILE:=${_fbjs_root}/toolchain/ucrt64/lib/emscripten/fbc-js-toolchain.cmake}"
 : "${FBJS_CACHE_ROOT:=${XDG_CACHE_HOME:-${TMPDIR:-/tmp}/freebasic-js}/fbc-js}"
 : "${EMCC_TEMP_DIR:=${FBJS_CACHE_ROOT}/emcc-temp}"
 : "${EM_CACHE:=${FBJS_CACHE_ROOT}/em-cache}"
 : "${BINARYEN_CORES:=1}"
 : "${EMCC_BATCH_BUILD:=0}"
 mkdir -p "$EMCC_TEMP_DIR" "$EM_CACHE" 2>/dev/null || true
-export PATH EM_CONFIG FBJS_CACHE_ROOT EMCC_TEMP_DIR EM_CACHE BINARYEN_CORES EMCC_BATCH_BUILD
+export PATH EM_CONFIG EMCC EMLD EMAS EMAR EMRANLIB FBC_JS_EMSCRIPTEN_ROOT FBC_JS_EMSCRIPTEN_PYTHON FBC_JS_EMSCRIPTEN_TOOLCHAIN_FILE FBJS_CACHE_ROOT EMCC_TEMP_DIR EM_CACHE BINARYEN_CORES EMCC_BATCH_BUILD
 unset _fbjs_script _fbjs_root
 EOF
 

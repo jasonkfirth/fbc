@@ -32,9 +32,21 @@
 #include once "symbols/symb.bi"
 #include once "backend/x86/emit-private.bi"
 
+const SSE_XMM_ALIGNMENT = 16
 const SSE_VECTOR_WIDTH_2 = 2
 const SSE_VECTOR_WIDTH_3 = 3
 const SSE_VECTOR_WIDTH_4 = 4
+
+'' These constants are the IEEE bit patterns consumed by the target.
+'' Use integer literals to preserve every bit on either host word size.
+const SSE_F64_SIGN_BIT = &h8000000000000000
+const SSE_F32_SIGN_BIT = &h80000000
+const SSE_F64_MAGNITUDE = &h7FFFFFFFFFFFFFFF
+const SSE_F32_MAGNITUDE = &h7FFFFFFF
+const SSE_F64_NEGATIVE_ONE = &hBFF0000000000000
+const SSE_F32_NEGATIVE_ONE = &hBF800000
+const SSE_F64_65536 = &h40F0000000000000
+const SSE_F32_65536 = &h47800000
 
 private sub hULONG2DBL _
 	( _
@@ -66,6 +78,7 @@ end sub
 private sub _emitLOADB2F_SSE( byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr )
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst
 	dim as integer ddsize = any
@@ -78,7 +91,7 @@ private sub _emitLOADB2F_SSE( byval dvreg as IRVREG ptr, byval svreg as IRVREG p
 
 	'' pop from FPU STACK and load to SSE register
 	outp "sub esp" + COMMA + str( ddsize )
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "fstp qword ptr [esp]"
 		outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 	else
@@ -94,6 +107,7 @@ private sub hMoveSSEREGToFPUSTACK _
 		byval svreg as IRVREG ptr _
 	)
 
+	EMIT_REQUIRE_OPERAND( svreg )
 	dim as string src
 	dim as integer sdsize
 
@@ -108,7 +122,7 @@ private sub hMoveSSEREGToFPUSTACK _
 
 	hPrepOperand( svreg, src )
 
-	if( sdsize > 4 ) then
+	if( sdsize > X86_DWORD_BYTES ) then
 		outp "movlpd qword ptr [esp]" + COMMA + src
 		outp "fld qword ptr [esp]"
 	else
@@ -123,6 +137,7 @@ end sub
 private sub _emitLOADF2B_SSE( byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr )
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERAND( svreg )
 
 	if( svreg->regFamily = IR_REG_SSE ) then
 		if( svreg->typ = IR_VREGTYPE_REG ) then
@@ -144,6 +159,7 @@ private sub _emitSTORF2L_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst
 
@@ -167,6 +183,7 @@ private sub _emitSTORF2I_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst, src
 	dim as integer sdsize, ddsize
@@ -180,12 +197,12 @@ private sub _emitSTORF2I_SSE _
 	ddsize = typeGetSize( dvreg->dtype )
 
 	'' special case if the dst is uinteger
-	if( (ddsize = 4) and (typeIsSigned( dvreg->dtype ) = 0) ) then
+	if( (ddsize = X86_DWORD_BYTES) and (typeIsSigned( dvreg->dtype ) = 0) ) then
 		outp "sub esp, 8"
 		if( svreg->typ <> IR_VREGTYPE_REG ) then
 			outp "fld " + src
 		elseif( svreg->regFamily = IR_REG_SSE ) then
-			if( sdsize > 4 ) then
+			if( sdsize > X86_DWORD_BYTES ) then
 				outp "movlpd qword ptr [esp], " + src
 				outp "fld qword ptr [esp]"
 			else
@@ -200,12 +217,12 @@ private sub _emitSTORF2I_SSE _
 	end if
 
 	'' special case if the dst is signed short
-	if( ddsize = 2 ) and ( typeIsSigned( dvreg->dtype ) ) then
+	if( ddsize = X86_WORD_BYTES ) and ( typeIsSigned( dvreg->dtype ) ) then
 		outp "sub esp, 8"
 		if( svreg->typ <> IR_VREGTYPE_REG ) then
 			outp "fld " + src
 		elseif( svreg->regFamily = IR_REG_SSE ) then
-			if( sdsize > 4 ) then
+			if( sdsize > X86_DWORD_BYTES ) then
 				outp "movlpd qword ptr [esp], " + src
 				outp "fld qword ptr [esp]"
 			else
@@ -218,7 +235,7 @@ private sub _emitSTORF2I_SSE _
 		exit sub
 	end if
 
-	if( (dvreg->typ = IR_VREGTYPE_REG) and (ddsize = 4) ) then
+	if( (dvreg->typ = IR_VREGTYPE_REG) andalso (ddsize = X86_DWORD_BYTES) ) then
 		'' dst is 32-bit register
 		isfree = TRUE
 		aux = dst
@@ -243,7 +260,7 @@ private sub _emitSTORF2I_SSE _
 		outp "mov " + aux + COMMA + "dword ptr [esp]"
 		outp "add esp, 4"
 	else
-		if( sdsize > 4 ) then
+		if( sdsize > X86_DWORD_BYTES ) then
 			outp "cvtsd2si " + aux + COMMA + src
 		else
 			outp "cvtss2si " + aux + COMMA + src
@@ -254,7 +271,7 @@ private sub _emitSTORF2I_SSE _
 		if( ddsize = 1 ) then
 			aux8 = *hGetRegName( FB_DATATYPE_BYTE, reg )
 			outp "mov " + dst + COMMA + aux8
-		elseif( ddsize = 2 ) then
+		elseif( ddsize = X86_WORD_BYTES ) then
 			aux16 = *hGetRegName( FB_DATATYPE_SHORT, reg )
 			outp "mov " + dst + COMMA + aux16
 		else
@@ -279,6 +296,7 @@ private sub _emitSTORL2F_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERAND( svreg )
 
 	dim as string dst, src, aux
 	dim as string ostr
@@ -341,6 +359,7 @@ private sub _emitSTORI2F_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst, src, aux
 	dim as integer ddsize, sdsize, reg, isfree
@@ -353,7 +372,7 @@ private sub _emitSTORI2F_SSE _
 	sdsize = typeGetSize( svreg->dtype )
 
 	'' special case for unsigned integers
-	if( (typeIsSigned( svreg->dtype ) = 0) and (sdsize = 4) ) then
+	if( (typeIsSigned( svreg->dtype ) = 0) andalso (sdsize = X86_DWORD_BYTES) ) then
 		hPUSH "0"
 		hPUSH src
 		outp "fild qword ptr [esp]"
@@ -362,7 +381,7 @@ private sub _emitSTORI2F_SSE _
 		exit sub
 	end if
 
-	if( (svreg->typ <> IR_VREGTYPE_IMM) and (sdsize = 4) ) then
+	if( (svreg->typ <> IR_VREGTYPE_IMM) andalso (sdsize = X86_DWORD_BYTES) ) then
 		'' src is 32-bit reg or 32-bit mem
 		aux = src
 		isFree = TRUE
@@ -390,7 +409,7 @@ private sub _emitSTORI2F_SSE _
 		end if
 	end if
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "cvtsi2sd xmm7" + COMMA + aux
 		outp "movlpd " + dst + COMMA + "xmm7"
 	else
@@ -410,6 +429,7 @@ private sub hEmitStoreFreg2F_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst, src
 	dim as integer ddsize
@@ -419,7 +439,7 @@ private sub hEmitStoreFreg2F_SSE _
 
 	ddsize = typeGetSize( dvreg->dtype )
 
-	if( ( svreg->vector = SSE_VECTOR_WIDTH_2 ) and ( ddsize > 4 ) ) then
+	if( ( svreg->vector = SSE_VECTOR_WIDTH_2 ) andalso ( ddsize > X86_DWORD_BYTES ) ) then
 		outp "movupd " + dst + COMMA + src
 		exit sub
 	end if
@@ -429,7 +449,7 @@ private sub hEmitStoreFreg2F_SSE _
 	elseif( svreg->vector = SSE_VECTOR_WIDTH_3 ) then
 		outp "movhlps xmm7" + COMMA + src
 		outp "movlps " + dst + COMMA + src
-		hPrepOperand( dvreg, dst, , 8, FALSE )
+		hPrepOperand( dvreg, dst, , X86_QWORD_BYTES, FALSE )
 		outp "movss " + dst + COMMA + "xmm7"
 	elseif( svreg->vector = SSE_VECTOR_WIDTH_4 ) then
 		outp "movups " + dst + COMMA + src
@@ -445,6 +465,7 @@ private sub _emitSTORF2F_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst, src
 	dim as integer ddsize, sdsize, src_vec
@@ -471,8 +492,8 @@ private sub _emitSTORF2F_SSE _
 			exit sub
 		end if
 
-		if( ddsize > 4 ) then
-			if( sdsize <= 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
+			if( sdsize <= X86_DWORD_BYTES ) then
 				'' convert src to double, then move
 				outp "cvtss2sd " + src + COMMA + src
 			endif
@@ -481,7 +502,7 @@ private sub _emitSTORF2F_SSE _
 		else
 			'' dst is single
 			'' if src is double, convert it to single first
-			if( sdsize > 4 ) then
+			if( sdsize > X86_DWORD_BYTES ) then
 				outp "cvtsd2ss " + src + COMMA + src
 			end if
 			outp "movss " + dst + COMMA + src
@@ -492,7 +513,7 @@ private sub _emitSTORF2F_SSE _
 			if( src_vec ) then
 				hPrepOperand( dvreg, dst, , , , FALSE )
 				hPrepOperand( svreg, src, , , , FALSE )
-				if( ddsize > 4 ) then
+				if( ddsize > X86_DWORD_BYTES ) then
 					outp "movupd xmm7" + COMMA + src
 					outp "movupd " + dst + COMMA + "xmm7"
 				else
@@ -513,7 +534,7 @@ private sub _emitSTORF2F_SSE _
 				exit sub
 			end if
 
-			if( ddsize > 4 ) then
+			if( ddsize > X86_DWORD_BYTES ) then
 				outp "movlpd xmm7" + COMMA + src
 				outp "movlpd " + dst + COMMA + "xmm7"
 			else
@@ -522,7 +543,7 @@ private sub _emitSTORF2F_SSE _
 			end if
 		'' diff sizes, convert..
 		else
-			if( sdsize > 4 ) then
+			if( sdsize > X86_DWORD_BYTES ) then
 				'' load as double, store as single
 				if( src_vec ) then
 					outp "cvtpd2ps xmm7" + COMMA + src
@@ -554,6 +575,7 @@ private sub _emitLOADF2L_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst, src, aux
 	dim as string ostr
@@ -568,7 +590,7 @@ private sub _emitLOADF2L_SSE _
 		'' move float onto FPU stack
 		if( svreg->typ = IR_VREGTYPE_REG ) then
 			outp "sub esp, 8"
-			if( sdsize > 4 ) then
+			if( sdsize > X86_DWORD_BYTES ) then
 				outp "movlpd qword ptr [esp]" + COMMA + src
 				outp "fld qword ptr [esp]"
 			else
@@ -622,6 +644,7 @@ private sub _emitLOADF2I_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst, src, suffix
 	dim as string aux, aux8_16
@@ -640,12 +663,12 @@ private sub _emitLOADF2I_SSE _
 	ddsize = typeGetSize( dvreg->dtype )
 
 	'' special case unsigned integer
-	if( ( typeIsSigned( dvreg->dtype ) = FALSE ) and ( ddsize = 4 ) ) then
+	if( ( typeIsSigned( dvreg->dtype ) = FALSE ) andalso ( ddsize = X86_DWORD_BYTES ) ) then
 		outp "sub esp, 8"
 		if( svreg->typ <> IR_VREGTYPE_REG ) then
 			outp "fld " + src
 		elseif( svreg->regFamily = IR_REG_SSE ) then
-			if( sdsize > 4 ) then
+			if( sdsize > X86_DWORD_BYTES ) then
 				outp "movlpd qword ptr [esp]" + COMMA + src
 				outp "fld qword ptr [esp]"
 			else
@@ -663,7 +686,7 @@ private sub _emitLOADF2I_SSE _
 		'' dst is a register
 		isfree = TRUE
 		'' not an integer? make it
-		if( ddsize < 4 ) then
+		if( ddsize < X86_DWORD_BYTES ) then
 			dst = *hGetRegName( FB_DATATYPE_INTEGER, dvreg->reg )
 		end if
 
@@ -686,17 +709,17 @@ private sub _emitLOADF2I_SSE _
 
 	if( svreg->regFamily = IR_REG_FPU_STACK ) then
 		outp "sub esp, 4"
-		if( ddsize = 2 ) then
+		if( ddsize = X86_WORD_BYTES ) then
 			outp "fistp word ptr [esp]"
 		else
 			outp "fistp dword ptr [esp]"
 		end if
 		hPOP aux
 	else
-		suffix = chr( iif( sdsize > 4, FLOAT64_CONVERSION_SUFFIX, FLOAT32_CONVERSION_SUFFIX ) )
-		if( typeIsSigned( dvreg->dtype ) and ( ddsize = 2 ) ) then
+		suffix = chr( iif( sdsize > X86_DWORD_BYTES, FLOAT64_CONVERSION_SUFFIX, FLOAT32_CONVERSION_SUFFIX ) )
+		if( typeIsSigned( dvreg->dtype ) and ( ddsize = X86_WORD_BYTES ) ) then
 			if( svreg->typ <> IR_VREGTYPE_REG ) then
-				if( sdsize > 4 ) then
+				if( sdsize > X86_DWORD_BYTES ) then
 					outp "movlpd xmm7" + COMMA + src
 				else
 					outp "movss xmm7" + COMMA + src
@@ -714,7 +737,7 @@ private sub _emitLOADF2I_SSE _
 	end if
 
 	if( wasReg = FALSE ) then
-		if( ddsize = 4 ) then
+		if( ddsize = X86_DWORD_BYTES ) then
 			outp "mov " + dst + COMMA + aux
 		else
 			outp "mov " + dst + COMMA + aux8_16
@@ -733,6 +756,7 @@ private sub _emitLOADL2F_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst, src, aux
 	dim as string ostr
@@ -788,7 +812,7 @@ private sub _emitLOADL2F_SSE _
 	ddsize = typeGetSize( dvreg->dtype )
 
 	outp "sub esp" + COMMA + str( ddsize )
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "fstp qword ptr [esp]"
 		outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 	else
@@ -807,6 +831,7 @@ private sub _emitLOADI2F_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst, src
 	dim as integer sdsize, ddsize
@@ -823,7 +848,7 @@ private sub _emitLOADI2F_SSE _
 	ddsize = typeGetSize( dvreg->dtype )
 
 	'' special case for unsigned integers
-	if( (typeIsSigned( svreg->dtype ) = 0) and (sdsize = 4) ) then
+	if( (typeIsSigned( svreg->dtype ) = 0) andalso (sdsize = X86_DWORD_BYTES) ) then
 		'' find a register
 		reg = hFindRegNotInVreg( svreg )
 		aux = *hGetRegName( FB_DATATYPE_INTEGER, reg )
@@ -833,17 +858,17 @@ private sub _emitLOADI2F_SSE _
 			hPUSH aux
 		end if
 
-		if( ddsize > 4 ) then
-			sym = symbAllocIntConst( &h40F0000000000000, FB_DATATYPE_ULONGINT )
+		if( ddsize > X86_DWORD_BYTES ) then
+			sym = symbAllocIntConst( SSE_F64_65536, FB_DATATYPE_ULONGINT )
 			tempVreg = irAllocVRVAR( FB_DATATYPE_ULONGINT, NULL, sym, symbGetOfs( sym ) )
 			suffix = "sd "
 		else
-			sym = symbAllocIntConst( &h47800000, FB_DATATYPE_UINT )
+			sym = symbAllocIntConst( SSE_F32_65536, FB_DATATYPE_UINT )
 			tempVreg = irAllocVRVAR( FB_DATATYPE_UINT, NULL, sym, symbGetOfs( sym ) )
 			suffix = "ss "
 		end if
 
-		sym->var_.align = 16
+		sym->var_.align = SSE_XMM_ALIGNMENT
 
 		outp "mov " + aux + COMMA + src
 		outp "and " + aux + COMMA + "0xFFFF"
@@ -862,7 +887,7 @@ private sub _emitLOADI2F_SSE _
 		exit sub
 	end if
 
-	if( (svreg->typ <> IR_VREGTYPE_IMM) and (sdsize = 4) ) then
+	if( (svreg->typ <> IR_VREGTYPE_IMM) andalso (sdsize = X86_DWORD_BYTES) ) then
 		'' src is 32-bit mem or register
 		isfree = TRUE
 		aux = src           '' just use it
@@ -878,7 +903,7 @@ private sub _emitLOADI2F_SSE _
 			hPUSH aux
 		end if
 
-		if( (svreg->typ = IR_VREGTYPE_IMM) or (sdsize = 4) ) then
+		if( (svreg->typ = IR_VREGTYPE_IMM) orelse (sdsize = X86_DWORD_BYTES) ) then
 			outp "mov " + aux + COMMA + src
 		else
 			if( typeIsSigned( svreg->dtype ) ) then
@@ -889,7 +914,7 @@ private sub _emitLOADI2F_SSE _
 		end if
 	end if
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "cvtsi2sd " + dst + COMMA + aux
 	else
 		outp "cvtsi2ss " + dst + COMMA + aux
@@ -901,7 +926,7 @@ private sub _emitLOADI2F_SSE _
 	if( dvreg->regFamily = IR_REG_SSE ) then exit sub
 
 	outp "sub esp" + COMMA + str( ddsize )
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "movlpd [esp]" + COMMA + dst
 		outp "fld qword ptr [esp]"
 	else
@@ -921,6 +946,7 @@ private sub _emitLOADF2F_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string src, dst
 	dim as integer sdsize, ddsize
@@ -941,7 +967,7 @@ private sub _emitLOADF2F_SSE _
 	if( sdsize = ddsize ) then
 		if( svreg->vector ) then
 			hPrepOperand( svreg, src, , , , FALSE )
-			if( ddsize > 4 ) then
+			if( ddsize > X86_DWORD_BYTES ) then
 				outp "movupd " + dst + COMMA + src
 			else
 				if( svreg->vector = SSE_VECTOR_WIDTH_2 ) then
@@ -953,12 +979,12 @@ private sub _emitLOADF2F_SSE _
 			exit sub
 		end if
 
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "movlpd " + dst + COMMA + src
 		else
 			outp "movss " + dst + COMMA + src
 		end if
-	elseif( sdsize > 4 ) then
+	elseif( sdsize > X86_DWORD_BYTES ) then
 		'' source is a double, dst is single
 		if( svreg->vector ) then
 			outp "cvtpd2ps " + dst + COMMA + src
@@ -983,6 +1009,7 @@ private sub _emitMOVF_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst, src
 	dim as integer sdsize, ddsize
@@ -993,14 +1020,14 @@ private sub _emitMOVF_SSE _
 	sdsize = typeGetSize( svreg->dtype )
 	ddsize = typeGetSize( dvreg->dtype )
 
-	if( sdsize > 4 ) and ( ddsize <= 4 ) then
+	if( sdsize > X86_DWORD_BYTES ) andalso ( ddsize <= X86_DWORD_BYTES ) then
 		'' source is a double
 		if( svreg->vector ) then
 			outp "cvtpd2ps " + dst + COMMA + src
 		else
 			outp "cvtsd2ss " + dst + COMMA + src
 		end if
-	elseif( ddsize > 4 ) and ( sdsize <= 4 ) then
+	elseif( ddsize > X86_DWORD_BYTES ) andalso ( sdsize <= X86_DWORD_BYTES ) then
 		'' source is a single
 		if( svreg->vector ) then
 			outp "cvtps2pd " + dst + COMMA + src
@@ -1021,6 +1048,7 @@ private sub _emitSWZREPF_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst
 	dim as integer ddsize
@@ -1029,7 +1057,7 @@ private sub _emitSWZREPF_SSE _
 
 	hPrepOperand( dvreg, dst )
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "unpcklpd " + dst + COMMA + dst
 	else
 		if( dvreg->vector = SSE_VECTOR_WIDTH_2 ) then
@@ -1042,15 +1070,24 @@ private sub _emitSWZREPF_SSE _
 end sub
 
 '':::::
-'' emit code to convert operands, if necessary. return TRUE if conversion occured
-private function hEmitConvertOperands_SSE _
+'' Scalar and packed arithmetic use the same register conventions. The
+'' callback identifies the operation and the operands select the suffix.
+private sub hEmitArithmetic_SSE _
 	( _
 		byval dvreg as IRVREG ptr, _
-		byval svreg as IRVREG ptr _
-	) as integer static
+		byval svreg as IRVREG ptr, _
+		byref opcode as const string _
+	) static
+
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
+	'' IR_OPT_FPUCONV must already have converted any integer input.
+	if( typeGetClass( svreg->dtype ) <> FB_DATACLASS_FPOINT ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	dim as string dst, src, ostr
-	dim As integer sdsize, ddsize
+	dim As integer sdsize, ddsize, returnSize
 
 	hPrepOperand( dvreg, dst )
 	hPrepOperand( svreg, src )
@@ -1058,349 +1095,93 @@ private function hEmitConvertOperands_SSE _
 	sdsize = typeGetSize( svreg->dtype )
 	ddsize = typeGetSize( dvreg->dtype )
 
-	function = FALSE
+	'' if either operand is returned from a function, grab it from st(0)
+	returnSize = 0
+	if( dvreg->regFamily = IR_REG_FPU_STACK ) then
+		ostr = dst
+		returnSize = ddsize
+	elseif( svreg->regFamily = IR_REG_FPU_STACK ) then
+		ostr = src
+		returnSize = sdsize
+	end if
 
-	if( ddsize > 4 ) then
-		if( sdsize = 4 ) then
-			'' convert src to double
+	if( returnSize ) then
+		outp "sub esp" + COMMA + str( returnSize )
+	end if
+	if( returnSize = X86_QWORD_BYTES ) then
+		outp "fstp qword ptr [esp]"
+		outp "movlpd " + ostr + COMMA + "qword ptr [esp]"
+	elseif( returnSize = X86_DWORD_BYTES) then
+		outp "fstp dword ptr [esp]"
+		outp "movss " + ostr + COMMA + "dword ptr [esp]"
+	end if
+	if( returnSize ) then
+		outp "add esp" + COMMA + str( returnSize )
+	end if
+
+	'' XMM7 is reserved for packed memory operands and format changes.
+	'' Keep the original sized spelling for a conversion even if the packed
+	'' load needs an operand without a size qualifier.
+	dim as string operand
+	operand = src
+	if( svreg->vector ) then
+		ostr = opcode + "p"
+		if( svreg->typ <> IR_VREGTYPE_REG ) then
+			hPrepOperand( svreg, operand, , , , FALSE )
+			if( sdsize > X86_DWORD_BYTES ) then
+				outp "movupd xmm7" + COMMA + operand
+			elseif( svreg->vector = SSE_VECTOR_WIDTH_2 ) then
+				outp "movlps xmm7" + COMMA + operand
+			else
+				outp "movups xmm7" + COMMA + operand
+			end if
+			operand = "xmm7"
+		end if
+	else
+		ostr = opcode + "s"
+	end if
+
+	if( ddsize > X86_DWORD_BYTES ) then
+		if( sdsize = X86_DWORD_BYTES ) then
 			if( svreg->vector ) then
 				outp "cvtps2pd xmm7" + COMMA + src
 			else
 				outp "cvtss2sd xmm7" + COMMA + src
 			end if
-			function = TRUE
+			operand = "xmm7"
 		end if
+		outp ostr + "d " + dst + COMMA + operand
 	else
-		if( sdsize > 4 ) then
-			'' convert src to single
+		if( sdsize > X86_DWORD_BYTES ) then
 			if( svreg->vector ) then
 				outp "cvtpd2ps xmm7" + COMMA + src
 			else
 				outp "cvtsd2ss xmm7" + COMMA + src
 			end if
-			function = TRUE
+			operand = "xmm7"
 		end if
-	end if
-
-end function
-
-'':::::
-private sub _emitADDF_SSE _
-	( _
-		byval dvreg as IRVREG ptr, _
-		byval svreg as IRVREG ptr _
-	) static
-
-	ASSERT_PROC_DECL( EMIT_BOPCB )
-
-	dim as string dst, src, ostr
-	dim As integer sdsize, ddsize, returnSize
-
-	hPrepOperand( dvreg, dst )
-	hPrepOperand( svreg, src )
-
-	sdsize = typeGetSize( svreg->dtype )
-	ddsize = typeGetSize( dvreg->dtype )
-
-	'' if either operand is returned from a function, grab it from st(0)
-	returnSize = 0
-	if( dvreg->regFamily = IR_REG_FPU_STACK ) then
-		ostr = dst
-		returnSize = ddsize
-	elseif( svreg->regFamily = IR_REG_FPU_STACK ) then
-		ostr = src
-		returnSize = sdsize
-	end if
-
-	if( returnSize ) then
-		outp "sub esp" + COMMA + str( returnSize )
-	end if
-	if( returnSize = 8 ) then
-		outp "fstp qword ptr [esp]"
-		outp "movlpd " + ostr + COMMA + "qword ptr [esp]"
-	elseif( returnSize = 4) then
-		outp "fstp dword ptr [esp]"
-		outp "movss " + ostr + COMMA + "dword ptr [esp]"
-	end if
-	if( returnSize ) then
-		outp "add esp" + COMMA + str( returnSize )
-	end if
-
-	ostr = "adds"
-
-	if( svreg->vector ) then
-		ostr = "addp"
-
-		if( svreg->typ <> IR_VREGTYPE_REG ) then
-			hPrepOperand( svreg, src, , , , FALSE )
-			if( sdsize > 4 ) then
-				outp "movupd xmm7" + COMMA + src
-			else
-				if( svreg->vector = SSE_VECTOR_WIDTH_2 ) then
-					outp "movlps xmm7" + COMMA + src
-				else
-					outp "movups xmm7" + COMMA + src
-				end if
-			end if
-			src = "xmm7"
-		end if
-	end if
-
-	if( hEmitConvertOperands_SSE( dvreg, svreg ) ) then
-		src = "xmm7"
-	end if
-
-	if( typeGetClass( svreg->dtype ) = FB_DATACLASS_FPOINT ) then
-		if( ddsize > 4 ) then
-			'' add them as double-precision
-			outp ostr + "d " + dst + COMMA + src
-		else
-			'' add them as single-precision
-			outp ostr + "s " + dst + COMMA + src
-		end if
-	else
-		'' This should never happen due to IR_OPT_FPUCONV
-		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		outp ostr + "s " + dst + COMMA + operand
 	end if
 end sub
 
-'':::::
-private sub _emitSUBF_SSE _
-	( _
-		byval dvreg as IRVREG ptr, _
-		byval svreg as IRVREG ptr _
-	) static
-
+private sub _emitADDF_SSE( byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr )
 	ASSERT_PROC_DECL( EMIT_BOPCB )
-
-	dim as string dst, src, ostr
-	dim As integer sdsize, ddsize, returnSize
-
-	hPrepOperand( dvreg, dst )
-	hPrepOperand( svreg, src )
-
-	sdsize = typeGetSize( svreg->dtype )
-	ddsize = typeGetSize( dvreg->dtype )
-
-	'' if either operand is returned from a function, grab it from st(0)
-	returnSize = 0
-	if( dvreg->regFamily = IR_REG_FPU_STACK ) then
-		ostr = dst
-		returnSize = ddsize
-	elseif( svreg->regFamily = IR_REG_FPU_STACK ) then
-		ostr = src
-		returnSize = sdsize
-	end if
-
-	if( returnSize ) then
-		outp "sub esp" + COMMA + str( returnSize )
-	end if
-	if( returnSize = 8 ) then
-		outp "fstp qword ptr [esp]"
-		outp "movlpd " + ostr + COMMA + "qword ptr [esp]"
-	elseif( returnSize = 4) then
-		outp "fstp dword ptr [esp]"
-		outp "movss " + ostr + COMMA + "dword ptr [esp]"
-	end if
-	if( returnSize ) then
-		outp "add esp" + COMMA + str( returnSize )
-	end if
-
-	ostr = "subs"
-	if( svreg->vector ) then
-		ostr = "subp"
-
-		if( svreg->typ <> IR_VREGTYPE_REG ) then
-			hPrepOperand( svreg, src, , , , FALSE )
-			if( sdsize > 4 ) then
-				outp "movupd xmm7" + COMMA + src
-			else
-				if( svreg->vector = SSE_VECTOR_WIDTH_2 ) then
-					outp "movlps xmm7" + COMMA + src
-				else
-					outp "movups xmm7" + COMMA + src
-				end if
-			end if
-			src = "xmm7"
-		end if
-	end if
-
-	if( hEmitConvertOperands_SSE( dvreg, svreg ) ) then
-		src = "xmm7"
-	end if
-
-	if( typeGetClass( svreg->dtype ) = FB_DATACLASS_FPOINT ) then
-		if( ddsize > 4 ) then
-			'' subtract them as double-precision
-			outp ostr + "d " + dst + COMMA + src
-		else
-			'' subtract them as single-precision
-			outp ostr + "s " + dst + COMMA + src
-		end if
-	else
-		'' This should never happen due to IR_OPT_FPUCONV
-		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-	end if
+	hEmitArithmetic_SSE( dvreg, svreg, "add" )
 end sub
 
-'':::::
-private sub _emitMULF_SSE _
-	( _
-		byval dvreg as IRVREG ptr, _
-		byval svreg as IRVREG ptr _
-	) static
-
+private sub _emitSUBF_SSE( byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr )
 	ASSERT_PROC_DECL( EMIT_BOPCB )
-
-	dim as string dst, src, ostr
-	dim As integer sdsize, ddsize, returnSize
-
-	hPrepOperand( dvreg, dst )
-	hPrepOperand( svreg, src )
-
-	sdsize = typeGetSize( svreg->dtype )
-	ddsize = typeGetSize( dvreg->dtype )
-
-	'' if either operand is returned from a function, grab it from st(0)
-	returnSize = 0
-	if( dvreg->regFamily = IR_REG_FPU_STACK ) then
-		ostr = dst
-		returnSize = ddsize
-	elseif( svreg->regFamily = IR_REG_FPU_STACK ) then
-		ostr = src
-		returnSize = sdsize
-	end if
-
-	if( returnSize ) then
-		outp "sub esp" + COMMA + str( returnSize )
-	end if
-	if( returnSize = 8 ) then
-		outp "fstp qword ptr [esp]"
-		outp "movlpd " + ostr + COMMA + "qword ptr [esp]"
-	elseif( returnSize = 4) then
-		outp "fstp dword ptr [esp]"
-		outp "movss " + ostr + COMMA + "dword ptr [esp]"
-	end if
-	if( returnSize ) then
-		outp "add esp" + COMMA + str( returnSize )
-	end if
-
-	ostr = "muls"
-	if( svreg->vector ) then
-		ostr = "mulp"
-
-		if( svreg->typ <> IR_VREGTYPE_REG ) then
-			hPrepOperand( svreg, src, , , , FALSE )
-			if( sdsize > 4 ) then
-				outp "movupd xmm7" + COMMA + src
-			else
-				if( svreg->vector = SSE_VECTOR_WIDTH_2 ) then
-					outp "movlps xmm7" + COMMA + src
-				else
-					outp "movups xmm7" + COMMA + src
-				end if
-			end if
-			src = "xmm7"
-		end if
-	end if
-
-	if( hEmitConvertOperands_SSE( dvreg, svreg ) ) then
-		src = "xmm7"
-	end if
-
-	if( typeGetClass( svreg->dtype ) = FB_DATACLASS_FPOINT ) then
-		if( ddsize > 4 ) then
-			'' multiply them as double-precision
-			outp ostr + "d " + dst + COMMA + src
-		else
-			'' multiply them as single-precision
-			outp ostr + "s " + dst + COMMA + src
-		end if
-	else
-		'' This should never happen due to IR_OPT_FPUCONV
-		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-	end if
-
+	hEmitArithmetic_SSE( dvreg, svreg, "sub" )
 end sub
 
-'':::::
-private sub _emitDIVF_SSE _
-	( _
-		byval dvreg as IRVREG ptr, _
-		byval svreg as IRVREG ptr _
-	) static
-
+private sub _emitMULF_SSE( byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr )
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	hEmitArithmetic_SSE( dvreg, svreg, "mul" )
+end sub
 
-	dim as string dst, src, ostr
-	dim As integer sdsize, ddsize, returnSize
-
-	hPrepOperand( dvreg, dst )
-	hPrepOperand( svreg, src )
-
-	sdsize = typeGetSize( svreg->dtype )
-	ddsize = typeGetSize( dvreg->dtype )
-
-	'' if either operand is returned from a function, grab it from st(0)
-	returnSize = 0
-	if( dvreg->regFamily = IR_REG_FPU_STACK ) then
-		ostr = dst
-		returnSize = ddsize
-	elseif( svreg->regFamily = IR_REG_FPU_STACK ) then
-		ostr = src
-		returnSize = sdsize
-	end if
-
-	if( returnSize ) then
-		outp "sub esp" + COMMA + str( returnSize )
-	end if
-	if( returnSize = 8 ) then
-		outp "fstp qword ptr [esp]"
-		outp "movlpd " + ostr + COMMA + "qword ptr [esp]"
-	elseif( returnSize = 4) then
-		outp "fstp dword ptr [esp]"
-		outp "movss " + ostr + COMMA + "dword ptr [esp]"
-	end if
-	if( returnSize ) then
-		outp "add esp" + COMMA + str( returnSize )
-	end if
-
-	ostr = "divs"
-	if( svreg->vector ) then
-		ostr = "divp"
-
-		if( svreg->typ <> IR_VREGTYPE_REG ) then
-			hPrepOperand( svreg, src, , , , FALSE )
-			if( sdsize > 4 ) then
-				outp "movupd xmm7" + COMMA + src
-			else
-				if( svreg->vector = SSE_VECTOR_WIDTH_2 ) then
-					outp "movlps xmm7" + COMMA + src
-				else
-					outp "movups xmm7" + COMMA + src
-				end if
-			end if
-			src = "xmm7"
-		end if
-	end if
-
-	if( hEmitConvertOperands_SSE( dvreg, svreg ) ) then
-		src = "xmm7"
-	end if
-
-	if( typeGetClass( svreg->dtype ) = FB_DATACLASS_FPOINT ) then
-		if( ddsize > 4 ) then
-			'' divide them as double-precision
-			outp ostr + "d " + dst + COMMA + src
-		else
-			'' divide them as single-precision
-			outp ostr + "s " + dst + COMMA + src
-		end if
-	else
-		'' This should never happen due to IR_OPT_FPUCONV
-		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-	end if
-
+private sub _emitDIVF_SSE( byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr )
+	ASSERT_PROC_DECL( EMIT_BOPCB )
+	hEmitArithmetic_SSE( dvreg, svreg, "div" )
 end sub
 
 '':::::
@@ -1411,6 +1192,7 @@ private sub _emitATN2_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string src, dst, ostr
 	dim as integer sdsize, ddsize
@@ -1426,7 +1208,7 @@ private sub _emitATN2_SSE _
 	if( dvreg->typ = IR_VREGTYPE_REG ) then
 		outp "sub esp, 8"
 		adjustStack = TRUE
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "movlpd qword ptr [esp]" + COMMA + dst
 			outp "fld qword ptr [esp]"
 		else
@@ -1442,7 +1224,7 @@ private sub _emitATN2_SSE _
 			outp "sub esp, 8"
 			adjustStack = TRUE
 		end if
-		if( sdsize > 4 ) then
+		if( sdsize > X86_DWORD_BYTES ) then
 			outp "movlpd qword ptr [esp]" + COMMA + src
 			outp "fld qword ptr [esp]"
 		else
@@ -1454,7 +1236,7 @@ private sub _emitATN2_SSE _
 	end if
 	outp "fpatan"
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "fstp qword ptr [esp]"
 		outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 	else
@@ -1474,6 +1256,7 @@ private sub _emitPOW_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string src, dst, ostr
 	dim as integer sdsize, ddsize
@@ -1486,7 +1269,7 @@ private sub _emitPOW_SSE _
 	if( dvreg->typ = IR_VREGTYPE_REG ) then
 		outp "sub esp, 8"
 		adjustStack = TRUE
-		if (ddsize > 4) then
+		if (ddsize > X86_DWORD_BYTES) then
 			outp "movlpd qword ptr [esp]" + COMMA + dst
 			outp "fld qword ptr [esp]"
 		else
@@ -1502,7 +1285,7 @@ private sub _emitPOW_SSE _
 			outp "sub esp, 8"
 			adjustStack = TRUE
 		end if
-		if (sdsize > 4) then
+		if (sdsize > X86_DWORD_BYTES) then
 			outp "movlpd qword ptr [esp]" + COMMA + src
 			outp "fld qword ptr [esp]"
 		else
@@ -1525,7 +1308,7 @@ private sub _emitPOW_SSE _
 	outp "fscale"
 	outp "fstp st(1)"
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "fstp qword ptr [esp]"
 		outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 	else
@@ -1612,6 +1395,10 @@ private sub hCMPF_SSE _
 		byval recipe as CMPF_RECIPE ptr _
 	) static
 
+	if( (dvreg = NULL) orelse (svreg = NULL) orelse (recipe = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as string rname, rname8, dst, src, ostr, lname, isnanlabel
 	dim as integer iseaxfree, isedxfree
 	dim as integer sdsize, ddsize, returnSize
@@ -1644,10 +1431,10 @@ private sub hCMPF_SSE _
 	if( returnSize ) then
 		outp "sub esp" + COMMA + str( returnSize )
 	end if
-	if( returnSize = 8 ) then
+	if( returnSize = X86_QWORD_BYTES ) then
 		outp "fstp qword ptr [esp]"
 		outp "movlpd " + ostr + COMMA + "qword ptr [esp]"
-	elseif( returnSize = 4) then
+	elseif( returnSize = X86_DWORD_BYTES) then
 		outp "fstp dword ptr [esp]"
 		outp "movss " + ostr + COMMA + "dword ptr [esp]"
 	end if
@@ -1658,15 +1445,15 @@ private sub hCMPF_SSE _
 	'' src is either mem or a reg... dst is always a reg?
 
 	'' this is set up to convert a single to a double, unless both are singles
-	if( ddsize > 4 ) then
-		if( sdsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
+		if( sdsize > X86_DWORD_BYTES ) then
 			outp "comisd " + dst + COMMA + src
 		else
 			outp "cvtss2sd xmm7" + COMMA + src
 			outp "comisd " + dst + COMMA + "xmm7"
 		end if
 	else
-		if( sdsize > 4 ) then
+		if( sdsize > X86_DWORD_BYTES ) then
 			outp "cvtss2sd xmm7" + COMMA + dst
 			outp "comisd xmm7" + COMMA + src
 		else
@@ -1788,6 +1575,7 @@ private sub _emitNEGF_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst, src
 	dim as integer ddsize
@@ -1799,7 +1587,7 @@ private sub _emitNEGF_SSE _
 
 	if( dvreg->regFamily = IR_REG_FPU_STACK ) then
 		outp "sub esp" + COMMA + str( ddsize )
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "fstp qword ptr [esp]"
 			outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 		else
@@ -1809,18 +1597,18 @@ private sub _emitNEGF_SSE _
 		outp "add esp" + COMMA + str( ddsize )
 	end if
 
-	if( ddsize > 4 ) then
-		sym = symbAllocIntConst(&h8000000000000000, FB_DATATYPE_ULONGINT)
+	if( ddsize > X86_DWORD_BYTES ) then
+		sym = symbAllocIntConst(SSE_F64_SIGN_BIT, FB_DATATYPE_ULONGINT)
 		tempVreg = irAllocVRVAR( FB_DATATYPE_ULONGINT, NULL, sym, symbGetOfs( sym ) )
 	else
-		sym = symbAllocIntConst(&h80000000, FB_DATATYPE_UINT)
+		sym = symbAllocIntConst(SSE_F32_SIGN_BIT, FB_DATATYPE_UINT)
 		tempVreg = irAllocVRVAR( FB_DATATYPE_UINT, NULL, sym, symbGetOfs( sym ) )
 	end if
-	sym->var_.align = 16
+	sym->var_.align = SSE_XMM_ALIGNMENT
 
 	hPrepOperand( tempVreg, src, FB_DATATYPE_XMMWORD )
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "xorpd " + dst + COMMA + src
 	else
 		outp "xorps " + dst + COMMA + src
@@ -1835,12 +1623,13 @@ private sub _emitHADDF_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim dst as string
 
 	hPrepOperand( dvreg, dst )
 
-	if( typeGetSize( dvreg->dtype ) > 4 ) then
+	if( typeGetSize( dvreg->dtype ) > X86_DWORD_BYTES ) then
 		outp "movhlps xmm7" + COMMA + dst
 		outp "addsd " + dst + COMMA + "xmm7"
 	else
@@ -1871,6 +1660,7 @@ private sub _emitABSF_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst, src
 	dim as integer ddsize
@@ -1882,7 +1672,7 @@ private sub _emitABSF_SSE _
 
 	if( dvreg->regFamily = IR_REG_FPU_STACK ) then
 		outp "sub esp" + COMMA + str( ddsize )
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "fstp qword ptr [esp]"
 			outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 		else
@@ -1892,18 +1682,18 @@ private sub _emitABSF_SSE _
 		outp "add esp" + COMMA + str( ddsize )
 	end if
 
-	if( ddsize > 4 ) then
-		sym = symbAllocIntConst(&h7FFFFFFFFFFFFFFF, FB_DATATYPE_ULONGINT)
+	if( ddsize > X86_DWORD_BYTES ) then
+		sym = symbAllocIntConst(SSE_F64_MAGNITUDE, FB_DATATYPE_ULONGINT)
 		tempVreg = irAllocVRVAR( FB_DATATYPE_ULONGINT, NULL, sym, symbGetOfs( sym ) )
 	else
-		sym = symbAllocIntConst(&h7FFFFFFF, FB_DATATYPE_UINT)
+		sym = symbAllocIntConst(SSE_F32_MAGNITUDE, FB_DATATYPE_UINT)
 		tempVreg = irAllocVRVAR( FB_DATATYPE_UINT, NULL, sym, symbGetOfs( sym ) )
 	end if
-	sym->var_.align = 16
+	sym->var_.align = SSE_XMM_ALIGNMENT
 
 	hPrepOperand( tempVreg, src, FB_DATATYPE_XMMWORD )
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "andpd " + dst + COMMA + src
 	else
 		outp "andps " + dst + COMMA + src
@@ -1918,6 +1708,7 @@ private sub _emitSGNF_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst, src
 	dim as FBSYMBOL ptr sym
@@ -1929,7 +1720,7 @@ private sub _emitSGNF_SSE _
 
 	if( dvreg->regFamily = IR_REG_FPU_STACK ) then
 		outp "sub esp" + COMMA + str( ddsize )
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "fstp qword ptr [esp]"
 			outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 		else
@@ -1939,18 +1730,18 @@ private sub _emitSGNF_SSE _
 		outp "add esp" + COMMA + str( ddsize )
 	end if
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "xorpd xmm7, xmm7"
 		outp "cmpneqsd xmm7" + COMMA + dst
 
-		sym = symbAllocIntConst(&h7FFFFFFFFFFFFFFF, FB_DATATYPE_ULONGINT)
-		sym->var_.align = 16
+		sym = symbAllocIntConst(SSE_F64_MAGNITUDE, FB_DATATYPE_ULONGINT)
+		sym->var_.align = SSE_XMM_ALIGNMENT
 		tempVreg = irAllocVRVAR( FB_DATATYPE_ULONGINT, NULL, sym, symbGetOfs( sym ) )
 		hPrepOperand( tempVreg, src, FB_DATATYPE_XMMWORD )
 		outp "orpd " + dst + COMMA + src
 
-		sym = symbAllocIntConst(&hBFF0000000000000, FB_DATATYPE_ULONGINT)
-		sym->var_.align = 16
+		sym = symbAllocIntConst(SSE_F64_NEGATIVE_ONE, FB_DATATYPE_ULONGINT)
+		sym->var_.align = SSE_XMM_ALIGNMENT
 		tempVreg = irAllocVRVAR( FB_DATATYPE_ULONGINT, NULL, sym, symbGetOfs( sym ) )
 		hPrepOperand( tempVreg, src, FB_DATATYPE_XMMWORD )
 		outp "andpd xmm7" + COMMA + src
@@ -1960,14 +1751,14 @@ private sub _emitSGNF_SSE _
 		outp "xorps xmm7, xmm7"
 		outp "cmpneqss xmm7" + COMMA + dst
 
-		sym = symbAllocIntConst(&h7FFFFFFF, FB_DATATYPE_UINT)
-		sym->var_.align = 16
+		sym = symbAllocIntConst(SSE_F32_MAGNITUDE, FB_DATATYPE_UINT)
+		sym->var_.align = SSE_XMM_ALIGNMENT
 		tempVreg = irAllocVRVAR( FB_DATATYPE_UINT, NULL, sym, symbGetOfs( sym ) )
 		hPrepOperand( tempVreg, src, FB_DATATYPE_XMMWORD )
 		outp "orps " + dst + COMMA + src        '' set bits 31-0, sign is unchanged"
 
-		sym = symbAllocIntConst(&hBF800000, FB_DATATYPE_UINT)
-		sym->var_.align = 16
+		sym = symbAllocIntConst(SSE_F32_NEGATIVE_ONE, FB_DATATYPE_UINT)
+		sym->var_.align = SSE_XMM_ALIGNMENT
 		tempVreg = irAllocVRVAR( FB_DATATYPE_UINT, NULL, sym, symbGetOfs( sym ) )
 		hPrepOperand( tempVreg, src, FB_DATATYPE_XMMWORD )
 		outp "andps xmm7" + COMMA + src         '' load -1.0f, kill if == 0.0f"
@@ -1983,20 +1774,29 @@ private sub hSINCOS_FAST_SSE _
 		byval iscos as integer _
 	) static
 
-	dim as integer reg(0 to 2), isFree(0 to 2), stackSize, i, stackPointer
-	dim as string dst, src, regName(0 to 2)
+	EMIT_REQUIRE_OPERAND( dvreg )
+	'' Two integer temporaries precede the scalar floating-point register.
+	const SINCOS_XMM = 2
+
+	'' Single-precision range reduction and the odd sine polynomial.
+	'' The linear coefficient shares the bit pattern of pi/2.
+	const SINCOS_PI_OVER_TWO = &h3FC90FDB
+	const SINCOS_TWO_OVER_PI = &h3F22F983
+	const SINCOS_ONE = &h3F800000
+	const SINCOS_SIN_C1 = &hBF255DE7
+	const SINCOS_SIN_C2 = &h3DA335E3
+	const SINCOS_SIN_C3 = &hBB996966
+
+	dim as integer reg(0 to SINCOS_XMM), isFree(0 to SINCOS_XMM), stackSize, i, stackPointer
+	dim as string dst, src, regName(0 to SINCOS_XMM)
 	dim as FBSYMBOL ptr sym_invSignBitMask, sym_one, sym_piOverTwo, sym_twoOverPI
 	dim as FBSYMBOL ptr sym_sin_c0, sym_sin_c1, sym_sin_c2, sym_sin_c3
 	dim as IRVREG ptr vReg_invSignBitMask, vReg_one, vReg_piOverTwo, vReg_twoOverPI
 	dim as IRVREG ptr vReg_sin_c0, vReg_sin_c1, vReg_sin_c2, vReg_sin_c3
 
-	hPrepOperand( dvreg, dst )
-
-	stackSize = 4       '' 4 bytes always needed
-
-	if( dvreg->regFamily = IR_REG_FPU_STACK ) then
-		stackSize += 4
-	end if
+	'' Offset zero holds the input sign. If the argument arrives on the
+	'' x87 stack, the transfer into the XMM register uses this slot first.
+	stackSize = X86_DWORD_BYTES
 
 	'' find a register
 	reg(0) = EMIT_REG_ECX
@@ -2028,52 +1828,54 @@ private sub hSINCOS_FAST_SSE _
 		end if
 	end if
 
-	reg(2) = hFindFreeReg( FB_DATACLASS_FPOINT )
-	if( reg(2) = INVALID ) then
-		reg(2) = EMIT_REG_FP0
-		isFree(2) = FALSE
+	reg(SINCOS_XMM) = hFindFreeReg( FB_DATACLASS_FPOINT )
+	if( reg(SINCOS_XMM) = INVALID ) then
+		reg(SINCOS_XMM) = EMIT_REG_FP0
+		isFree(SINCOS_XMM) = FALSE
 	else
-		isFree(2) = TRUE
+		isFree(SINCOS_XMM) = TRUE
 	end if
 
-	stackSize += (4 * (isFree(0) And 1))
-	stackSize += (4 * (isFree(1) And 1))
-	stackSize += (4 * (isFree(2) And 1))
+	'' Only live registers need to be saved. Match the spill and reload
+	'' loops below, including the low dword of the scalar XMM temporary.
+	for i = 0 to SINCOS_XMM
+		if( isFree(i) = FALSE ) then stackSize += X86_DWORD_BYTES
+	next
 
 	regName(0) = *hGetRegName( FB_DATATYPE_INTEGER, reg(0) )
 	regName(1) = *hGetRegName( FB_DATATYPE_INTEGER, reg(1) )
-	regName(2) = *hGetRegName( FB_DATATYPE_SINGLE, reg(2) )
+	regName(SINCOS_XMM) = *hGetRegName( FB_DATATYPE_SINGLE, reg(SINCOS_XMM) )
 
-	sym_invSignBitMask = symbAllocIntConst(&h7FFFFFFF, FB_DATATYPE_UINT)
-	sym_invSignBitMask->var_.align = 16
+	sym_invSignBitMask = symbAllocIntConst(SSE_F32_MAGNITUDE, FB_DATATYPE_UINT)
+	sym_invSignBitMask->var_.align = SSE_XMM_ALIGNMENT
 	vReg_invSignBitMask = irAllocVRVAR( FB_DATATYPE_UINT, NULL, sym_invSignBitMask, symbGetOfs( sym_invSignBitMask ) )
 
-	sym_piOverTwo = symbAllocIntConst(&h3FC90FDB, FB_DATATYPE_UINT)
-	sym_piOverTwo->var_.align = 16
+	sym_piOverTwo = symbAllocIntConst(SINCOS_PI_OVER_TWO, FB_DATATYPE_UINT)
+	sym_piOverTwo->var_.align = SSE_XMM_ALIGNMENT
 	vReg_piOverTwo = irAllocVRVAR( FB_DATATYPE_UINT, NULL, sym_piOverTwo, symbGetOfs( sym_piOverTwo ) )
 
-	sym_twoOverPI = symbAllocIntConst(&h3F22F983, FB_DATATYPE_UINT)
-	sym_twoOverPI->var_.align = 16
+	sym_twoOverPI = symbAllocIntConst(SINCOS_TWO_OVER_PI, FB_DATATYPE_UINT)
+	sym_twoOverPI->var_.align = SSE_XMM_ALIGNMENT
 	vReg_twoOverPI = irAllocVRVAR( FB_DATATYPE_UINT, NULL, sym_twoOverPI, symbGetOfs( sym_twoOverPI ) )
 
-	sym_one = symbAllocIntConst(&h3F800000, FB_DATATYPE_UINT)
-	sym_one->var_.align = 16
+	sym_one = symbAllocIntConst(SINCOS_ONE, FB_DATATYPE_UINT)
+	sym_one->var_.align = SSE_XMM_ALIGNMENT
 	vReg_one = irAllocVRVAR( FB_DATATYPE_UINT, NULL, sym_one, symbGetOfs( sym_one ) )
 
-	sym_sin_c0 = symbAllocIntConst(&h3FC90FDB, FB_DATATYPE_UINT)
-	sym_sin_c0->var_.align = 16
+	sym_sin_c0 = symbAllocIntConst(SINCOS_PI_OVER_TWO, FB_DATATYPE_UINT)
+	sym_sin_c0->var_.align = SSE_XMM_ALIGNMENT
 	vReg_sin_c0 = irAllocVRVAR( FB_DATATYPE_UINT, NULL, sym_sin_c0, symbGetOfs( sym_sin_c0 ) )
 
-	sym_sin_c1 = symbAllocIntConst(&hBF255DE7, FB_DATATYPE_UINT)
-	sym_sin_c1->var_.align = 16
+	sym_sin_c1 = symbAllocIntConst(SINCOS_SIN_C1, FB_DATATYPE_UINT)
+	sym_sin_c1->var_.align = SSE_XMM_ALIGNMENT
 	vReg_sin_c1 = irAllocVRVAR( FB_DATATYPE_UINT, NULL, sym_sin_c1, symbGetOfs( sym_sin_c1 ) )
 
-	sym_sin_c2 = symbAllocIntConst(&h3DA335E3, FB_DATATYPE_UINT)
-	sym_sin_c2->var_.align = 16
+	sym_sin_c2 = symbAllocIntConst(SINCOS_SIN_C2, FB_DATATYPE_UINT)
+	sym_sin_c2->var_.align = SSE_XMM_ALIGNMENT
 	vReg_sin_c2 = irAllocVRVAR( FB_DATATYPE_UINT, NULL, sym_sin_c2, symbGetOfs( sym_sin_c2 ) )
 
-	sym_sin_c3 = symbAllocIntConst(&hBB996966, FB_DATATYPE_UINT)
-	sym_sin_c3->var_.align = 16
+	sym_sin_c3 = symbAllocIntConst(SINCOS_SIN_C3, FB_DATATYPE_UINT)
+	sym_sin_c3->var_.align = SSE_XMM_ALIGNMENT
 	vReg_sin_c3 = irAllocVRVAR( FB_DATATYPE_UINT, NULL, sym_sin_c3, symbGetOfs( sym_sin_c3 ) )
 
 	hPrepOperand( dvreg, dst )
@@ -2085,15 +1887,15 @@ private sub hSINCOS_FAST_SSE _
 		outp "movss " + dst + COMMA + "dword ptr [esp]"
 	end if
 
-	stackPointer = 4
-	for i = 0 to 2
+	stackPointer = X86_DWORD_BYTES
+	for i = 0 to SINCOS_XMM
 		if( isFree(i) = FALSE ) then
-			if( i < 2 ) then
+			if( i < SINCOS_XMM ) then
 				outp "mov [esp+" + str(stackPointer) + "]" + COMMA + regName(i)
 			else
 				outp "movss [esp+" + str(stackPointer) + "]" + COMMA + regName(i)
 			end if
-			stackPointer += 4
+			stackPointer += X86_DWORD_BYTES
 		end if
 	next i
 
@@ -2122,19 +1924,19 @@ end if
 	hPrepOperand( vReg_one, src )
 	outp "movss xmm7" + COMMA + src
 	outp "mov       " + regName(1) + COMMA + regName(0)
-	outp "cvtsi2ss  " + regName(2) + COMMA + regName(0)
+	outp "cvtsi2ss  " + regName(SINCOS_XMM) + COMMA + regName(0)
 	outp "shl       " + regName(1) + COMMA + "30"
 	outp "not       " + regName(0)
 	outp "and       " + regName(1) + COMMA + "0x80000000"
 	outp "and       " + regName(0) + COMMA + "0x1"
-	outp "subss " + dst + COMMA + regName(2)
+	outp "subss " + dst + COMMA + regName(SINCOS_XMM)
 	outp "dec       " + regName(0)
 	outp "minss " + dst + COMMA + "xmm7"
-	outp "movd      " + regName(2) + COMMA + regName(0)
+	outp "movd      " + regName(SINCOS_XMM) + COMMA + regName(0)
 	outp "subss xmm7" + COMMA + dst
-	outp "andps xmm7" + COMMA + regName(2)
-	outp "andnps    " + regName(2) + COMMA + dst
-	outp "orps      xmm7" + COMMA + regName(2)
+	outp "andps xmm7" + COMMA + regName(SINCOS_XMM)
+	outp "andnps    " + regName(SINCOS_XMM) + COMMA + dst
+	outp "orps      xmm7" + COMMA + regName(SINCOS_XMM)
 if( iscos = FALSE ) then
 	outp "xor       " + regName(1) + COMMA + "[esp]"
 end if
@@ -2144,34 +1946,34 @@ end if
 
 	outp "or        " + regName(1) + COMMA + regName(0)
 
-	outp "movss " + regName(2) + COMMA + "xmm7"
+	outp "movss " + regName(SINCOS_XMM) + COMMA + "xmm7"
 
 	hPrepOperand( vReg_sin_c3, src )
 	outp "mulss xmm7" + COMMA + src
 
 	hPrepOperand( vReg_sin_c2, src )
 	outp "addss xmm7" + COMMA + src
-	outp "mulss xmm7" + COMMA + regName(2)
+	outp "mulss xmm7" + COMMA + regName(SINCOS_XMM)
 
 	outp "movd      " + dst + COMMA + regName(1)
 
 	hPrepOperand( vReg_sin_c1, src )
 	outp "addss xmm7" + COMMA + src
-	outp "mulss xmm7" + COMMA + regName(2)
+	outp "mulss xmm7" + COMMA + regName(SINCOS_XMM)
 
 	hPrepOperand( vReg_sin_c0, src )
 	outp "addss xmm7" + COMMA + src
 	outp "mulss " + dst + COMMA + "xmm7"
 
-	stackPointer = 4
-	for i = 0 to 2
+	stackPointer = X86_DWORD_BYTES
+	for i = 0 to SINCOS_XMM
 		if( isFree(i) = FALSE ) then
-			if( i < 2 ) then
+			if( i < SINCOS_XMM ) then
 				outp "mov " + regName(i) + COMMA + "[esp+" + str(stackPointer) + "]"
 			else
 				outp "movss " + regName(i) + COMMA + "[esp+" + str(stackPointer) + "]"
 			end if
-			stackPointer += 4
+			stackPointer += X86_DWORD_BYTES
 		end if
 	next i
 
@@ -2185,13 +1987,14 @@ private sub _emitSIN_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst
 	dim as integer ddsize
 
 	ddsize = typeGetSize( dvreg->dtype )
 
-	if( ( ddsize = 4 ) and ( env.clopt.fpmode = FB_FPMODE_FAST ) ) then
+	if( ( ddsize = X86_DWORD_BYTES ) and ( env.clopt.fpmode = FB_FPMODE_FAST ) ) then
 		hSINCOS_FAST_SSE dvreg, FALSE
 		exit sub
 	end if
@@ -2200,7 +2003,7 @@ private sub _emitSIN_SSE _
 
 	if( dvreg->regFamily = IR_REG_SSE ) then
 		outp "sub esp" + COMMA + str( ddsize )
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "movlpd qword ptr [esp]" + COMMA + dst
 			outp "fld qword ptr [esp]"
 		else
@@ -2215,7 +2018,7 @@ private sub _emitSIN_SSE _
 		outp "sub esp" + COMMA + str( ddsize )
 	end if
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "fstp qword ptr [esp]"
 		outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 	else
@@ -2233,6 +2036,7 @@ private sub _emitASIN_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst
 	dim as integer ddsize
@@ -2242,7 +2046,7 @@ private sub _emitASIN_SSE _
 
 	if( dvreg->regFamily = IR_REG_SSE ) then
 		outp "sub esp" + COMMA + str( ddsize )
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "movlpd qword ptr [esp]" + COMMA + dst
 			outp "fld qword ptr [esp]"
 		else
@@ -2263,7 +2067,7 @@ private sub _emitASIN_SSE _
 		outp "sub esp" + COMMA + str( ddsize )
 	end if
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "fstp qword ptr [esp]"
 		outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 	else
@@ -2281,13 +2085,14 @@ private sub _emitCOS_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst
 	dim as integer ddsize
 
 	ddsize = typeGetSize( dvreg->dtype )
 
-	if( ( ddsize = 4 ) and ( env.clopt.fpmode = FB_FPMODE_FAST ) ) then
+	if( ( ddsize = X86_DWORD_BYTES ) and ( env.clopt.fpmode = FB_FPMODE_FAST ) ) then
 		hSINCOS_FAST_SSE dvreg, TRUE
 		exit sub
 	end if
@@ -2296,7 +2101,7 @@ private sub _emitCOS_SSE _
 
 	if( dvreg->regFamily = IR_REG_SSE ) then
 		outp "sub esp" + COMMA + str( ddsize )
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "movlpd qword ptr [esp]" + COMMA + dst
 			outp "fld qword ptr [esp]"
 		else
@@ -2311,7 +2116,7 @@ private sub _emitCOS_SSE _
 		outp "sub esp" + COMMA + str( ddsize )
 	end if
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "fstp qword ptr [esp]"
 		outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 	else
@@ -2329,6 +2134,7 @@ private sub _emitACOS_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst
 	dim as integer ddsize
@@ -2338,7 +2144,7 @@ private sub _emitACOS_SSE _
 
 	if( dvreg->regFamily = IR_REG_SSE ) then
 		outp "sub esp" + COMMA + str( ddsize )
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "movlpd qword ptr [esp]" + COMMA + dst
 			outp "fld qword ptr [esp]"
 		else
@@ -2360,7 +2166,7 @@ private sub _emitACOS_SSE _
 		outp "sub esp" + COMMA + str( ddsize )
 	end if
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "fstp qword ptr [esp]"
 		outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 	else
@@ -2378,6 +2184,7 @@ private sub _emitTAN_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst
 	dim as integer ddsize
@@ -2387,7 +2194,7 @@ private sub _emitTAN_SSE _
 
 	if( dvreg->regFamily = IR_REG_SSE ) then
 		outp "sub esp" + COMMA + str( ddsize )
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "movlpd qword ptr [esp]" + COMMA + dst
 			outp "fld qword ptr [esp]"
 		else
@@ -2403,7 +2210,7 @@ private sub _emitTAN_SSE _
 		outp "sub esp" + COMMA + str( ddsize )
 	end if
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "fstp qword ptr [esp]"
 		outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 	else
@@ -2421,6 +2228,7 @@ private sub _emitATAN_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst
 	dim as integer ddsize
@@ -2430,7 +2238,7 @@ private sub _emitATAN_SSE _
 
 	if( dvreg->regFamily = IR_REG_SSE ) then
 		outp "sub esp" + COMMA + str( ddsize )
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "movlpd qword ptr [esp]" + COMMA + dst
 			outp "fld qword ptr [esp]"
 		else
@@ -2446,7 +2254,7 @@ private sub _emitATAN_SSE _
 		outp "sub esp" + COMMA + str( ddsize )
 	end if
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "fstp qword ptr [esp]"
 		outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 	else
@@ -2464,6 +2272,7 @@ private sub _emitSQRT_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst
 	dim as integer ddsize
@@ -2473,7 +2282,7 @@ private sub _emitSQRT_SSE _
 
 	if( dvreg->regFamily = IR_REG_FPU_STACK ) then
 		outp "sub esp" + COMMA + str( ddsize )
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "fstp qword ptr [esp]"
 			outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 		else
@@ -2482,7 +2291,7 @@ private sub _emitSQRT_SSE _
 		end if
 	end if
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "sqrtsd " + dst + COMMA + dst
 	else
 		outp "sqrtss " + dst + COMMA + dst
@@ -2501,6 +2310,7 @@ private sub _emitRSQRT_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst
 	dim as integer ddsize
@@ -2510,7 +2320,7 @@ private sub _emitRSQRT_SSE _
 
 	if( dvreg->regFamily = IR_REG_FPU_STACK ) then
 		outp "sub esp" + COMMA + str( ddsize )
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "fstp qword ptr [esp]"
 			outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 		else
@@ -2519,7 +2329,7 @@ private sub _emitRSQRT_SSE _
 		end if
 	end if
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "rsqrtsd " + dst + COMMA + dst
 	else
 		outp "rsqrtss " + dst + COMMA + dst
@@ -2538,6 +2348,7 @@ private sub _emitRCP_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst
 	dim as integer ddsize
@@ -2547,7 +2358,7 @@ private sub _emitRCP_SSE _
 
 	if( dvreg->regFamily = IR_REG_FPU_STACK ) then
 		outp "sub esp" + COMMA + str( ddsize )
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "fstp qword ptr [esp]"
 			outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 		else
@@ -2556,7 +2367,7 @@ private sub _emitRCP_SSE _
 		end if
 	end if
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "rcpsd " + dst + COMMA + dst
 	else
 		outp "rcpss " + dst + COMMA + dst
@@ -2575,6 +2386,7 @@ private sub _emitLOG_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	'' log( x ) = log2( x ) / log2( e ).
 
@@ -2586,7 +2398,7 @@ private sub _emitLOG_SSE _
 
 	if( dvreg->regFamily = IR_REG_SSE ) then
 		outp "sub esp" + COMMA + str( ddsize )
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "movlpd qword ptr [esp]" + COMMA + dst
 			outp "fld qword ptr [esp]"
 		else
@@ -2604,7 +2416,7 @@ private sub _emitLOG_SSE _
 		outp "sub esp" + COMMA + str( ddsize )
 	end if
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "fstp qword ptr [esp]"
 		outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 	else
@@ -2622,6 +2434,7 @@ private sub _emitEXP_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst
 	dim as integer ddsize
@@ -2631,7 +2444,7 @@ private sub _emitEXP_SSE _
 
 	if( dvreg->regFamily = IR_REG_SSE ) then
 		outp "sub esp" + COMMA + str( ddsize )
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "movlpd qword ptr [esp]" + COMMA + dst
 			outp "fld qword ptr [esp]"
 		else
@@ -2659,7 +2472,7 @@ private sub _emitEXP_SSE _
 		outp "sub esp" + COMMA + str( ddsize )
 	end if
 
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "fstp qword ptr [esp]"
 		outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 	else
@@ -2677,6 +2490,7 @@ private sub _emitFLOOR_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst, neg1, suffix
 	dim as integer ddsize
@@ -2684,16 +2498,16 @@ private sub _emitFLOOR_SSE _
 	dim as IRVREG ptr vreg
 
 	ddsize = typeGetSize( dvreg->dtype )
-	if( ddsize > 4 ) then
-		sym = symbAllocIntConst(&hBFF0000000000000, FB_DATATYPE_ULONGINT)
+	if( ddsize > X86_DWORD_BYTES ) then
+		sym = symbAllocIntConst(SSE_F64_NEGATIVE_ONE, FB_DATATYPE_ULONGINT)
 		vreg = irAllocVRVAR( FB_DATATYPE_ULONGINT, NULL, sym, symbGetOfs( sym ) )
 		suffix = "d "
 	else
-		sym = symbAllocIntConst(&hBF800000, FB_DATATYPE_UINT)
+		sym = symbAllocIntConst(SSE_F32_NEGATIVE_ONE, FB_DATATYPE_UINT)
 		vreg = irAllocVRVAR( FB_DATATYPE_UINT, NULL, sym, symbGetOfs( sym ) )
 		suffix = "s "
 	end if
-	sym->var_.align = 16
+	sym->var_.align = SSE_XMM_ALIGNMENT
 
 	hPrepOperand( dvreg, dst )
 	hPrepOperand( vreg, neg1, FB_DATATYPE_XMMWORD )
@@ -2701,7 +2515,7 @@ private sub _emitFLOOR_SSE _
 	outp "sub esp, 8"
 
 	if( dvreg->regFamily = IR_REG_SSE ) then
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "movlpd qword ptr [esp]" + COMMA + dst
 			outp "fld qword ptr [esp]"
 		else
@@ -2710,7 +2524,7 @@ private sub _emitFLOOR_SSE _
 		end if
 		outp "movap" + suffix + "xmm7" + COMMA + dst
 	else
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "fst qword ptr [esp]"
 			outp "movlpd xmm7, qword ptr [esp]"
 		else
@@ -2739,6 +2553,7 @@ private sub _emitFIX_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	'' dst = floor( abs( dst ) ) * sng( dst )
 
@@ -2748,35 +2563,35 @@ private sub _emitFIX_SSE _
 	dim as IRVREG ptr neg1_vreg, absval_vreg
 
 	ddsize = typeGetSize( dvreg->dtype )
-	if( ddsize > 4 ) then
-		neg1_sym = symbAllocIntConst(&hBFF0000000000000, FB_DATATYPE_ULONGINT)
+	if( ddsize > X86_DWORD_BYTES ) then
+		neg1_sym = symbAllocIntConst(SSE_F64_NEGATIVE_ONE, FB_DATATYPE_ULONGINT)
 		neg1_vreg = irAllocVRVAR( FB_DATATYPE_ULONGINT, NULL, neg1_sym, symbGetOfs( neg1_sym ) )
 
-		absval_sym = symbAllocIntConst(&h8000000000000000, FB_DATATYPE_ULONGINT)
+		absval_sym = symbAllocIntConst(SSE_F64_SIGN_BIT, FB_DATATYPE_ULONGINT)
 		absval_vreg = irAllocVRVAR( FB_DATATYPE_ULONGINT, NULL, absval_sym, symbGetOfs( absval_sym ) )
 
 		suffix = "d "
 	else
-		neg1_sym = symbAllocIntConst(&hBF800000, FB_DATATYPE_UINT)
+		neg1_sym = symbAllocIntConst(SSE_F32_NEGATIVE_ONE, FB_DATATYPE_UINT)
 		neg1_vreg = irAllocVRVAR( FB_DATATYPE_UINT, NULL, neg1_sym, symbGetOfs( neg1_sym ) )
 
-		absval_sym = symbAllocIntConst(&h80000000, FB_DATATYPE_UINT)
+		absval_sym = symbAllocIntConst(SSE_F32_SIGN_BIT, FB_DATATYPE_UINT)
 		absval_vreg = irAllocVRVAR( FB_DATATYPE_UINT, NULL, absval_sym, symbGetOfs( absval_sym ) )
 
 		suffix = "s "
 	end if
 
-	neg1_sym->var_.align = 16
-	absval_sym->var_.align = 16
+	neg1_sym->var_.align = SSE_XMM_ALIGNMENT
+	absval_sym->var_.align = SSE_XMM_ALIGNMENT
 
 	hPrepOperand( dvreg, dst )
 	hPrepOperand( neg1_vreg, neg1, FB_DATATYPE_XMMWORD )
 	hPrepOperand( absval_vreg, absval, FB_DATATYPE_XMMWORD )
 
-	outp "sub esp" + COMMA + str( ddsize + 8 )
+	outp "sub esp" + COMMA + str( ddsize + X86_QWORD_BYTES )
 
 	if( dvreg->regFamily = IR_REG_SSE ) then
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "movlpd qword ptr [esp]" + COMMA + dst
 			outp "fld qword ptr [esp]"
 		else
@@ -2784,7 +2599,7 @@ private sub _emitFIX_SSE _
 			outp "fld dword ptr [esp]"
 		end if
 	else
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "fst qword ptr [esp]"
 			outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 		else
@@ -2794,7 +2609,7 @@ private sub _emitFIX_SSE _
 	end if
 
 	outp "xorp" + suffix + "xmm7, xmm7"
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "movlpd [esp+8], xmm7"                         '' 0.0
 	else
 		outp "movss [esp+8], xmm7"                          '' 0.0
@@ -2812,7 +2627,7 @@ private sub _emitFIX_SSE _
 	outp "cmplts" + suffix + dst + COMMA + "[esp+8]"
 	outp "andp" + suffix + dst + COMMA + "xmm7"             '' difference < 0 ? +/- 1.0 : 0.0
 	outp "adds" + suffix + dst + COMMA + "[esp]"                '' round(f) +/- 1
-	outp "add esp" + COMMA + str( ddsize + 8 )
+	outp "add esp" + COMMA + str( ddsize + X86_QWORD_BYTES )
 
 end sub
 
@@ -2823,6 +2638,7 @@ private sub _emitFRAC_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	'' dst = dst - fix( dst )
 
@@ -2832,34 +2648,34 @@ private sub _emitFRAC_SSE _
 	dim as IRVREG ptr neg1_vreg, absval_vreg
 
 	ddsize = typeGetSize( dvreg->dtype )
-	if( ddsize > 4 ) then
-		neg1_sym = symbAllocIntConst(&hBFF0000000000000, FB_DATATYPE_ULONGINT)
+	if( ddsize > X86_DWORD_BYTES ) then
+		neg1_sym = symbAllocIntConst(SSE_F64_NEGATIVE_ONE, FB_DATATYPE_ULONGINT)
 		neg1_vreg = irAllocVRVAR( FB_DATATYPE_ULONGINT, NULL, neg1_sym, symbGetOfs( neg1_sym ) )
 
-		absval_sym = symbAllocIntConst(&h8000000000000000, FB_DATATYPE_ULONGINT)
+		absval_sym = symbAllocIntConst(SSE_F64_SIGN_BIT, FB_DATATYPE_ULONGINT)
 		absval_vreg = irAllocVRVAR( FB_DATATYPE_ULONGINT, NULL, absval_sym, symbGetOfs( absval_sym ) )
 
 		suffix = "d "
 	else
-		neg1_sym = symbAllocIntConst(&hBF800000, FB_DATATYPE_UINT)
+		neg1_sym = symbAllocIntConst(SSE_F32_NEGATIVE_ONE, FB_DATATYPE_UINT)
 		neg1_vreg = irAllocVRVAR( FB_DATATYPE_UINT, NULL, neg1_sym, symbGetOfs( neg1_sym ) )
 
-		absval_sym = symbAllocIntConst(&h80000000, FB_DATATYPE_UINT)
+		absval_sym = symbAllocIntConst(SSE_F32_SIGN_BIT, FB_DATATYPE_UINT)
 		absval_vreg = irAllocVRVAR( FB_DATATYPE_UINT, NULL, absval_sym, symbGetOfs( absval_sym ) )
 
 		suffix = "s "
 	end if
-	neg1_sym->var_.align = 16
-	absval_sym->var_.align = 16
+	neg1_sym->var_.align = SSE_XMM_ALIGNMENT
+	absval_sym->var_.align = SSE_XMM_ALIGNMENT
 
 	hPrepOperand( dvreg, dst )
 	hPrepOperand( neg1_vreg, neg1, FB_DATATYPE_XMMWORD )
 	hPrepOperand( absval_vreg, absval, FB_DATATYPE_XMMWORD )
 
-	outp "sub esp" + COMMA + str( ddsize+8 )
+	outp "sub esp" + COMMA + str( ddsize+X86_QWORD_BYTES )
 
 	if( dvreg->regFamily = IR_REG_SSE ) then
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "movlpd qword ptr [esp]" + COMMA + dst
 			outp "fld qword ptr [esp]"
 		else
@@ -2867,7 +2683,7 @@ private sub _emitFRAC_SSE _
 			outp "fld dword ptr [esp]"
 		end if
 	else
-		if( ddsize > 4 ) then
+		if( ddsize > X86_DWORD_BYTES ) then
 			outp "fst qword ptr [esp]"
 			outp "movlpd " + dst + COMMA + "qword ptr [esp]"
 		else
@@ -2877,7 +2693,7 @@ private sub _emitFRAC_SSE _
 	end if
 
 	outp "xorp" + suffix + "xmm7, xmm7"
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "shufpd " + dst + COMMA + dst + COMMA + "0"
 		outp "movlpd [esp+8], xmm7"                         '' 0.0
 	else
@@ -2896,14 +2712,14 @@ private sub _emitFRAC_SSE _
 	'' difference < 0 ? 1 : 0
 	outp "cmplts" + suffix + dst + COMMA + "[esp+8]"
 	outp "andp" + suffix + "xmm7" + COMMA + dst             '' difference < 0 ? +/- 1.0 : 0.0
-	if( ddsize > 4 ) then
+	if( ddsize > X86_DWORD_BYTES ) then
 		outp "shufpd " + dst + COMMA + dst + COMMA + "1"    '' restore dst
 	else
 		outp "movhlps " + dst + COMMA + dst                 '' restore dst
 	end if
 	outp "adds" + suffix + "xmm7" + COMMA + "[esp]"         '' round(f) +/- 1
 	outp "subs" + suffix + dst + COMMA + "xmm7"             '' dst - fix(dst)
-	outp "add esp" + COMMA + str( ddsize+8 )
+	outp "add esp" + COMMA + str( ddsize+X86_QWORD_BYTES )
 
 end sub
 
@@ -2921,6 +2737,7 @@ private sub _emitPUSHF_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_STKCB )
+	EMIT_REQUIRE_OPERAND( svreg )
 
 	dim src as string, sdsize as integer
 	dim ostr as string
@@ -2934,7 +2751,7 @@ private sub _emitPUSHF_SSE _
 			ostr = "push " + src
 			outp ostr
 		else
-			hPrepOperand( svreg, src, FB_DATATYPE_INTEGER, 4 )
+			hPrepOperand( svreg, src, FB_DATATYPE_INTEGER, X86_DWORD_BYTES )
 			ostr = "push " + src
 			outp ostr
 
@@ -2953,7 +2770,7 @@ private sub _emitPUSHF_SSE _
 			exit sub
 		end if
 
-		if( sdsize > 4 ) then
+		if( sdsize > X86_DWORD_BYTES ) then
 			ostr = "movlpd "
 		else
 			ostr = "movss "
@@ -2972,6 +2789,7 @@ private sub _emitPOPF_SSE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_STKCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst, ostr
 	dim as integer dsize
@@ -2989,12 +2807,12 @@ private sub _emitPOPF_SSE _
 			ostr = "pop " + dst
 			outp ostr
 
-			hPrepOperand( dvreg, dst, FB_DATATYPE_INTEGER, 4 )
+			hPrepOperand( dvreg, dst, FB_DATATYPE_INTEGER, X86_DWORD_BYTES )
 			ostr = "pop " + dst
 			outp ostr
 		end if
 	else
-		if( dsize > 4 ) then
+		if( dsize > X86_DWORD_BYTES ) then
 			ostr = "movlpd "
 		else
 			ostr = "movss "
@@ -3017,6 +2835,11 @@ function _init_opFnTB_SSE _
 	( _
 		byval _opFnTB_SSE as EMIT_OPCB ptr _
 	) as integer
+
+	if( _opFnTB_SSE = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return FALSE
+	end if
 
 	'' load
 	_opFnTB_SSE[EMIT_OP_LOADF2I].bop = @_emitLOADF2I_SSE
@@ -3081,7 +2904,7 @@ function _init_opFnTB_SSE _
 	_opFnTB_SSE[EMIT_OP_PUSHF].stk = @_emitPUSHF_SSE
 	_opFnTB_SSE[EMIT_OP_POPF].stk = @_emitPOPF_SSE
 
-	function = TRUE
+	return TRUE
 end function
 
 '' end of backend/x86/emit_SSE.bas

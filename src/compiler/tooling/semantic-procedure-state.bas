@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - procedure runtime state
 '' File: tooling/semantic-procedure-state.bas
+'' The module owns the count of handler and GOSUB observations. Reset it
+'' between translations, after the last procedure.
 '' Purpose: Retain hidden error-handler and GOSUB relationships before teardown.
 '' Responsibilities: Actual procedure/storage/target IDs and bounded action receipts.
 '' This file intentionally does NOT contain: runtime state changes or flow inference.
@@ -45,7 +47,7 @@ sub fbSemanticModelProcedureState( byval proc as FBSYMBOL ptr, byref kind as con
 		fbSemanticModelFailAt("unknown procedure state action")
 		exit sub
 	end select
-	if( mode <> "none" and mode <> "call-ret" and mode <> "setjmp" ) then
+	if( mode <> "none" andalso mode <> "call-ret" andalso mode <> "setjmp" ) then
 		fbSemanticModelFailAt("unknown procedure state implementation")
 		exit sub
 	end if

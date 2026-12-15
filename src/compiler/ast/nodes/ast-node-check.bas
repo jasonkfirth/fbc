@@ -46,8 +46,18 @@ function astNewBOUNDCHK _
 
 	dim as ASTNODE ptr n = any, arrayexpr = NULL
 
+	'' The parser transfers the index and both bounds to this node.
+	'' A dimension check supplies neither bound.
+	if( (l = NULL) orelse (sym = NULL) orelse ((lb = NULL) xor (ub = NULL)) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		astDelTree( l )
+		astDelTree( lb )
+		astDelTree( ub )
+		return NULL
+	end if
+
 	'' no lower / upper bound? then it's a dimensions check
-	if( lb = NULL andalso ub = NULL ) then
+	if( (lb = NULL) andalso (ub = NULL) ) then
 		'' Field? don't check dimension at runtime because
 		'' dimension mismatch should have been caught
 		'' at compile time
@@ -58,25 +68,28 @@ function astNewBOUNDCHK _
 		end if
 
 	else
-		'' If one of lbound/ubound is CONST, the other should be too -- either
-		'' both are known at compile-time, or neither is.
-		assert( astIsCONST( lb ) = astIsCONST( ub ) )
+		'' Partial folding would replace a runtime limit with a constant.
+		if( astIsCONST( lb ) <> astIsCONST( ub ) ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			astDelTree( l )
+			astDelTree( lb )
+			astDelTree( ub )
+			return NULL
+		end if
 
 		'' CONST l/ubound?
 		if( astIsCONST( lb ) ) then
 			'' CONST index?
 			if( astIsCONST( l ) ) then
-				'' i < lbound?
-				if( astConstGetInt( l ) < astConstGetInt( lb ) ) then
-					return NULL
-				end if
-				'' i > ubound?
-				if( astConstGetInt( l ) > astConstGetInt( ub ) ) then
-					return NULL
-				end if
-
+				var out_of_bounds = (astConstGetInt( l ) < astConstGetInt( lb )) or _
+				                     (astConstGetInt( l ) > astConstGetInt( ub ))
 				astDelNode( lb )
 				astDelNode( ub )
+				if( out_of_bounds ) then
+					'' The caller replaces the rejected index during recovery.
+					astDelNode( l )
+					return NULL
+				end if
 				return l
 			end if
 
@@ -90,7 +103,6 @@ function astNewBOUNDCHK _
 
 	'' alloc new node
 	n = astNewNode( AST_NODECLASS_BOUNDCHK, l->dtype, l->subtype )
-	function = n
 
 	n->l = l
 
@@ -100,29 +112,29 @@ function astNewBOUNDCHK _
 	'' would spill used regs only if it was called, causing wrong
 	'' assumptions after the branches
 	n->r = rtlArrayBoundsCheck( astNewVAR( n->sym ), arrayexpr, lb, ub, linenum, filename, sym->id.name )
-
+	return n
 end function
 
 '':::::
 function astLoadBOUNDCHK _
 	( _
-		byval n as ASTNODE ptr _
+		byref n as ASTNODE _
 	) as IRVREG ptr
 
 	dim as ASTNODE ptr l = any, r = any, t = any
 	dim as FBSYMBOL ptr label = any
 	dim as IRVREG ptr vr = any
 
-	l = n->l
-	r = n->r
+	l = n.l
+	r = n.r
 
-	if( (l = NULL) or (r = NULL) ) then
+	if( (l = NULL) orelse (r = NULL) ) then
 		return NULL
 	end if
 
 	'' assign to a temp, can't reuse the same vreg or registers could
 	'' be spilled as IR can't handle inter-blocks
-	t = astNewASSIGN( astNewVAR( n->sym ), l, AST_OPOPT_ISINI )
+	t = astNewASSIGN( astNewVAR( n.sym ), l, AST_OPOPT_ISINI )
 	astLoad( t )
 	astDelNode( t )
 
@@ -144,9 +156,10 @@ function astLoadBOUNDCHK _
 
 	''
 	'' re-load, see above
-	t = astNewVAR( n->sym )
-	function = astLoad( t )
+	t = astNewVAR( n.sym )
+	vr = astLoad( t )
 	astDelNode( t )
+	return vr
 
 end function
 
@@ -176,6 +189,7 @@ function astNewPTRCHK _
 	dim as FBSYMBOL ptr subtype = any
 
 	'' constant? don't break OffsetOf() when used with Const's..
+	if( l = NULL ) then return NULL
 	if( l->class = AST_NODECLASS_CONST ) then
 		return l
 	end if
@@ -184,7 +198,6 @@ function astNewPTRCHK _
 	dtype = astGetFullType( l )
 	subtype = l->subtype
 	n = astNewNode( AST_NODECLASS_PTRCHK, dtype, subtype )
-	function = n
 
 	n->l = l
 
@@ -192,23 +205,23 @@ function astNewPTRCHK _
 
 	'' check must be done using a function, see bounds checking
 	n->r = rtlNullPtrCheck( astNewVAR( n->sym ), linenum, filename )
-
+	return n
 end function
 
 '':::::
 function astLoadPTRCHK _
 	( _
-		byval n as ASTNODE ptr _
+		byref n as ASTNODE _
 	) as IRVREG ptr
 
 	dim as ASTNODE ptr l = any, r = any, t = any
 	dim as FBSYMBOL ptr label = any
 	dim as IRVREG ptr vr = any
 
-	l = n->l
-	r = n->r
+	l = n.l
+	r = n.r
 
-	if( (l = NULL) or (r = NULL) ) then
+	if( (l = NULL) orelse (r = NULL) ) then
 		return NULL
 	end if
 
@@ -216,7 +229,7 @@ function astLoadPTRCHK _
 	'' be spilled as IR can't handle inter-blocks.
 	'' And don't generate pointer warnings for this internal assignment; as
 	'' in the case where datatypes differ by mangle modifier only.
-	t = astNewASSIGN( astNewVAR( n->sym ), l, AST_OPOPT_ISINI or AST_OPOPT_DONTCHKPTR )
+	t = astNewASSIGN( astNewVAR( n.sym ), l, AST_OPOPT_ISINI or AST_OPOPT_DONTCHKPTR )
 	astLoad( t )
 	astDelNode( t )
 
@@ -238,9 +251,10 @@ function astLoadPTRCHK _
 	end if
 
 	'' re-load, see above
-	t = astNewVAR( n->sym )
-	function = astLoad( t )
+	t = astNewVAR( n.sym )
+	vr = astLoad( t )
 	astDelNode( t )
+	return vr
 
 end function
 

@@ -36,7 +36,10 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/types.h>
+#include <sys/stat.h>
 #include <sys/ioctl.h>
+#include <time.h>
 #include <unistd.h>
 
 #if defined(HOST_LINUX)
@@ -69,12 +72,14 @@ typedef struct FB_JOYDEV_EVENT_ {
 
 typedef struct FB_JOYDEV_DEVICE_ {
 	int fd;
+	dev_t device_number;
 	float axis[FB_JOYDEV_MAX_AXES];
 	uint32_t buttons;
 } FB_JOYDEV_DEVICE;
 
 static FB_JOYDEV_DEVICE fb_joydev[FB_JOYDEV_MAX_DEVICES];
 static int fb_joydev_inited;
+static time_t fb_joydev_last_scan;
 
 static void fb_joydev_clear_outputs(ssize_t *buttons,
 									float *a1, float *a2,
@@ -113,17 +118,24 @@ static float fb_joydev_normalize_axis(short value)
 
 static void fb_joydev_close(FB_JOYDEV_DEVICE *joy)
 {
+	int axis;
+
 	if (joy->fd >= 0)
 		close(joy->fd);
 
 	joy->fd = -1;
+	joy->device_number = (dev_t)0;
 	joy->buttons = 0;
+	for (axis = 0; axis < FB_JOYDEV_MAX_AXES; ++axis)
+		joy->axis[axis] = -1000.0f;
 }
 
 static int fb_joydev_open_path(FB_JOYDEV_DEVICE *joy, const char *prefix, int index)
 {
 	char device_name[32];
+	struct stat status;
 	unsigned int version;
+	int i;
 
 	if (snprintf(device_name, sizeof(device_name), "%s%d", prefix, index) >=
 		(int)sizeof(device_name))
@@ -132,6 +144,18 @@ static int fb_joydev_open_path(FB_JOYDEV_DEVICE *joy, const char *prefix, int in
 	joy->fd = open(device_name, O_RDONLY | O_NONBLOCK);
 	if (joy->fd < 0)
 		return FALSE;
+	if (fstat(joy->fd, &status) != 0) {
+		fb_joydev_close(joy);
+		return FALSE;
+	}
+	for (i = 0; i < FB_JOYDEV_MAX_DEVICES; ++i) {
+		if ((&fb_joydev[i] != joy) && (fb_joydev[i].fd >= 0) &&
+			(fb_joydev[i].device_number == status.st_rdev)) {
+			fb_joydev_close(joy);
+			return FALSE;
+		}
+	}
+	joy->device_number = status.st_rdev;
 
 	version = 0;
 	if ((ioctl(joy->fd, FB_JOYDEV_IOCTL_COMMAND(FB_JOYDEV_GET_VERSION), &version) < 0) ||
@@ -143,7 +167,7 @@ static int fb_joydev_open_path(FB_JOYDEV_DEVICE *joy, const char *prefix, int in
 	return TRUE;
 }
 
-static void fb_joydev_init(void)
+static void fb_joydev_scan(void)
 {
 	static const char *const device_path[] = {
 		"/dev/input/js",
@@ -151,10 +175,34 @@ static void fb_joydev_init(void)
 		NULL
 	};
 	FB_JOYDEV_DEVICE *joy;
-	int count;
 	int i;
 	int j;
 	int axis;
+
+	for (i = 0; device_path[i] != NULL; ++i) {
+		for (j = 0; j < FB_JOYDEV_MAX_DEVICES; ++j) {
+			int slot;
+
+			for (slot = 0; slot < FB_JOYDEV_MAX_DEVICES; ++slot) {
+				if (fb_joydev[slot].fd < 0)
+					break;
+			}
+			if (slot >= FB_JOYDEV_MAX_DEVICES)
+				return;
+			joy = &fb_joydev[slot];
+			if (!fb_joydev_open_path(joy, device_path[i], j))
+				continue;
+
+			for (axis = 0; axis < FB_JOYDEV_MAX_AXES; ++axis)
+				joy->axis[axis] = -1000.0f;
+
+		}
+	}
+}
+
+static void fb_joydev_init(void)
+{
+	int i;
 
 	if (fb_joydev_inited)
 		return;
@@ -163,22 +211,9 @@ static void fb_joydev_init(void)
 	for (i = 0; i < FB_JOYDEV_MAX_DEVICES; ++i)
 		fb_joydev[i].fd = -1;
 
-	count = 0;
-	for (i = 0; (device_path[i] != NULL) && (count < FB_JOYDEV_MAX_DEVICES); ++i) {
-		for (j = 0; (j < FB_JOYDEV_MAX_DEVICES) &&
-					(count < FB_JOYDEV_MAX_DEVICES); ++j) {
-			joy = &fb_joydev[count];
-			if (!fb_joydev_open_path(joy, device_path[i], j))
-				continue;
-
-			for (axis = 0; axis < FB_JOYDEV_MAX_AXES; ++axis)
-				joy->axis[axis] = -1000.0f;
-
-			++count;
-		}
-	}
-
 	fb_joydev_inited = TRUE;
+	fb_joydev_scan();
+	fb_joydev_last_scan = time(NULL);
 }
 
 static int fb_joydev_poll(FB_JOYDEV_DEVICE *joy)
@@ -208,13 +243,35 @@ static int fb_joydev_poll(FB_JOYDEV_DEVICE *joy)
 		}
 	}
 
-	if ((bytes < 0) &&
-		((errno == ENODEV) || (errno == ENXIO) || (errno == EIO))) {
+	if ((bytes == 0) || ((bytes < 0) &&
+		((errno == ENODEV) || (errno == ENXIO) || (errno == EIO)))) {
 		fb_joydev_close(joy);
 		return FALSE;
 	}
 
 	return TRUE;
+}
+
+static void fb_joydev_rescan(void)
+{
+	time_t now = time(NULL);
+	int i;
+
+	if (now == (time_t)-1)
+		return;
+
+	/* Missing slots need discovery, but not a filesystem scan on every call. */
+	if ((fb_joydev_last_scan != (time_t)-1) &&
+		(now >= fb_joydev_last_scan) &&
+		((now - fb_joydev_last_scan) < 1))
+		return;
+
+	fb_joydev_last_scan = now;
+	for (i = 0; i < FB_JOYDEV_MAX_DEVICES; ++i) {
+		if (fb_joydev[i].fd >= 0)
+			(void)fb_joydev_poll(&fb_joydev[i]);
+	}
+	fb_joydev_scan();
 }
 
 FBCALL int fb_GfxGetJoystick(int id,
@@ -236,6 +293,7 @@ FBCALL int fb_GfxGetJoystick(int id,
 	}
 
 	fb_joydev_init();
+	fb_joydev_rescan();
 
 	joy = &fb_joydev[id];
 	if (joy->fd < 0) {

@@ -29,6 +29,7 @@
 #include once "core/fb.bi"
 #include once "core/fbint.bi"
 #include once "lexer/lex.bi"
+#include once "support/utf8.bi"
 #include once "tooling/semantic-comments.bi"
 #include once "preprocessor/pp.bi"
 #include once "parser/parser.bi"
@@ -119,21 +120,21 @@ sub lexProbeBegin _
 		byref probe as LEX_PROBE_CTX _
 	)
 
-	dim as LEX_TKCTX ptr parent = lex.ctx
+	dim byref parent as LEX_TKCTX = *lex.ctx
 	dim as integer i
 
-	probe.parent = parent
+	probe.parent = @parent
 	probe.insidemacro = lex.insidemacro
 	probe.hostfilepos = seek( env.inf.num )
 	probe.defptr_offset = -1
 	probe.defptrw_offset = -1
 
-	probe.ctx = *parent
+	probe.ctx = parent
 	probe.ctx.semantic_probe = TRUE
 
 	'' Point the circular token list into the probe's own storage.
-	probe.ctx.head = @probe.ctx.tokenTB( parent->head - @parent->tokenTB( 0 ) )
-	probe.ctx.tail = @probe.ctx.tokenTB( parent->tail - @parent->tokenTB( 0 ) )
+	probe.ctx.head = @probe.ctx.tokenTB( parent.head - @parent.tokenTB( 0 ) )
+	probe.ctx.tail = @probe.ctx.tokenTB( parent.tail - @parent.tokenTB( 0 ) )
 	for i = 0 to FB_LEX_MAXK - 1
 		probe.ctx.tokenTB( i ).next = @probe.ctx.tokenTB( i + 1 )
 	next
@@ -143,47 +144,47 @@ sub lexProbeBegin _
 	'' pointers share a union, so only the pointer matching the file format may
 	'' be adjusted.
 	if( env.inf.format = FBFILE_FORMAT_ASCII ) then
-		if( parent->buffptr <> NULL ) then
-			probe.ctx.buffptr = @probe.ctx.buff + (parent->buffptr - @parent->buff)
+		if( parent.buffptr <> NULL ) then
+			probe.ctx.buffptr = @probe.ctx.buff + (parent.buffptr - @parent.buff)
 		end if
 	else
-		if( parent->buffptrw <> NULL ) then
-			probe.ctx.buffptrw = @probe.ctx.buffw + (parent->buffptrw - @parent->buffw)
+		if( parent.buffptrw <> NULL ) then
+			probe.ctx.buffptrw = @probe.ctx.buffw + (parent.buffptrw - @parent.buffw)
 		end if
 	end if
 
 	'' Copy the dynamic source line instead of sharing its allocation.
 	DZstrZero( probe.ctx.currline )
-	if( parent->currline.data <> NULL ) then
-		DZstrAssign( probe.ctx.currline, parent->currline.data )
+	if( parent.currline.data <> NULL ) then
+		DZstrAssign( probe.ctx.currline, parent.currline.data )
 	end if
 
 	'' Copy the active preprocessor definition buffer and retain its offset.
 	if( env.inf.format = FBFILE_FORMAT_ASCII ) then
-		if( parent->defptr <> NULL ) and (parent->deftext.data <> NULL) then
-			probe.defptr_offset = parent->defptr - parent->deftext.data
+		if( parent.defptr <> NULL ) andalso (parent.deftext.data <> NULL) then
+			probe.defptr_offset = parent.defptr - parent.deftext.data
 		end if
 		DZstrZero( probe.ctx.deftext )
-		if( parent->deftext.data <> NULL ) then
-			DZstrAssign( probe.ctx.deftext, parent->deftext.data )
+		if( parent.deftext.data <> NULL ) then
+			DZstrAssign( probe.ctx.deftext, parent.deftext.data )
 		end if
 		if( probe.defptr_offset >= 0 ) then
 			probe.ctx.defptr = probe.ctx.deftext.data + probe.defptr_offset
 		else
-			probe.ctx.defptr = parent->defptr
+			probe.ctx.defptr = parent.defptr
 		end if
 	else
-		if( parent->defptrw <> NULL ) and (parent->deftextw.data <> NULL) then
-			probe.defptrw_offset = parent->defptrw - parent->deftextw.data
+		if( parent.defptrw <> NULL ) andalso (parent.deftextw.data <> NULL) then
+			probe.defptrw_offset = parent.defptrw - parent.deftextw.data
 		end if
 		DWstrZero( probe.ctx.deftextw )
-		if( parent->deftextw.data <> NULL ) then
-			DWstrAssign( probe.ctx.deftextw, parent->deftextw.data )
+		if( parent.deftextw.data <> NULL ) then
+			DWstrAssign( probe.ctx.deftextw, parent.deftextw.data )
 		end if
 		if( probe.defptrw_offset >= 0 ) then
 			probe.ctx.defptrw = probe.ctx.deftextw.data + probe.defptrw_offset
 		else
-			probe.ctx.defptrw = parent->defptrw
+			probe.ctx.defptrw = parent.defptrw
 		end if
 	end if
 
@@ -332,7 +333,7 @@ sub lexInit _
 	'' currline records top-level source for debug output.  Include contexts
 	'' must not reset it, while evaluation contexts own temporary line state.
 	''
-	if( (env.includerec = 0) or (ctx_kind = LEX_TKCTX_CONTEXT_EVAL) ) then
+	if( (env.includerec = 0) orelse (ctx_kind = LEX_TKCTX_CONTEXT_EVAL) ) then
 		DZstrAllocate( lex.ctx->currline, 0 )
 		lex.insidemacro = FALSE
 	end if
@@ -365,7 +366,7 @@ sub lexEnd( )
 end sub
 
 private sub hCollectCharForDebugOutput( byval char as uinteger )
-	if( char < 32 ) then
+	if( char < CHAR_SPACE ) then
 		'' Filter out ASCII control chars, as they really shouldn't be
 		'' emitted into .asm/.c, because, for example, &h17 (ETB, end of
 		'' transmission block) apparently causes GAS to stop early,
@@ -385,7 +386,7 @@ private sub hCollectCharForDebugOutput( byval char as uinteger )
 
 	'' Unicode char? Can't be stored into lex.ctx->currline zstring,
 	'' and .asm/.c output files are ANSI/ASCII-only anyways.
-	elseif( char > 255 ) then
+	elseif( char > cubyte( -1 ) ) then
 		char = asc( "?" )
 	end if
 
@@ -429,13 +430,27 @@ private function hReadChar _
 		'' buffer empty?
 		if( lex.ctx->bufflen = 0 ) then
 			if( eof( env.inf.num ) = FALSE ) then
-				lex.ctx->filepos = seek( env.inf.num )
+				'' SEEK returns a 64-bit byte offset. The saved lexer context
+				'' uses a native INTEGER, including on 32-bit compiler hosts.
+				const MAX_POSITION = cint((not cuint(0)) shr 1)
+				dim as longint position = seek( env.inf.num )
+				if( (position < 1) orelse (position > MAX_POSITION) ) then
+					errReportEx( FB_ERRMSG_FILEACCESSERROR, env.inf.name, -1 )
+					return 0
+				end if
+				lex.ctx->filepos = cint(position)
 
 				select case as const env.inf.format
 				case FBFILE_FORMAT_ASCII
-					if( get( #env.inf.num, , lex.ctx->buff ) = 0 ) then
-						lex.ctx->physfilepos = seek( env.inf.num )
-						lex.ctx->bufflen = lex.ctx->physfilepos - lex.ctx->filepos
+					dim as uinteger bytesread = 0
+					if( get( #env.inf.num, , lex.ctx->buff, , bytesread ) = 0 ) then
+						if( (bytesread > LEX_MAXBUFFCHARS) orelse _
+						    (bytesread > cuint(MAX_POSITION - lex.ctx->filepos)) ) then
+							errReportEx( FB_ERRMSG_FILEACCESSERROR, env.inf.name, -1 )
+							return 0
+						end if
+						lex.ctx->bufflen = cint(bytesread)
+						lex.ctx->physfilepos = lex.ctx->filepos + lex.ctx->bufflen
 						lex.ctx->buffptr = @lex.ctx->buff
 					end if
 
@@ -485,7 +500,7 @@ private function hReadChar _
 
 	end if
 
-	function = char
+	return char
 
 end function
 
@@ -497,34 +512,24 @@ sub lexAdvanceByteColumn(byval source_byte as uinteger, byref column as integer,
 	'' Remember its leading byte to reject overlong and surrogate encodings.
 	assert( source_byte <= &hFF )
 	if( continuations_left > 0 ) then
-		dim as integer sequence_length = iif(sequence_first < &hE0, 2, iif(sequence_first < &hF0, 3, 4))
-		dim as integer valid = (source_byte >= &h80) and (source_byte <= &hBF)
-		if( continuations_left = sequence_length - 1 ) then
-			select case sequence_first
-			case &hE0: valid and= (source_byte >= &hA0)
-			case &hED: valid and= (source_byte <= &h9F)
-			case &hF0: valid and= (source_byte >= &h90)
-			case &hF4: valid and= (source_byte <= &h8F)
-			end select
-		end if
-		if( valid ) then
+		dim as integer trailing = fbUtf8TrailingBytes( cuint(sequence_first) )
+		if( fbUtf8ValidContinuation( cuint(sequence_first), source_byte, continuations_left = trailing ) ) then
 			continuations_left -= 1
-			if( (continuations_left = 0) and (sequence_length = 4) ) then column += 1
+			if( (continuations_left = 0) andalso (trailing = FB_UTF8_SUPPLEMENTARY_TRAILS) ) then column += 1
 			exit sub
 		end if
 		'' The leading byte already contributed one column. Restore any
 		'' continuation bytes skipped before this sequence proved malformed.
-		column += sequence_length - continuations_left - 1
-		continuations_left = 0
+		column += trailing - continuations_left
 	end if
 
 	column += 1
 	sequence_first = cint( source_byte )
-	select case source_byte
-	case &hC2 to &hDF: continuations_left = 1
-	case &hE0 to &hEF: continuations_left = 2
-	case &hF0 to &hF4: continuations_left = 3
-	end select
+	continuations_left = 0
+	if( source_byte > FB_UTF8_ASCII_MAX ) then
+		dim as integer trailing = fbUtf8TrailingBytes( source_byte )
+		if( trailing > 0 ) then continuations_left = trailing
+	end if
 end sub
 
 sub lexEatChar( )
@@ -532,7 +537,7 @@ sub lexEatChar( )
 
 	'' Columns count source characters as UTF-16 code units, matching editor
 	'' coordinates. Macro replacement text has no single physical source span.
-	if( (lex.ctx->kind <> LEX_TKCTX_CONTEXT_EVAL) and _
+	if( (lex.ctx->kind <> LEX_TKCTX_CONTEXT_EVAL) andalso _
 		(lex.ctx->deflen = 0) ) then
 		'' Diagnostic line numbers advance when the parser consumes an EOL.
 		'' Physical observation follows the character stream instead, so a
@@ -591,7 +596,7 @@ function lexGetLastLocation( ) as LEX_LOCATION
 		dim as LEX_LOCATION no_location
 		return no_location
 	end if
-	function = lex.ctx->last_source
+	return lex.ctx->last_source
 end function
 
 sub lexCopyCurrentLocation( byref destination as LEX_LOCATION )
@@ -803,119 +808,70 @@ end function
 ''
 
 '':::::
-''indentifier    = (ALPHA | '_') { [ALPHADIGIT | '_' ] } [SUFFIX].
-''
-private sub hReadIdentifier _
-	( _
-		byval pid as zstring ptr, _
-		byref tlen as integer, _
-		byref dtype as integer, _
-		byref suffixchar as integer, _
-		byval flags as LEXCHECK _
-	)
+'' identifier = (ALPHA | '_') { ALPHADIGIT | '_' } [SUFFIX]
+private sub hReadIdentifier( byref t as FBTOKEN, byref flags as LEXCHECK )
+	t.suffixchar = CHAR_NULL
 
-	dim as integer skipchar = any
-
-	'' (ALPHA | '_' )
-	*pid = lexCurrentChar( )
-	pid += 1
-	tlen += 1
-	suffixchar = CHAR_NULL
-	lexEatChar( )
-
-	skipchar = FALSE
-
-	'' { [ALPHADIGIT | '_' ] }
+	'' The caller has recognized the first character. In QB the second
+	'' pass starts on a period and the first part may already fill the
+	'' identifier. Consume the entire name, reporting truncation once.
+	dim as uinteger c = lexCurrentChar( )
 	do
-		var c = lexCurrentChar( )
+		if( t.len < FB_MAXNAMELEN ) then
+			t.text[t.len] = cubyte( c )
+			t.len += 1
+		elseif( (flags and LEXCHECK_NOLINECONT) = 0 ) then
+			flags or= LEXCHECK_NOLINECONT
+			errReportWarn( FB_WARNINGMSG_IDNAMETOOBIG )
+		end if
+		lexEatChar( )
+		c = lexCurrentChar( )
 		select case as const c
-		case CHAR_AUPP to CHAR_ZUPP, _
-			CHAR_ALOW to CHAR_ZLOW, _
-			CHAR_0 to CHAR_9, _
-			CHAR_UNDER
-
+		case CHAR_AUPP to CHAR_ZUPP, CHAR_ALOW to CHAR_ZLOW, CHAR_0 to CHAR_9, CHAR_UNDER
 		case CHAR_DOT
-			if( (flags and LEXCHECK_EATPERIOD) = 0 ) then
-				exit do
-			end if
-
+			if( (flags and LEXCHECK_EATPERIOD) = 0 ) then exit do
 		case else
 			exit do
 		end select
-
-		lexEatChar( )
-
-		if( skipchar = FALSE ) then
-			'' no more room?
-			if( tlen = FB_MAXNAMELEN ) then
-				'' show warning?
-				if( (flags and LEXCHECK_NOLINECONT) = 0 ) then
-					'' just once..
-					flags or= LEXCHECK_NOLINECONT
-					errReportWarn( FB_WARNINGMSG_IDNAMETOOBIG )
-				end if
-
-				skipchar = TRUE
-
-			else
-				*pid = c
-				pid += 1
-				tlen += 1
-			end if
-		end if
-
 	loop
-
-	'' null-term
-	*pid = 0
+	t.text[t.len] = 0
 
 	'' [SUFFIX]
-	dtype = FB_DATATYPE_INVALID
-
-#if 0
-	'' Possible method to disallow suffixes on identifiers in -lang fb
-	'' completely would be to not read them.  No nead to report error
-	'' or warning. The parser should report an error when it gets an
-	'' invalid token on it's own.
-	''
-	if( fbLangOptIsSet( FB_LANG_OPT_SUFFIX ) = FALSE ) then
-		exit sub
-	end if
-#endif
+	t.dtype = FB_DATATYPE_INVALID
 
 	if( (flags and LEXCHECK_NOSUFFIX) = 0 ) then
 		select case as const lexCurrentChar( )
 		'' '%'?
 		case FB_TK_INTTYPECHAR
-			dtype = env.lang.integerkeyworddtype
-			suffixchar = FB_TK_INTTYPECHAR
+			t.dtype = env.lang.integerkeyworddtype
+			t.suffixchar = FB_TK_INTTYPECHAR
 			lexEatChar( )
 
 		'' '&'?
 		case FB_TK_LNGTYPECHAR
-			dtype = FB_DATATYPE_LONG
-			suffixchar = FB_TK_LNGTYPECHAR
+			t.dtype = FB_DATATYPE_LONG
+			t.suffixchar = FB_TK_LNGTYPECHAR
 			lexEatChar( )
 
 		'' '!'?
 		case FB_TK_SNGTYPECHAR
-			dtype = FB_DATATYPE_SINGLE
-			suffixchar = FB_TK_SNGTYPECHAR
+			t.dtype = FB_DATATYPE_SINGLE
+			t.suffixchar = FB_TK_SNGTYPECHAR
 			lexEatChar( )
 
 		'' '#'?
 		case FB_TK_DBLTYPECHAR '' alias for CHAR_SHARP
 			'' isn't it a '##'?
 			if( lexGetLookAheadChar( ) <> FB_TK_DBLTYPECHAR ) then
-				dtype = FB_DATATYPE_DOUBLE
-				suffixchar = FB_TK_DBLTYPECHAR
+				t.dtype = FB_DATATYPE_DOUBLE
+				t.suffixchar = FB_TK_DBLTYPECHAR
 				lexEatChar( )
 			end if
 
 		'' '$'?
 		case FB_TK_STRTYPECHAR
-			dtype = FB_DATATYPE_STRING
-			suffixchar = FB_TK_STRTYPECHAR
+			t.dtype = FB_DATATYPE_STRING
+			t.suffixchar = FB_TK_STRTYPECHAR
 			lexEatChar( )
 		end select
 	end if
@@ -930,6 +886,10 @@ end sub
 ''
 '' Non-decimal literal scanning is one stateful pass over all accepted suffixes.
 ''
+const DECIMAL_RADIX = 10
+const USHORT_MAX_VALUE = 65535ULL
+const ULONG_MAX_VALUE = 4294967295ULL
+
 private sub hReadNonDecPrefix _
 	( _
 		byval prefix as uinteger, _
@@ -940,18 +900,24 @@ private sub hReadNonDecPrefix _
 	)
 
 	pnum[0] = CHAR_AMP
-	pnum[1] = prefix
-	pnum += 2
-	tlen += 2
+	pnum[1] = cubyte( prefix )
+	pnum += len( "&H" )
+	tlen += len( "&H" )
 	lexEatChar( )
 
 	'' Leading zeroes are preserved, but they need not participate in
 	'' overflow checks unless the lexer is retaining the input verbatim.
 	if( (flags and (LEXCHECK_NOLINECONT or LEXCHECK_NOSUFFIX)) = 0 ) then
+		'' Binary needs the most space. Keep room for all 64 value bits
+		'' and the digit that triggers the overflow diagnostic. Redundant
+		'' leading zeroes must never displace a significant digit.
+		const RESERVED_DIGITS = sizeof( ulongint ) * 8 + 1
 		while( lexCurrentChar( ) = CHAR_0 )
-			*pnum = CHAR_0
-			pnum += 1
-			tlen += 1
+			if( tlen < FB_MAXLITLEN - RESERVED_DIGITS ) then
+				*pnum = CHAR_0
+				pnum += 1
+				tlen += 1
+			end if
 			lexEatChar( )
 			havedigits = TRUE
 		wend
@@ -970,7 +936,6 @@ private function hReadNonDecNumber _
 	dim as ulongint value64 = any
 	dim as integer lgt = any, havedigits = any
 	dim as integer skipchar = any
-	const DECIMAL_DIGIT_MAX = 9
 	const HEX_BASE = 16
 	const HEX_INTEGER_MAX_DIGITS = 8
 	const HEX_LONG_START_DIGIT = 5
@@ -1024,7 +989,6 @@ private function hReadNonDecNumber _
 	select case as const c
 	'' hex
 	case CHAR_HUPP, CHAR_HLOW
-		const HEX_LOWERCASE_ADJUST_THRESHOLD = HEX_BASE
 		hReadNonDecPrefix( c, pnum, tlen, havedigits, flags )
 
 		do
@@ -1034,36 +998,38 @@ private function hReadNonDecNumber _
 				lexEatChar( )
 				havedigits = TRUE
 				if( skipchar = FALSE ) then
-					*pnum = c
+					*pnum = cubyte( c )
 					pnum += 1
 					tlen += 1
 
-					c -= CHAR_0
-					if( c > DECIMAL_DIGIT_MAX ) then
-						c -= (CHAR_AUPP - CHAR_9 - 1)
-					end if
-					if( c > HEX_LOWERCASE_ADJUST_THRESHOLD ) then
-						c -= (CHAR_ALOW - CHAR_AUPP)
-					end if
+					dim as uinteger digit
+					select case c
+					case CHAR_0 to CHAR_9
+						digit = c - cuint( CHAR_0 )
+					case CHAR_AUPP to CHAR_FUPP
+						digit = c - cuint( CHAR_AUPP ) + DECIMAL_RADIX
+					case else
+						digit = c - cuint( CHAR_ALOW ) + DECIMAL_RADIX
+					end select
 
 					lgt += 1
 					if( lgt > HEX_INTEGER_MAX_DIGITS ) then
 						if( lgt = HEX_LONGINT_START_DIGIT ) then
 							dtype = FB_DATATYPE_LONGINT
-							value64 = (culngint( value ) * HEX_BASE) + c
+							value64 = (culngint( value ) * HEX_BASE) + digit
 						elseif( lgt = HEX_ULONGINT_OVERFLOW_DIGIT ) then
 							if( (flags and LEXCHECK_NOLINECONT) = 0 ) then
 								errReportWarn( FB_WARNINGMSG_NUMBERTOOBIG )
 							end if
 							skipchar = TRUE
 						else
-							value64 = (value64 * HEX_BASE) + c
+							value64 = (value64 * HEX_BASE) + digit
 						end if
 					else
 						if( lgt = HEX_LONG_START_DIGIT ) then
 							dtype = FB_DATATYPE_LONG
 						end if
-						value = (value * HEX_BASE) + c
+						value = (value * HEX_BASE) + digit
 					end if
 				end if
 
@@ -1085,11 +1051,11 @@ private function hReadNonDecNumber _
 				havedigits = TRUE
 
 				if( skipchar = FALSE ) then
-					*pnum = c
+					*pnum = cubyte( c )
 					pnum += 1
 					tlen += 1
 
-					c -= CHAR_0
+					dim as uinteger digit = c - cuint( CHAR_0 )
 
 					lgt += 1
 					if( lgt > OCT_INTEGER_MAX_DIGITS ) then
@@ -1097,17 +1063,17 @@ private function hReadNonDecNumber _
 						case OCT_LONGINT_START_DIGIT
 							if( first_c > CHAR_3 ) then
 								dtype = FB_DATATYPE_LONGINT
-								value64 = (culngint( value ) * OCT_BASE) + c
+								value64 = (culngint( value ) * OCT_BASE) + digit
 							else
-								value = (value * OCT_BASE) + c
+								value = (value * OCT_BASE) + digit
 							end if
 
 						case OCT_LONGINT_SECOND_DIGIT
-							if( typeGetSize( dtype ) < 8  ) then
+							if( typeGetSize( dtype ) < sizeof( longint ) ) then
 								dtype = FB_DATATYPE_LONGINT
 								value64 = culngint( value )
 							end if
-							value64 = (value64 * OCT_BASE) + c
+							value64 = (value64 * OCT_BASE) + digit
 
 						case OCT_ULONGINT_FIRST_OVERFLOW_DIGIT
 							if( first_c > CHAR_1 ) then
@@ -1116,7 +1082,7 @@ private function hReadNonDecNumber _
 								end if
 								skipchar = TRUE
 							else
-								value64 = (value64 * OCT_BASE) + c
+								value64 = (value64 * OCT_BASE) + digit
 							end if
 
 						case OCT_ULONGINT_OVERFLOW_DIGIT
@@ -1126,7 +1092,7 @@ private function hReadNonDecNumber _
 							skipchar = TRUE
 
 						case else
-							value64 = (value64 * OCT_BASE) + c
+							value64 = (value64 * OCT_BASE) + digit
 						end select
 
 					else
@@ -1137,7 +1103,7 @@ private function hReadNonDecNumber _
 						elseif( lgt = OCT_LONG_SECOND_DIGIT ) then
 							dtype = FB_DATATYPE_LONG
 						end if
-						value = (value * OCT_BASE) + c
+						value = (value * OCT_BASE) + digit
 					end if
 				end if
 
@@ -1158,17 +1124,17 @@ private function hReadNonDecNumber _
 				havedigits = TRUE
 
 				if( skipchar = FALSE ) then
-					*pnum = c
+					*pnum = cubyte( c )
 					pnum += 1
 					tlen += 1
 
-					c -= CHAR_0
+					dim as uinteger digit = c - cuint( CHAR_0 )
 
 					lgt += 1
 					if( lgt > BIN_INTEGER_MAX_DIGITS ) then
 						if( lgt = BIN_LONGINT_START_DIGIT ) then
 							dtype = FB_DATATYPE_LONGINT
-							value64 = (culngint( value ) * BIN_BASE) + c
+							value64 = (culngint( value ) * BIN_BASE) + digit
 
 						elseif( lgt = BIN_ULONGINT_OVERFLOW_DIGIT ) then
 							if( (flags and LEXCHECK_NOLINECONT) = 0 ) then
@@ -1177,14 +1143,14 @@ private function hReadNonDecNumber _
 							skipchar = TRUE
 
 						else
-							value64 = (value64 * BIN_BASE) + c
+							value64 = (value64 * BIN_BASE) + digit
 						end if
 
 					else
 						if( lgt = BIN_LONG_START_DIGIT ) then
 							dtype = FB_DATATYPE_LONG
 						end if
-						value = (value * BIN_BASE) + c
+						value = (value * BIN_BASE) + digit
 					end if
 				end if
 
@@ -1218,7 +1184,7 @@ private function hReadNonDecNumber _
 		tlen += 1
 	end if
 
-	if( typeGetSize( dtype ) < 8 ) then
+	if( typeGetSize( dtype ) < sizeof( longint ) ) then
 		function = value
 	else
 		function = value64
@@ -1231,27 +1197,27 @@ end function
 ''
 private sub hObserveNumericChar(byref t as FBTOKEN, byval c as uinteger)
 	if( t.numeric_original_length < 0 ) then exit sub
-	'' One million units exceeds practical literals while preventing counters
-	'' from wrapping on hostile input. The parser still consumes its usual text.
-	if( t.numeric_original_length >= 1048576 ) then
-		if( t.numeric_original_length = 1048576 ) then
+	'' Continue counting omitted characters past the spelling buffer, but
+	'' leave room for a sentinel so an oversized token fails only once.
+	if( t.numeric_original_length >= FB_MAXNUMUNITS ) then
+		if( t.numeric_original_length = FB_MAXNUMUNITS ) then
 			fbSemanticModelFailAt("original float literal observation limit exceeded")
 			t.numeric_original_length += 1
 		end if
 		exit sub
 	end if
-	if( (c = CHAR_0) and (t.numeric_original_length = 0) and (t.numeric_original_dot = FALSE) ) then
+	if( (c = CHAR_0) andalso (t.numeric_original_length = 0) andalso (t.numeric_original_dot = FALSE) ) then
 		'' PP scanners can split .0001 into a dot and an integer token. Retain
 		'' the omitted zero count so transport can join those observed pieces
 		'' without changing the canonical integer spelling or runtime value.
-		if( t.numeric_original_leading_zeros >= 1048576 ) then
+		if( t.numeric_original_leading_zeros >= FB_MAXNUMUNITS ) then
 			fbSemanticModelFailAt("original float leading zero limit exceeded")
 		else
 			t.numeric_original_leading_zeros += 1
 		end if
 		exit sub
 	end if
-	if( (c = CHAR_ELOW) or (c = CHAR_EUPP) or (c = CHAR_DLOW) or (c = CHAR_DUPP) ) then
+	if( (c = CHAR_ELOW) orelse (c = CHAR_EUPP) orelse (c = CHAR_DLOW) orelse (c = CHAR_DUPP) ) then
 		if( t.numeric_original_length = 0 ) then
 			t.numeric_original[0] = CHAR_0
 			t.numeric_original_length = 1
@@ -1259,14 +1225,37 @@ private sub hObserveNumericChar(byref t as FBTOKEN, byval c as uinteger)
 		t.numeric_original_exponent = TRUE
 	elseif( c = CHAR_DOT ) then
 		t.numeric_original_dot = TRUE
-	elseif( (c >= CHAR_0) and (c <= CHAR_9) and (t.numeric_original_exponent = FALSE) ) then
-		if( (c <> CHAR_0) or (t.numeric_original_digits > 0) ) then t.numeric_original_digits += 1
+	elseif( (c >= CHAR_0) andalso (c <= CHAR_9) andalso (t.numeric_original_exponent = FALSE) ) then
+		if( (c <> CHAR_0) orelse (t.numeric_original_digits > 0) ) then t.numeric_original_digits += 1
 	end if
-	if( t.numeric_original_length < 1024 ) then
-		t.numeric_original[t.numeric_original_length] = c
+	if( t.numeric_original_length < FB_MAXNUMSPELLING ) then
+		t.numeric_original[t.numeric_original_length] = cubyte( c )
 		t.numeric_original[t.numeric_original_length + 1] = 0
 	end if
 	t.numeric_original_length += 1
+end sub
+
+#assert FB_MAXNUMLEN * 2 <= FB_MAXLITLEN
+
+private sub hAppendDecimalChar _
+	( _
+		byref pnum as zstring ptr, _
+		byref t as FBTOKEN, _
+		byval c as uinteger, _
+		byref flags as LEXCHECK, _
+		byval limit as integer = FB_MAXNUMLEN _
+	)
+
+	'' The scanner has already accepted an ASCII digit, sign, dot or
+	'' exponent marker. Check before *every* write, including punctuation.
+	if( (t.len < limit) andalso (t.len < FB_MAXLITLEN) ) then
+		*pnum = cubyte( c )
+		pnum += 1
+		t.len += 1
+	elseif( (flags and LEXCHECK_NOLINECONT) = 0 ) then
+		flags or= LEXCHECK_NOLINECONT
+		errReportWarn( FB_WARNINGMSG_NUMBERTOOBIG )
+	end if
 end sub
 
 private sub hReadFloatNumber _
@@ -1279,14 +1268,12 @@ private sub hReadFloatNumber _
 
 	dim as uinteger c = any
 	dim as integer llen = any
-	dim as integer skipchar = any
 	const SINGLE_LITERAL_MAX_DIGITS = 7
 	const FLOAT_DOT_LENGTH = 1
 	const NO_FLOAT_DOT_LENGTH = 0
 
 	t.dtype = env.lang.floatliteraldtype
 	llen = t.len
-	skipchar = FALSE
 
 	'' DIGIT { DIGIT }
 	do
@@ -1295,29 +1282,10 @@ private sub hReadFloatNumber _
 		case CHAR_0 to CHAR_9
 			hObserveNumericChar(t, c)
 			lexEatChar( )
-			if( skipchar = FALSE ) then
-				*pnum = c
-				pnum += 1
-				t.len += 1
-			end if
+			hAppendDecimalChar( pnum, t, c, flags )
 		case else
 			exit do
 		end select
-
-		'' no more room?
-		if( t.len = FB_MAXNUMLEN ) then
-			'' not set yet?
-			if( skipchar = FALSE ) then
-				skipchar = TRUE
-			else
-				'' show warning?
-				if( (flags and LEXCHECK_NOLINECONT) = 0 ) then
-					'' just once..
-					flags or= LEXCHECK_NOLINECONT
-					errReportWarn( FB_WARNINGMSG_NUMBERTOOBIG )
-				end if
-			end if
-		end if
 	loop
 
 	if( t.len > SINGLE_LITERAL_MAX_DIGITS + _
@@ -1332,31 +1300,22 @@ private sub hReadFloatNumber _
 	case CHAR_ELOW, CHAR_EUPP, CHAR_DLOW, CHAR_DUPP
 		'' EXPCHAR
 		hObserveNumericChar(t, c)
-		if( c = CHAR_DLOW or c = CHAR_DUPP ) then
+		if( c = CHAR_DLOW orelse c = CHAR_DUPP ) then
 			t.dtype = FB_DATATYPE_DOUBLE
 		end if
-		if( skipchar = FALSE ) then
-			if( flags = LEXCHECK_EVERYTHING ) then
-				'' make sure exp char is an 'e'
-				'' (Val should accept 'd's, so may not be necessary now...)
-				c = CHAR_ELOW
-			end if
-			*pnum = c
-			pnum += 1
-			t.len += 1
-		end if
+		'' The exponent scales the entire value, even when the fractional
+		'' part fills its digit budget. Give it a separate bounded span.
+		var exponent_limit = t.len + FB_MAXNUMLEN
+		if( flags = LEXCHECK_EVERYTHING ) then c = CHAR_ELOW
+		hAppendDecimalChar( pnum, t, c, flags, exponent_limit )
 		lexEatChar( )
 
 		'' [opadd]
 		c = lexCurrentChar( )
-		if( (c = CHAR_PLUS) or (c = CHAR_MINUS) ) then
+		if( (c = CHAR_PLUS) orelse (c = CHAR_MINUS) ) then
 			hObserveNumericChar(t, c)
 			lexEatChar( )
-			if( skipchar = FALSE ) then
-				*pnum = c
-				pnum += 1
-				t.len += 1
-			end if
+			hAppendDecimalChar( pnum, t, c, flags, exponent_limit )
 		end if
 
 		do
@@ -1365,29 +1324,10 @@ private sub hReadFloatNumber _
 			case CHAR_0 to CHAR_9
 				hObserveNumericChar(t, c)
 				lexEatChar( )
-				if( skipchar = FALSE ) then
-					*pnum = c
-					pnum += 1
-					t.len += 1
-				end if
+				hAppendDecimalChar( pnum, t, c, flags, exponent_limit )
 			case else
 				exit do
 			end select
-
-			'' no more room?
-			if( t.len = FB_MAXNUMLEN ) then
-				'' not set yet?
-				if( skipchar = FALSE ) then
-					skipchar = TRUE
-				else
-					'' show warning?
-					if( (flags and LEXCHECK_NOLINECONT) = 0 ) then
-						'' just once..
-						flags or= LEXCHECK_NOLINECONT
-						errReportWarn( FB_WARNINGMSG_NUMBERTOOBIG )
-					end if
-				end if
-			end if
 		loop
 
 	end select
@@ -1402,7 +1342,7 @@ private sub hReadFloatNumber _
 		t.dtype = FB_DATATYPE_SINGLE
 
 		if( (flags and (LEXCHECK_NOSUFFIX or LEXCHECK_NOLETTERSUFFIX)) = 0 ) then
-			t.numeric_suffix = chr(lexCurrentChar( ))
+			t.numeric_suffix = chr( cubyte( lexCurrentChar( ) ) )
 			lexEatChar( )
 		end if
 
@@ -1424,14 +1364,9 @@ private sub hReadFloatNumber _
 
 	end select
 
-	if( flags = LEXCHECK_EVERYTHING ) then
-		if( t.len - llen = 0 ) then
-			'' '0'
-			*pnum = CHAR_0
-			pnum += 1
-			t.len += 1
-		end if
-	endif
+	if( (flags = LEXCHECK_EVERYTHING) andalso (t.len = llen) ) then
+		hAppendDecimalChar( pnum, t, CHAR_0, flags )
+	end if
 
 end sub
 
@@ -1444,7 +1379,6 @@ private sub readNumberChars _
 		byref value as ulongint _
 	)
 
-	const DECIMAL_RADIX = 10
 	const SHORT_DECIMAL_DIGITS = 5
 	const LONG_DECIMAL_DIGITS = 10
 	const LONGINT_DECIMAL_DIGITS = 19
@@ -1452,7 +1386,6 @@ private sub readNumberChars _
 	const INTEGER_LITERAL_OVERFLOW_DIGITS = 21
 	const SHORT_MAX_VALUE = 32767ULL
 	const LONG_MAX_VALUE = 2147483647ULL
-	const ULONG_MAX_VALUE = 4294967295ULL
 	const LONGINT_MAX_VALUE = 9223372036854775807ULL
 	const ULONGINT_LAST_DIGIT_MAX_PREFIX = 1844674407370955161ULL
 
@@ -1469,10 +1402,8 @@ private sub readNumberChars _
 			lexEatChar( )
 			if( ((c <> CHAR_0) or (t.len > 0) or save_first_leading_zero) and _
 				(not skipchar) ) then
-				*pnum = c
-				pnum += 1
-				t.len += 1
-				value = (value * DECIMAL_RADIX) + (c - CHAR_0)
+				hAppendDecimalChar( pnum, t, c, flags )
+				value = (value * DECIMAL_RADIX) + (c - cuint( CHAR_0 ))
 			end if
 
 		case CHAR_DOT, CHAR_ELOW, CHAR_EUPP, CHAR_DLOW, CHAR_DUPP
@@ -1481,9 +1412,7 @@ private sub readNumberChars _
 				hObserveNumericChar(t, c)
 				lexEatChar( )
 				if( skipchar = FALSE ) then
-					*pnum = CHAR_DOT
-					pnum += 1
-					t.len += 1
+					hAppendDecimalChar( pnum, t, CHAR_DOT, flags )
 				end if
 				hasdot = TRUE
 			end if
@@ -1527,8 +1456,8 @@ private sub readNumberChars _
 				case ULONGINT_DECIMAL_DIGITS
 					t.dtype = FB_DATATYPE_ULONGINT
 					if( (flags and LEXCHECK_NOLINECONT) = 0 ) then
-						if( value_prev > ULONGINT_LAST_DIGIT_MAX_PREFIX or _
-						(value and &h8000000000000000ULL) = 0 ) then
+						if( value_prev > ULONGINT_LAST_DIGIT_MAX_PREFIX orelse _
+						value <= LONGINT_MAX_VALUE ) then
 							errReportWarn( FB_WARNINGMSG_NUMBERTOOBIG )
 							skipchar = TRUE
 						end if
@@ -1541,20 +1470,6 @@ private sub readNumberChars _
 					end if
 				end select
 
-				'' no more room?
-				if( t.len = FB_MAXNUMLEN ) then
-					'' not set yet?
-					if( skipchar = FALSE ) then
-						skipchar = TRUE
-					else
-						'' show warning?
-						if( (flags and LEXCHECK_NOLINECONT) = 0 ) then
-							'' just once..
-							flags or= LEXCHECK_NOLINECONT
-							errReportWarn( FB_WARNINGMSG_NUMBERTOOBIG )
-						end if
-					end if
-				end if
 			end if
 		end if
 	loop
@@ -1656,7 +1571,7 @@ private sub hReadNumber( byref t as FBTOKEN, byval flags as LEXCHECK )
 				select case lexCurrentChar( )
 				case CHAR_UUPP, CHAR_ULOW
 					t.hassuffix = TRUE
-					t.numeric_suffix = chr(lexCurrentChar( ))
+					t.numeric_suffix = chr( cubyte( lexCurrentChar( ) ) )
 					lexEatChar( )
 					t.dtype = typeToUnsigned( t.dtype )
 					have_u_suffix = TRUE
@@ -1668,19 +1583,19 @@ private sub hReadNumber( byref t as FBTOKEN, byval flags as LEXCHECK )
 			case CHAR_LUPP, CHAR_LLOW
 				if( (flags and LEXCHECK_NOLETTERSUFFIX) = 0 ) then
 					t.hassuffix = TRUE
-					t.numeric_suffix += chr(lexCurrentChar( ))
+					t.numeric_suffix += chr( cubyte( lexCurrentChar( ) ) )
 					lexEatChar( )
 					'' 'LL'?
 					var c = lexCurrentChar( )
-					if( (c = CHAR_LUPP) or (c = CHAR_LLOW) ) then
-						t.numeric_suffix += chr(c)
+					if( (c = CHAR_LUPP) orelse (c = CHAR_LLOW) ) then
+						t.numeric_suffix += chr( cubyte( c ) )
 						lexEatChar( )
 						'' 'ULL' or 'LL'
 						t.dtype = iif( have_u_suffix, FB_DATATYPE_ULONGINT, FB_DATATYPE_LONGINT )
 					'' 'L' only
 					else
 						'' LONG is 32bit; warn if number is > 32bit
-						if( value > &hFFFFFFFFull ) then
+						if( value > ULONG_MAX_VALUE ) then
 							if( skipchar = FALSE ) then
 								if( (flags and LEXCHECK_NOLINECONT) = 0 ) then
 									errReportWarn( FB_WARNINGMSG_NUMBERTOOBIG )
@@ -1698,7 +1613,7 @@ private sub hReadNumber( byref t as FBTOKEN, byval flags as LEXCHECK )
 					if( have_u_suffix = FALSE ) then
 						t.dtype = FB_DATATYPE_SINGLE
 						t.hassuffix = TRUE
-						t.numeric_suffix = chr(lexCurrentChar( ))
+						t.numeric_suffix = chr( cubyte( lexCurrentChar( ) ) )
 						lexEatChar( )
 					end if
 				end if
@@ -1710,7 +1625,7 @@ private sub hReadNumber( byref t as FBTOKEN, byval flags as LEXCHECK )
 					if( have_u_suffix = FALSE ) then
 						t.dtype = FB_DATATYPE_DOUBLE
 						t.hassuffix = TRUE
-						t.numeric_suffix = chr(lexCurrentChar( ))
+						t.numeric_suffix = chr( cubyte( lexCurrentChar( ) ) )
 						lexEatChar( )
 					end if
 				end if
@@ -1722,8 +1637,8 @@ private sub hReadNumber( byref t as FBTOKEN, byval flags as LEXCHECK )
 				'' either - because it's always big enough.
 				var warn = FALSE
 				select case( typeGetSize( env.lang.integerkeyworddtype ) )
-				case 2    : warn = (value > &hFFFFull)
-				case 4    : warn = (value > &hFFFFFFFFull)
+				case sizeof( short ) : warn = (value > USHORT_MAX_VALUE)
+				case sizeof( long )  : warn = (value > ULONG_MAX_VALUE)
 				end select
 				if( warn ) then
 					if( skipchar = FALSE ) then
@@ -1738,7 +1653,7 @@ private sub hReadNumber( byref t as FBTOKEN, byval flags as LEXCHECK )
 
 			'' '&'
 			case FB_TK_LNGTYPECHAR
-				if( value > &hFFFFFFFFull ) then
+				if( value > ULONG_MAX_VALUE ) then
 					if( skipchar = FALSE ) then
 						if( (flags and LEXCHECK_NOLINECONT) = 0 ) then
 							errReportWarn( FB_WARNINGMSG_NUMBERTOOBIG )
@@ -1800,36 +1715,36 @@ end sub
 '':::::
 ''string          = '"' { ANY_CHAR_BUT_QUOTE } '"'.   # less quotes
 ''
-private sub hReadString _
+'' The two token buffers have different element widths. Generate one
+'' scanner per width so the inner loop needs no encoding checks.
+#macro DEFINE_STRING_READER( reader, buffer, token_dtype )
+private sub reader _
 	( _
-		byval tk as FBTOKEN ptr, _
-		byval ps as zstring ptr, _
+		byref tk as FBTOKEN, _
 		byval flags as LEXCHECK, _
-		byval maxlen as integer _
+		byval modifier as uinteger _
 	)
 
-	dim as integer lgt = any, hasesc = any, escaped = any, skipchar = any
-	dim as integer maxcharlen = maxlen
+	dim as integer lgt = 0
+	dim as integer hasesc = FALSE
+	dim as integer escaped = (tk.id = FB_TK_STRLIT_ESC)
+	dim as integer skipchar = FALSE
 	dim as uinteger char = any
 
-	*ps = 0
-	lgt = 0
-	hasesc = FALSE
-
-	escaped = (tk->id = FB_TK_STRLIT_ESC)
-	skipchar = FALSE
-	'' Retained token spelling needs room for both the opening and closing quotes.
-	if( flags and LEXCHECK_NOQUOTES ) then maxcharlen -= 1
-
-	'' Save opening quote?
+	'' When spelling is retained, the modifier occupies a buffer element
+	'' but is excluded from tk.len. Reserve space for the closing quote too.
+	dim as integer first = 0
+	if( (modifier <> CHAR_NULL) andalso ((flags and LEXCHECK_NOQUOTES) <> 0) ) then
+		tk.buffer[0] = modifier
+		first = 1
+	end if
+	dim as integer maxlen = FB_MAXLITLEN - first
+	dim as integer maxcharlen = maxlen
+	tk.buffer[first] = 0
 	if( flags and LEXCHECK_NOQUOTES ) then
-		if( lgt >= maxcharlen ) then
-			hWarnLongString( skipchar, flags )
-		else
-			*ps = lexCurrentChar( )
-			ps += 1
-			lgt += 1
-		end if
+		maxcharlen -= 1
+		tk.buffer[first] = lexCurrentChar( )
+		lgt = 1
 	end if
 	lexEatChar( )
 
@@ -1849,15 +1764,13 @@ private sub hReadString _
 						if( lgt >= maxcharlen ) then
 							hWarnLongString( skipchar, flags )
 						else
-							*ps = CHAR_QUOTE
-							ps += 1
+							tk.buffer[first + lgt] = CHAR_QUOTE
 							lgt += 1
 						end if
 					end if
 				elseif( lgt < maxlen ) then
 					'' Keep the closing quote so retained source remains balanced.
-					*ps = CHAR_QUOTE
-					ps += 1
+					tk.buffer[first + lgt] = CHAR_QUOTE
 					lgt += 1
 				end if
 			end if
@@ -1874,8 +1787,7 @@ private sub hReadString _
 					if( lgt >= maxcharlen ) then
 						hWarnLongString( skipchar, flags )
 					else
-						*ps = FB_INTSCAPECHAR
-						ps += 1
+						tk.buffer[first + lgt] = FB_INTSCAPECHAR
 						lgt += 1
 					end if
 				end if
@@ -1893,8 +1805,7 @@ private sub hReadString _
 					if( lgt >= maxcharlen ) then
 						hWarnLongString( skipchar, flags )
 					else
-						*ps = CHAR_RSLASH
-						ps += 1
+						tk.buffer[first + lgt] = CHAR_RSLASH
 						lgt += 1
 					end if
 				end if
@@ -1922,8 +1833,7 @@ private sub hReadString _
 			if( lgt >= maxcharlen ) then
 				hWarnLongString( skipchar, flags )
 			else
-				*ps = char
-				ps += 1
+				tk.buffer[first + lgt] = char
 				lgt += 1
 			end if
 		end if
@@ -1931,235 +1841,84 @@ private sub hReadString _
 	loop
 
 	'' null-term
-	*ps = 0
+	tk.buffer[first + lgt] = 0
 
-	tk->dtype = FB_DATATYPE_CHAR
-	tk->len = lgt
-	tk->hasesc = hasesc
-	tk->literal_truncated = skipchar
+	tk.dtype = token_dtype
+	tk.len = lgt
+	tk.hasesc = hasesc
+	tk.literal_truncated = skipchar
 
 end sub
+#endmacro
 
-'':::::
-''string          = '"' { ANY_CHAR_BUT_QUOTE } '"'.   # less quotes
-''
-private sub hReadWStr _
-	( _
-		byval tk as FBTOKEN ptr, _
-		byval ps as wstring ptr, _
-		byval flags as LEXCHECK, _
-		byval maxlen as integer _
-	)
+DEFINE_STRING_READER( hReadString, text, FB_DATATYPE_CHAR )
+DEFINE_STRING_READER( hReadWStr, textw, FB_DATATYPE_WCHAR )
 
-	dim as integer lgt = any, hasesc = any, escaped = any, skipchar = any
-	dim as integer maxcharlen = maxlen
-	dim as uinteger char = any
-
-	*ps = 0
-	lgt = 0
-	hasesc = FALSE
-
-	escaped = (tk->id = FB_TK_STRLIT_ESC)
-	skipchar = FALSE
-	'' Retained token spelling needs room for both the opening and closing quotes.
-	if( flags and LEXCHECK_NOQUOTES ) then maxcharlen -= 1
-
-	'' Save opening quote?
-	if( flags and LEXCHECK_NOQUOTES ) then
-		if( lgt >= maxcharlen ) then
-			hWarnLongString( skipchar, flags )
-		else
-			*ps = lexCurrentChar( )
-			ps += 1
-			lgt += 1
-		end if
+private sub hReadLiteral( byref tk as FBTOKEN, byval flags as LEXCHECK, byval modifier as uinteger )
+	tk.class = FB_TKCLASS_STRLITERAL
+	if( modifier = CHAR_NULL ) then
+		tk.id = iif( env.opt.escapestr, FB_TK_STRLIT_ESC, FB_TK_STRLIT )
+	else
+		tk.id = iif( modifier = CHAR_EXCL, FB_TK_STRLIT_ESC, FB_TK_STRLIT_NOESC )
 	end if
-	lexEatChar( )
+	tk.dtype = FB_DATATYPE_INVALID
 
-	do
-		char = lexCurrentChar( )
-
-		'' '"'?
-		if( char = CHAR_QUOTE ) then
-			lexEatChar( )
-			char = lexCurrentChar( )
-
-			'' Copy quoted text while leaving room for the closing quote.
-			if( (flags and LEXCHECK_NOQUOTES) <> 0 ) then
-				if( char = CHAR_QUOTE ) then
-					'' First quote of a doubled quote inside the string.
-					if( skipchar = FALSE ) then
-						if( lgt >= maxcharlen ) then
-							hWarnLongString( skipchar, flags )
-						else
-							*ps = CHAR_QUOTE
-							ps += 1
-							lgt += 1
-						end if
-					end if
-				elseif( lgt < maxlen ) then
-					'' Keep the closing quote so retained source remains balanced.
-					*ps = CHAR_QUOTE
-					ps += 1
-					lgt += 1
-				end if
-			end if
-
-			'' not a double-quote? then it's the closing quote
-			if( char <> CHAR_QUOTE ) then exit do
-
-		'' '\27' (internal escape char)
-		elseif( char = FB_INTSCAPECHAR ) then
-
-			'' escape it?
-			if( (flags and LEXCHECK_NOQUOTES) = 0 ) then
-				if( skipchar = FALSE ) then
-					if( lgt >= maxcharlen ) then
-						hWarnLongString( skipchar, flags )
-					else
-						*ps = FB_INTSCAPECHAR
-						ps += 1
-						lgt += 1
-					end if
-				end if
-			end if
-
-		'' '\'?
-		elseif( char = CHAR_RSLASH ) then
-			hasesc = TRUE
-
-			'' escaping on? needed or "\\" would fail..
-			if( escaped ) then
-				lexEatChar( )
-
-				if( skipchar = FALSE ) then
-					if( lgt >= maxcharlen ) then
-						hWarnLongString( skipchar, flags )
-					else
-						*ps = CHAR_RSLASH
-						ps += 1
-						lgt += 1
-					end if
-				end if
-
-				char = lexCurrentChar( )
-			end if
-
-		end if
-
-		select case char
-		'' EOF or EOL?
-		case 0, CHAR_CR, CHAR_LF
-			'' only warn if not in comments
-			if (flags and (LEXCHECK_NOLINECONT or LEXCHECK_NOSUFFIX)) = 0 then
-				errReportWarn( FB_WARNINGMSG_NOCLOSINGQUOTE )
-			end if
-			exit do
-
-		end select
-
-		lexEatChar( )
-
-		if( skipchar = FALSE ) then
-			'' no more room?
-			if( lgt >= maxcharlen ) then
-				hWarnLongString( skipchar, flags )
-			else
-				*ps = char
-				ps += 1
-				lgt += 1
-			end if
-		end if
-
-	loop
-
-	'' null-term
-	*ps = 0
-
-	tk->dtype = FB_DATATYPE_WCHAR
-	tk->len = lgt
-	tk->hasesc = hasesc
-	tk->literal_truncated = skipchar
-
+	if( env.inf.format = FBFILE_FORMAT_ASCII ) then
+		hReadString( tk, flags, modifier )
+	else
+		hReadWStr( tk, flags, modifier )
+	end if
 end sub
 
 '':::::
 private sub hCheckPeriods _
 	( _
-		byval t as FBTOKEN ptr, _
+		byref t as FBTOKEN, _
 		byval flags as LEXCHECK, _
 		byval chain_ as FBSYMCHAIN ptr _
 	)
 
-	dim as integer readfullid = any
+	if( lexCurrentChar( ) <> CHAR_DOT ) then exit sub
 
-	'' handle the stupid '.'s in symbols
+	'' A namespace or a UDT variable needs the period for member lookup.
+	'' Otherwise the period belongs to a single QB identifier.
 	if( chain_ <> NULL ) then
-		readfullid = FALSE
-
-		'' is the next char a period?
-		if( lexCurrentChar( ) = CHAR_DOT ) then
-			'' not a qualified name (namespace or UDT var)?
-			if( symbGetClass( chain_->sym ) <> FB_SYMBCLASS_NAMESPACE ) then
-				readfullid = TRUE
-
-				'' search UDT variables
-				do while( chain_ <> NULL )
-					dim as FBSYMBOL ptr sym = chain_->sym
-					do
-						if( symbIsVar( sym ) ) then
-							if( symbGetType( sym ) = FB_DATATYPE_STRUCT ) then
-								exit sub
-							end if
-						end if
-
-						sym = sym->hash.next
-					loop while( sym <> NULL )
-
-					chain_ = symbChainGetNext( chain_ )
-				loop
-			end if
-		end if
-
-	'' no symbol..
-	else
-		'' only read if next char is a '.'
-		readfullid = (lexCurrentChar( ) = CHAR_DOT)
+		if( chain_->sym = NULL ) then exit sub
+		if( symbGetClass( chain_->sym ) = FB_SYMBCLASS_NAMESPACE ) then exit sub
+		do
+			dim as FBSYMBOL ptr sym = chain_->sym
+			do while( sym <> NULL )
+				if( symbIsVar( sym ) andalso (symbGetType( sym ) = FB_DATATYPE_STRUCT) ) then exit sub
+				sym = sym->hash.next
+			loop
+			chain_ = symbChainGetNext( chain_ )
+		loop while( chain_ <> NULL )
 	end if
 
-	'' read the remaining? (including the '.'s)
-	if( readfullid ) then
-		t->prdpos = t->len
-		hReadIdentifier( @t->text[t->len], _
-						t->len, _
-						t->dtype, _
-						t->suffixchar, _
-						flags or LEXCHECK_EATPERIOD )
-
-		t->sym_chain = symbLookup( @t->text, t->id, t->class )
-		t->semantic_lookup = fbSemanticModelLastLookup()
-	end if
-
+	t.prdpos = t.len
+	flags or= LEXCHECK_EATPERIOD
+	hReadIdentifier( t, flags )
+	t.sym_chain = symbLookup( @t.text, t.id, t.class )
+	t.semantic_lookup = fbSemanticModelLastLookup()
 end sub
 
 private function readId( byref t as FBTOKEN, byval flags as LEXCHECK, _
 	byref preserve_ending as integer ) as integer
-	'' Capture the currmacro status for ppDefineLoad() (in case this is a macro),
-	'' before we skip the identifier's chars, because that could reset the currmacro
-	'' if we leave the current expansion text in the process.
-	var currmacro = lex.ctx->currmacro
-	var macrodepth = lex.ctx->macrodepth
-	dim as FBSYMBOL ptr macrostack(0 to LEX_MAXMACROSTACK-1)
-	dim as integer macroresume(0 to LEX_MAXMACROSTACK-1)
-
-	for i as integer = 0 to macrodepth - 1
-		macrostack(i) = lex.ctx->macrostack(i)
-		macroresume(i) = lex.ctx->macroresume(i)
-	next
+	'' Reading the name can pop the last frame. Only the active prefix
+	'' is needed to detect recursion and resume the caller's text.
+	dim as PP_MACROSTACK saved = any
+	saved.currmacro = lex.ctx->currmacro
+	saved.depth = lex.ctx->macrodepth
+	if( saved.depth < LEX_MAXMACROSTACK ) then
+		for i as integer = 0 to saved.depth - 1
+			saved.frame(i).sym = lex.ctx->macrostack(i)
+			saved.frame(i).resume_len = lex.ctx->macroresume(i)
+		next
+	end if
 
 	t.len = 0
 	t.prdpos = 0
-	hReadIdentifier( @t.text, t.len, t.dtype, t.suffixchar, flags )
+	hReadIdentifier( t, flags )
 
 	'' use the special hash tb?
 	if( flags and LEXCHECK_KWDNAMESPC ) then
@@ -2201,7 +1960,7 @@ private function readId( byref t as FBTOKEN, byval flags as LEXCHECK, _
 			t.source.raw_end_line = lex.ctx->raw_linenum
 			t.source.raw_end_column = lex.ctx->column
 			'' restart..
-			if( ppDefineLoad( t.sym_chain->sym, currmacro, macrodepth, @macrostack(0), @macroresume(0), @t.source ) ) then
+			if( ppDefineLoad( t.sym_chain->sym, saved, t.source ) ) then
 				t.after_space = TRUE
 				'' Ignore the ID and read expanded text
 				return FALSE
@@ -2215,7 +1974,7 @@ private function readId( byref t as FBTOKEN, byval flags as LEXCHECK, _
 
 	if( fbLangOptIsSet( FB_LANG_OPT_PERIODS ) ) then
 		if( (flags and LEXCHECK_NOPERIOD) = 0 ) then
-			hCheckPeriods( @t, flags, t.sym_chain )
+			hCheckPeriods( t, flags, t.sym_chain )
 			'' A QB identifier that absorbed periods owns the additional text.
 			if( t.prdpos <> 0 ) then preserve_ending = FALSE
 		end if
@@ -2226,7 +1985,7 @@ end function
 
 private function hSkipWhitespace _
 	( _
-		byval t as FBTOKEN ptr, _
+		byref t as FBTOKEN, _
 		byval flags as LEXCHECK, _
 		byref char as uinteger _
 	) as integer
@@ -2239,10 +1998,10 @@ private function hSkipWhitespace _
 		select case as const char
 		'' EOF?
 		case 0
-			t->id = FB_TK_EOF
-			t->class = FB_TKCLASS_DELIMITER
-			t->dtype = FB_DATATYPE_INVALID
-			t->suffixchar = CHAR_NULL
+			t.id = FB_TK_EOF
+			t.class = FB_TKCLASS_DELIMITER
+			t.dtype = FB_DATATYPE_INVALID
+			t.suffixchar = CHAR_NULL
 			return TRUE
 
 		'' line continuation?
@@ -2289,23 +2048,23 @@ private function hSkipWhitespace _
 			end if
 
 			if( islinecont = FALSE ) then
-				t->id = FB_TK_EOL
-				t->class = FB_TKCLASS_DELIMITER
-				t->dtype = FB_DATATYPE_INVALID
-				t->suffixchar = CHAR_NULL
-				t->len = 1
-				t->text[0] = CHAR_LF
-				t->text[1] = 0
+				t.id = FB_TK_EOL
+				t.class = FB_TKCLASS_DELIMITER
+				t.dtype = FB_DATATYPE_INVALID
+				t.suffixchar = CHAR_NULL
+				t.len = 1
+				t.text[0] = CHAR_LF
+				t.text[1] = 0
 				return TRUE
 			end if
 
-			t->after_space = TRUE
+			t.after_space = TRUE
 			UPDATE_LINENUM( )
 			islinecont = FALSE
 
 		'' white-space?
 		case CHAR_TAB, CHAR_SPACE
-			t->after_space = TRUE
+			t.after_space = TRUE
 			if( islinecont = FALSE ) then
 				if( (flags and LEXCHECK_NOWHITESPC) <> 0 ) then
 					exit do
@@ -2326,6 +2085,152 @@ private function hSkipWhitespace _
 	return FALSE
 end function
 
+'' Return TRUE when a block comment consumed the token and scanning must
+'' continue. The source span belongs to the next non-comment token.
+private function hReadPunctuation _
+	( _
+		byref t as FBTOKEN, _
+		byval char as uinteger, _
+		byval flags as LEXCHECK _
+	) as integer
+
+	t.id = char
+	t.dtype = t.id
+	t.suffixchar = CHAR_NULL
+	t.len = 1
+	t.text[0] = char                            '' t.text = chr( char )
+	t.text[1] = 0                               '' /
+	lexEatChar( )
+
+	select case as const char
+	'' '<', '>', '='?
+	case CHAR_LT, CHAR_GT, CHAR_EQ
+		t.class = FB_TKCLASS_OPERATOR
+
+		select case char
+		case CHAR_LT
+			select case lexCurrentChar( )
+			'' '<='?
+			case CHAR_EQ
+				t.text[t.len+0] = CHAR_EQ
+				t.text[t.len+1] = 0
+				t.len += 1
+				t.id = FB_TK_LE
+				lexEatChar( )
+
+			'' '<>'?
+			case CHAR_GT
+				t.text[t.len+0] = CHAR_GT
+				t.text[t.len+1] = 0
+				t.len += 1
+				t.id = FB_TK_NE
+				lexEatChar( )
+
+			case else
+				t.id = FB_TK_LT
+			end select
+
+		case CHAR_GT
+			'' '>='?
+			if( (fbGetGtInParensOnly( ) = FALSE) andalso (lexCurrentChar( ) = CHAR_EQ) ) then
+				t.text[t.len+0] = CHAR_EQ
+				t.text[t.len+1] = 0
+				t.len += 1
+				t.id = FB_TK_GE
+				lexEatChar( )
+			else
+				t.id = FB_TK_GT
+			end if
+
+		case CHAR_EQ
+			'' '=>'?
+			if( lexCurrentChar( ) = CHAR_GT ) then
+				t.text[t.len+0] = CHAR_GT
+				t.text[t.len+1] = 0
+				t.len += 1
+				t.id = FB_TK_DBLEQ
+				lexEatChar( )
+			else
+				t.id = FB_TK_EQ
+			end if
+		end select
+
+	'' '+', '*', '\', '^', '@'?
+	case CHAR_PLUS, CHAR_TIMES, CHAR_RSLASH, CHAR_CART, CHAR_AT
+		t.class = FB_TKCLASS_OPERATOR
+
+	'' '-'?
+	case CHAR_MINUS
+		t.class = FB_TKCLASS_OPERATOR
+
+		'' check for type-field dereference
+		if( lexCurrentChar( ) = CHAR_GT ) then
+			t.text[t.len+0] = CHAR_GT
+			t.text[t.len+1] = 0
+			t.len += 1
+			t.id = FB_TK_FIELDDEREF
+			lexEatChar( )
+		end if
+
+	'' '/'?
+	case CHAR_SLASH
+		t.class = FB_TKCLASS_OPERATOR
+		'' only check for multiline comment if not inside
+		'' a single line comment already (thanks to VonGodric for help)
+		if( (flags and LEXCHECK_NOMULTILINECOMMENT) = 0 ) then
+			'' "/'"?
+			if( lexCurrentChar( ) = CHAR_APOST ) then
+				'' multi-line comment..
+				hMultiLineComment( )
+				t.after_space = TRUE
+				return TRUE
+			end if
+		end if
+
+	'' '''
+	case CHAR_APOST
+		t.class = FB_TKCLASS_DELIMITER
+		t.id = FB_TK_COMMENT
+
+	'' ':'
+	case CHAR_COLON
+		t.class = FB_TKCLASS_DELIMITER
+		t.id = FB_TK_STMTSEP
+
+	'' '(', ')', ',', ';', '.', '{', '}', '[', ']'?
+	case CHAR_LPRNT, CHAR_RPRNT, CHAR_COMMA, _
+		CHAR_SEMICOLON, CHAR_DOT, CHAR_LBRACE, CHAR_RBRACE, _
+		CHAR_LBRACKET, CHAR_RBRACKET
+		t.class = FB_TKCLASS_DELIMITER
+
+	'' ' ', '\t'?
+	case CHAR_SPACE, CHAR_TAB
+		t.class = FB_TKCLASS_DELIMITER
+		t.id = CHAR_SPACE
+
+		'' The preprocessor keeps whitespace inside macro arguments.
+		'' Leave the next character unread when this token is full so
+		'' the caller can concatenate the whole run without truncation.
+		do while( t.len < FB_MAXLITLEN )
+			select case as const lexCurrentChar( )
+			case CHAR_SPACE, CHAR_TAB
+				lexEatChar( )
+				t.text[t.len] = CHAR_SPACE
+				t.len += 1
+			case else
+				exit do
+			end select
+		loop
+		t.text[t.len] = 0
+
+	'' anything else..
+	case else
+		t.class = FB_TKCLASS_UNKNOWN
+	end select
+
+	return FALSE
+end function
+
 '':::::
 '' Tokenization is an ordered scanner; each branch consumes the shared input state.
 ''
@@ -2339,6 +2244,11 @@ sub lexNextToken _
 	dim as integer reread = any, readchar = any
 	dim as longint semantic_literal_start_units
 	dim as integer preserve_ending = any
+
+	if( t = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	t->after_space = lex.ctx->after_space
 	lex.ctx->after_space = FALSE
@@ -2354,7 +2264,7 @@ sub lexNextToken _
 	t->literal_truncated = FALSE
 
 	'' skip white space
-	if( hSkipWhitespace( t, flags, char ) ) then
+	if( hSkipWhitespace( *t, flags, char ) ) then
 		t->source.source_file = env.inf.name
 		t->source.start_line = lex.ctx->linenum
 		t->source.start_column = lex.ctx->column
@@ -2368,7 +2278,7 @@ sub lexNextToken _
 		t->source.raw_end_line = lex.ctx->raw_linenum
 		t->source.raw_start_column = lex.ctx->column
 		t->source.raw_end_column = lex.ctx->column
-		t->source.raw_valid = (lex.ctx->kind <> LEX_TKCTX_CONTEXT_EVAL) and (t->source.macro_identity = 0)
+		t->source.raw_valid = (lex.ctx->kind <> LEX_TKCTX_CONTEXT_EVAL) andalso (t->source.macro_identity = 0)
 		exit sub
 	end if
 
@@ -2377,7 +2287,7 @@ sub lexNextToken _
 	t->source.source_file = env.inf.name
 	t->source.start_line = lex.ctx->linenum
 	t->source.start_column = lex.ctx->column
-	t->source.is_physical = (lex.ctx->kind <> LEX_TKCTX_CONTEXT_EVAL) and _
+	t->source.is_physical = (lex.ctx->kind <> LEX_TKCTX_CONTEXT_EVAL) andalso _
 		(lex.ctx->deflen = 0)
 	t->source.macro_identity = fbSemanticModelMacroTokenOrigin( )
 	fbSemanticModelMacroTokenStart(t->source)
@@ -2386,12 +2296,12 @@ sub lexNextToken _
 	t->source.raw_start_column = lex.ctx->column
 	t->source.raw_end_line = lex.ctx->raw_linenum
 	t->source.raw_end_column = lex.ctx->column
-	t->source.raw_valid = (lex.ctx->kind <> LEX_TKCTX_CONTEXT_EVAL) and (lex.ctx->deflen = 0)
+	t->source.raw_valid = (lex.ctx->kind <> LEX_TKCTX_CONTEXT_EVAL) andalso (lex.ctx->deflen = 0)
 
 	lex.ctx->lastfilepos = lex.ctx->filepos + (lex.ctx->buffptr - @lex.ctx->buff) - 1
 
 	semantic_literal_start_units = 0
-	if( (t->source.macro_identity <> 0) and fbSemanticExtraFactsEnabled(FB_SEMEXTRA_LITERAL_GROUPS) ) then
+	if( (t->source.macro_identity <> 0) andalso fbSemanticExtraFactsEnabled(FB_SEMEXTRA_LITERAL_GROUPS) ) then
 		semantic_literal_start_units = lexGetMacroRemainingUnits()
 	end if
 	select case as const char
@@ -2401,7 +2311,7 @@ sub lexNextToken _
 		if( (flags and (LEXCHECK_NOLINECONT or LEXCHECK_NOSUFFIX)) = 0 ) then
 			var lachar = lexGetLookAheadChar( )
 			'' '0' .. '9'?
-			if( (lachar >= CHAR_0) and (lachar <= CHAR_9) ) then
+			if( (lachar >= CHAR_0) andalso (lachar <= CHAR_9) ) then
 				hReadNumber( *t, flags )
 				exit select
 			end if
@@ -2435,57 +2345,15 @@ sub lexNextToken _
 
 	'' '"'?
 	case CHAR_QUOTE
-		t->class = FB_TKCLASS_STRLITERAL
-		t->id = iif( env.opt.escapestr, FB_TK_STRLIT_ESC, FB_TK_STRLIT )
-		t->dtype = FB_DATATYPE_INVALID
-
-		if( env.inf.format = FBFILE_FORMAT_ASCII ) then
-			hReadString( t, @t->text, flags, FB_MAXLITLEN )
-		else
-			hReadWStr( t, @t->textw, flags, FB_MAXLITLEN )
-		end if
+		hReadLiteral( *t, flags, CHAR_NULL )
 
 	'' '!' | '$'?
 	case CHAR_EXCL, CHAR_DOLAR
-		'' '"' following?
 		if( lexGetLookAheadChar( ) <> CHAR_QUOTE ) then
 			readchar = TRUE
 		else
 			lexEatChar( )
-
-			t->class = FB_TKCLASS_STRLITERAL
-			t->id = iif( char = CHAR_EXCL, FB_TK_STRLIT_ESC, FB_TK_STRLIT_NOESC )
-			t->dtype = FB_DATATYPE_INVALID
-			dim as integer maxlen = FB_MAXLITLEN
-
-			'' The string modifier uses the first buffer element when quotes are kept.
-			if( flags and LEXCHECK_NOQUOTES ) then maxlen -= 1
-
-			if( env.inf.format = FBFILE_FORMAT_ASCII ) then
-				dim as zstring ptr ps = any
-
-				'' do not preserve the string modifier?
-				if( (flags and LEXCHECK_NOQUOTES) = 0 ) then
-					ps = @t->text
-				else
-					t->text[0] = char
-					ps = @t->text[1]
-				end if
-
-				hReadString( t, ps, flags, maxlen )
-			else
-				dim as wstring ptr ps = any
-
-				'' do not preserve the string modifier?
-				if( (flags and LEXCHECK_NOQUOTES) = 0 ) then
-					ps = @t->textw
-				else
-					t->textw[0] = char
-					ps = @t->textw[1]
-				end if
-
-				hReadWStr( t, ps, flags, maxlen )
-			end if
+			hReadLiteral( *t, flags, char )
 		end if
 
 	'':::::
@@ -2493,138 +2361,7 @@ sub lexNextToken _
 		readchar = TRUE
 	end select
 
-	if( readchar ) then
-		t->id = char
-		t->dtype = t->id
-		t->suffixchar = CHAR_NULL
-		t->len = 1
-		t->text[0] = char                            '' t.text = chr( char )
-		t->text[1] = 0                               '' /
-		lexEatChar( )
-
-		select case as const char
-		'' '<', '>', '='?
-		case CHAR_LT, CHAR_GT, CHAR_EQ
-			t->class = FB_TKCLASS_OPERATOR
-
-			select case char
-			case CHAR_LT
-				select case lexCurrentChar( )
-				'' '<='?
-				case CHAR_EQ
-					t->text[t->len+0] = CHAR_EQ
-					t->text[t->len+1] = 0
-					t->len += 1
-					t->id = FB_TK_LE
-					lexEatChar( )
-
-				'' '<>'?
-				case CHAR_GT
-					t->text[t->len+0] = CHAR_GT
-					t->text[t->len+1] = 0
-					t->len += 1
-					t->id = FB_TK_NE
-					lexEatChar( )
-
-				case else
-					t->id = FB_TK_LT
-				end select
-
-			case CHAR_GT
-				'' '>='?
-				if( (fbGetGtInParensOnly( ) = FALSE) andalso (lexCurrentChar( ) = CHAR_EQ) ) then
-					t->text[t->len+0] = CHAR_EQ
-					t->text[t->len+1] = 0
-					t->len += 1
-					t->id = FB_TK_GE
-					lexEatChar( )
-				else
-					t->id = FB_TK_GT
-				end if
-
-			case CHAR_EQ
-				'' '=>'?
-				if( lexCurrentChar( ) = CHAR_GT ) then
-					t->text[t->len+0] = CHAR_GT
-					t->text[t->len+1] = 0
-					t->len += 1
-					t->id = FB_TK_DBLEQ
-					lexEatChar( )
-				else
-					t->id = FB_TK_EQ
-				end if
-			end select
-
-		'' '+', '*', '\', '^', '@'?
-		case CHAR_PLUS, CHAR_TIMES, CHAR_RSLASH, CHAR_CART, CHAR_AT
-			t->class = FB_TKCLASS_OPERATOR
-
-		'' '-'?
-		case CHAR_MINUS
-			t->class = FB_TKCLASS_OPERATOR
-
-			'' check for type-field dereference
-			if( lexCurrentChar( ) = CHAR_GT ) then
-				t->text[t->len+0] = CHAR_GT
-				t->text[t->len+1] = 0
-				t->len += 1
-				t->id = FB_TK_FIELDDEREF
-				lexEatChar( )
-			end if
-
-		'' '/'?
-		case CHAR_SLASH
-			t->class = FB_TKCLASS_OPERATOR
-			'' only check for multiline comment if not inside
-			'' a single line comment already (thanks to VonGodric for help)
-			if( (flags and LEXCHECK_NOMULTILINECOMMENT) = 0 ) then
-				'' "/'"?
-				if( lexCurrentChar( ) = CHAR_APOST ) then
-					'' multi-line comment..
-					hMultiLineComment( )
-					t->after_space = TRUE
-					reread = TRUE
-				end if
-			end if
-
-		'' '''
-		case CHAR_APOST
-			t->class = FB_TKCLASS_DELIMITER
-			t->id = FB_TK_COMMENT
-
-		'' ':'
-		case CHAR_COLON
-			t->class = FB_TKCLASS_DELIMITER
-			t->id = FB_TK_STMTSEP
-
-		'' '(', ')', ',', ';', '.', '{', '}', '[', ']'?
-		case CHAR_LPRNT, CHAR_RPRNT, CHAR_COMMA, _
-			CHAR_SEMICOLON, CHAR_DOT, CHAR_LBRACE, CHAR_RBRACE, _
-			CHAR_LBRACKET, CHAR_RBRACKET
-			t->class = FB_TKCLASS_DELIMITER
-
-		'' ' ', '\t'?
-		case CHAR_SPACE, CHAR_TAB
-			t->class = FB_TKCLASS_DELIMITER
-			t->id = CHAR_SPACE
-
-			do
-				select case as const lexCurrentChar( )
-				case CHAR_SPACE, CHAR_TAB
-					lexEatChar( )
-					t->text[t->len] = CHAR_SPACE            '' t.text += " "
-					t->len += 1
-				case else
-					t->text[t->len] = 0                     '' t.text += chr( 0 )
-					exit do
-				end select
-			loop
-
-		'' anything else..
-		case else
-			t->class = FB_TKCLASS_UNKNOWN
-		end select
-	end if
+	if( readchar ) then reread = hReadPunctuation( *t, char, flags )
 
 	loop while( reread )
 
@@ -2660,7 +2397,7 @@ private sub hMultiLineComment( ) static
 	comment_first.raw_start_column = lex.ctx->column - 1
 	comment_first.raw_end_column = lex.ctx->column - 1
 	comment_first.macro_identity = fbSemanticModelMacroTokenOrigin()
-	comment_first.raw_valid = (lex.ctx->kind <> LEX_TKCTX_CONTEXT_EVAL) and _
+	comment_first.raw_valid = (lex.ctx->kind <> LEX_TKCTX_CONTEXT_EVAL) andalso _
 		(lex.ctx->deflen = 0) and (comment_first.macro_identity = 0)
 	comment_first.is_physical = comment_first.raw_valid
 	dim as integer cnt
@@ -2787,7 +2524,7 @@ function lexGetLookAhead _
 		lexNextToken( lex.ctx->tail, flags )
 	end if
 
-	function = lex.ctx->tail->id
+	return lex.ctx->tail->id
 
 end function
 
@@ -2811,7 +2548,7 @@ function lexGetLookAheadClass _
 		lexNextToken( lex.ctx->tail, flags )
 	end if
 
-	function = lex.ctx->tail->class
+	return lex.ctx->tail->class
 
 end function
 
@@ -2886,8 +2623,9 @@ private function lexGetStrLitText( byval tk as integer ) as string
 
 	DZstrConcatAssignC( s, asc( """" ) )
 
-	function = *s.data
+	dim as string text = *s.data
 	DZstrAllocate( s, 0 )
+	return text
 end function
 
 sub lexPPOnlyEmitToken( )
@@ -2913,7 +2651,7 @@ sub lexPPOnlyEmitToken( )
 		elseif( lexGetToken( ) = FB_TK_EOL ) then
 			'' except for lines that really were empty, to help readability in the output.
 			if( lex.ctx->lasttk_id = FB_TK_EOL ) then
-				print #env.ppfile_num, ""
+				print #env.ppfile_num,
 			end if
 		end if
 
@@ -2930,7 +2668,7 @@ sub lexPPOnlyEmitToken( )
 		dim as LEX_LOCATION location = lexGetCurrentLocation( )
 		if( location.source_file = pponly_location.source_file ) then
 			while( pponly_lastline < location.start_line )
-				pponly_ln += " _" + chr( 10 )
+				pponly_ln += " _" + LFCHAR
 				pponly_lastline += 1
 			wend
 		end if
@@ -3045,9 +2783,9 @@ end function
 '':::::
 sub lexReadLine _
 	( _
-		byval endchar as uinteger = INVALID, _
+		byval endchar as uinteger, _
 		byval dst as zstring ptr, _
-		byval skipline as integer = FALSE _
+		byval skipline as integer _
 	) static
 
 	dim as uinteger char

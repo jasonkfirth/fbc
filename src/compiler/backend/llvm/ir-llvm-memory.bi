@@ -2,6 +2,7 @@
 '' -----------------------------------------------
 ''
 '' File: backend/llvm/ir-llvm-memory.bi
+'' Private implementation include for ir-llvm.bas.
 ''
 '' Purpose:
 ''
@@ -90,7 +91,7 @@ private function hCopyMemoryByval _
 	var valuetype = hEmitType( dtype, subtype )
 	var allocline = string( ctx.indent, TABCHAR ) + hVregToStr(slot) + _
 	    " = alloca " + valuetype + ", align " & hMemoryByvalAlignment(subtype) & NEWLINE
-	hAppendOutputBuffer( @ctx.proc_allocas, strptr(allocline), len(allocline) )
+	hAppendOutputBuffer( @ctx.proc_allocas, strptr(allocline), cuint(len(allocline)) )
 
 	if( irIsREG(value) andalso (typeIsPtr(value->dtype) = FALSE) ) then
 		hWriteLine( "store " + valuetype + " " + hVregToStr(value) + ", " + _

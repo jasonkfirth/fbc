@@ -47,13 +47,13 @@ end type
 
 declare sub hDeclUDT _
 	( _
-		byval sym as FBSYMBOL ptr, _
+		byref sym as FBSYMBOL, _
 		byval dimtbelements as integer _
 	)
 
 declare sub hDeclENUM _
 	( _
-		byval sym as FBSYMBOL ptr _
+		byref sym as FBSYMBOL _
 	)
 
 declare function hDeclPointer _
@@ -64,7 +64,7 @@ declare function hDeclPointer _
 declare function hGetDataType _
 	( _
 		byval sym as FBSYMBOL ptr, _
-		byval arraydimensions as integer = 0 _
+		byval requesteddimtbelements as integer = 0 _
 	) as string
 
 '' globals
@@ -409,7 +409,7 @@ sub edbgScopeBegin _
 
 	'' called by ir->ast
 
-	if( env.clopt.debuginfo = FALSE ) then
+	if( (env.clopt.debuginfo = FALSE) orelse s = NULL ) then
 		exit sub
 	end if
 
@@ -426,7 +426,7 @@ sub edbgScopeEnd _
 
 	'' called by ir->ast
 
-	if( env.clopt.debuginfo = FALSE ) then
+	if( (env.clopt.debuginfo = FALSE) orelse s = NULL ) then
 		exit sub
 	end if
 
@@ -441,7 +441,7 @@ sub edbgEmitScopeINI _
 		byval s as FBSYMBOL ptr _
 	) static
 
-	if( env.clopt.debuginfo = FALSE ) then
+	if( (env.clopt.debuginfo = FALSE) orelse (s = NULL) orelse (s->scp.dbg.inilabel = NULL) ) then
 		exit sub
 	end if
 
@@ -455,7 +455,7 @@ sub edbgEmitScopeEND _
 		byval s as FBSYMBOL ptr _
 	) static
 
-	if( env.clopt.debuginfo = FALSE ) then
+	if( (env.clopt.debuginfo = FALSE) orelse (s = NULL) orelse (s->scp.dbg.endlabel = NULL) ) then
 		exit sub
 	end if
 
@@ -468,6 +468,9 @@ sub edbgProcBegin _
 	( _
 		byval proc as FBSYMBOL ptr _
 	) static
+	if( (proc = NULL) orelse (proc->proc.ext = NULL) ) then
+		exit sub
+	end if
 
 	'' called by ir->ast
 
@@ -480,6 +483,9 @@ sub edbgProcEnd _
 	( _
 		byval proc as FBSYMBOL ptr _
 	) static
+	if( (proc = NULL) orelse (proc->proc.ext = NULL) ) then
+		exit sub
+	end if
 
 	'' called by ir->ast
 
@@ -500,8 +506,8 @@ sub edbgProcEmitBegin _
 
 end sub
 
-private sub hDeclArgs(byval proc as FBSYMBOL ptr)
-	dim as FBSYMBOL ptr s = symbGetProcSymbTbHead( proc )
+private sub hDeclArgs(byref proc as FBSYMBOL)
+	dim as FBSYMBOL ptr s = symbGetProcSymbTbHead( @proc )
 	while (s)
 		if (symbIsVar(s)) then
 			'' Parameter?
@@ -521,7 +527,7 @@ sub edbgEmitProcHeader _
 
 	dim as string desc, procname
 
-	if( env.clopt.debuginfo = FALSE ) then
+	if( (env.clopt.debuginfo = FALSE) orelse (proc = NULL) orelse (proc->proc.ext = NULL) ) then
 		exit sub
 	end if
 
@@ -564,7 +570,7 @@ sub edbgEmitProcHeader _
 
 	hEmitSTABS( STAB_TYPE_FUN, desc, 0, proc->proc.ext->dbg.iniline, procname )
 
-	hDeclArgs( proc )
+	hDeclArgs( *proc )
 
 	''
 	ctx.isnewline = TRUE
@@ -577,22 +583,25 @@ end sub
 '':::::
 private sub hDeclLocalVars _
 	( _
-		byval proc as FBSYMBOL ptr, _
-		byval blk as FBSYMBOL ptr, _
+		byref proc as FBSYMBOL, _
+		byref blk as FBSYMBOL, _
 		byval inilabel as FBSYMBOL ptr, _
 		byval endlabel as FBSYMBOL ptr _
 	)
+	if( (inilabel = NULL) orelse (endlabel = NULL) ) then
+		exit sub
+	end if
 
 	dim as FBSYMBOL ptr shead, s
 	static as integer scopecnt
 
 	'' proc?
-	if( symbIsProc( blk ) ) then
-		shead = symbGetProcSymbTbHead( blk )
+	if( symbIsProc( @blk ) ) then
+		shead = symbGetProcSymbTbHead( @blk )
 
 	'' scope block..
 	else
-		shead = symbGetScopeSymbTbHead( blk )
+		shead = symbGetScopeSymbTbHead( @blk )
 	end if
 
 	'' for each symbol..
@@ -634,14 +643,14 @@ private sub hDeclLocalVars _
 	hEmitSTABN( STAB_TYPE_LBRAC, _
 				0, _
 				0, _
-				*symbGetMangledName( inilabel ) + "-" + *symbGetMangledName( proc ) )
+				*symbGetMangledName( inilabel ) + "-" + *symbGetMangledName( @proc ) )
 
 	if( scopecnt > 0 ) then
 		'' for each scope..
 		s = shead
 		do while( s <> NULL )
 			if( symbIsScope( s ) ) then
-				hDeclLocalVars( proc, s, s->scp.dbg.inilabel, s->scp.dbg.endlabel )
+				hDeclLocalVars( proc, *s, s->scp.dbg.inilabel, s->scp.dbg.endlabel )
 			end if
 
 			s = s->next
@@ -651,7 +660,7 @@ private sub hDeclLocalVars _
 	hEmitSTABN( STAB_TYPE_RBRAC, _
 				0, _
 				0, _
-				*symbGetMangledName( endlabel ) + "-" + *symbGetMangledName( proc ) )
+				*symbGetMangledName( endlabel ) + "-" + *symbGetMangledName( @proc ) )
 
 end sub
 
@@ -665,7 +674,7 @@ sub edbgEmitProcFooter _
 
 	dim as string procname, lname
 
-	if( env.clopt.debuginfo = FALSE ) then
+	if( (env.clopt.debuginfo = FALSE) orelse (proc = NULL) orelse (initlabel = NULL) orelse (exitlabel = NULL) ) then
 		exit sub
 	end if
 
@@ -673,7 +682,7 @@ sub edbgEmitProcFooter _
 	procname = *symbGetMangledName( proc )
 
 	''
-	hDeclLocalVars( proc, proc, initlabel, exitlabel )
+	hDeclLocalVars( *proc, *proc, initlabel, exitlabel )
 
 	lname = *symbUniqueLabel( )
 	hSTABLABEL( lname )
@@ -826,16 +835,20 @@ private function hGetDataType _
 	select case as const dtype
 	'' UDT?
 	case FB_DATATYPE_STRUCT
+		if( (subtype = NULL) andalso symbIsStruct( sym ) ) then subtype = sym
+		if( subtype = NULL ) then return desc + str( remapTB(FB_DATATYPE_VOID) )
 		if( subtype->udt.dbg.typenum = INVALID ) then
-			hDeclUDT( subtype, dimtbelements )
+			hDeclUDT( *subtype, dimtbelements )
 		end if
 
 		desc += str( subtype->udt.dbg.typenum )
 
 	'' ENUM?
 	case FB_DATATYPE_ENUM
+		if( (subtype = NULL) andalso symbIsEnum( sym ) ) then subtype = sym
+		if( subtype = NULL ) then return desc + str( remapTB(FB_DATATYPE_VOID) )
 		if( subtype->enum_.dbg.typenum = INVALID ) then
-			hDeclENUM( subtype )
+			hDeclENUM( *subtype )
 		end if
 
 		desc += str( subtype->enum_.dbg.typenum )
@@ -857,10 +870,8 @@ private function hGetDataType _
 			desc += "ar1;"
 			desc += "0;"
 			desc += str( symbGetSizeOf(sym) \ typeGetSize( dtype ) - 1) + ";"
-			desc += str( remapTB(dtype) )
-		else
-			desc += str( remapTB(dtype) )
 		end if
+		desc += str( remapTB(dtype) )
 
 	'' ordinary type..
 	case else
@@ -868,30 +879,30 @@ private function hGetDataType _
 
 	end select
 
-	function = desc
+	return desc
 
 end function
 
 private sub hDeclUDT _
 	( _
-		byval sym as FBSYMBOL ptr, _
+		byref sym as FBSYMBOL, _
 		byval dimtbelements as integer _
 	)
 
 	dim as FBSYMBOL ptr fld = any
 	dim as DZSTRING desc
 
-	assert( symbIsStruct( sym ) )
+	assert( symbIsStruct( @sym ) )
 	DZstrZero( desc )
 
-	sym->udt.dbg.typenum = ctx.typecnt
+	sym.udt.dbg.typenum = ctx.typecnt
 	ctx.typecnt += 1
 
-	DZstrAssign( desc, symbGetDBGName( sym ) )
+	DZstrAssign( desc, symbGetDBGName( @sym ) )
 
-	DZstrConcatAssign( desc, ":Tt" + str( sym->udt.dbg.typenum ) + "=s" + str( symbGetSizeOf( sym ) ) )
+	DZstrConcatAssign( desc, ":Tt" + str( sym.udt.dbg.typenum ) + "=s" + str( symbGetSizeOf( @sym ) ) )
 
-	fld = symbUdtGetFirstField( sym )
+	fld = symbUdtGetFirstField( @sym )
 	while( fld )
 
 		'' Skip fake dynamic array fields, only the descriptor is emitted
@@ -922,7 +933,7 @@ end sub
 '':::::
 private sub hDeclENUM _
 	( _
-		byval sym as FBSYMBOL ptr _
+		byref sym as FBSYMBOL _
 	)
 
 	dim as FBSYMBOL ptr e
@@ -930,14 +941,14 @@ private sub hDeclENUM _
 
 	DZstrZero( desc )
 
-	sym->enum_.dbg.typenum = ctx.typecnt
+	sym.enum_.dbg.typenum = ctx.typecnt
 	ctx.typecnt += 1
 
-	DZstrAssign( desc, symbGetDBGName( sym ) )
+	DZstrAssign( desc, symbGetDBGName( @sym ) )
 
-	DZstrConcatAssign( desc, ":T" + str( sym->enum_.dbg.typenum ) + "=e" )
+	DZstrConcatAssign( desc, ":T" + str( sym.enum_.dbg.typenum ) + "=e" )
 
-	e = symbGetENUMFirstElm( sym )
+	e = symbGetENUMFirstElm( @sym )
 	do while( e <> NULL )
 		DZstrConcatAssign( desc, symbGetName( e ) )
 		DZstrConcatAssign( desc, ":" )
@@ -964,7 +975,7 @@ sub edbgEmitGlobalVar _
 	dim as integer t = any
 	dim as string desc
 
-	if( env.clopt.debuginfo = FALSE ) then
+	if( (env.clopt.debuginfo = FALSE) orelse sym = NULL ) then
 		exit sub
 	end if
 
@@ -1027,7 +1038,7 @@ sub edbgEmitLocalVar _
 	dim as integer t = any
 	dim as string desc, value
 
-	if( env.clopt.debuginfo = FALSE ) then
+	if( (env.clopt.debuginfo = FALSE) orelse sym = NULL ) then
 		exit sub
 	end if
 
@@ -1067,7 +1078,7 @@ end sub
 sub edbgEmitProcArg( byval sym as FBSYMBOL ptr )
 	dim as string desc
 
-	if( env.clopt.debuginfo = FALSE ) then
+	if( (env.clopt.debuginfo = FALSE) orelse sym = NULL ) then
 		exit sub
 	end if
 

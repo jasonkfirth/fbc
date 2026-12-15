@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - frontend ABI snapshots
 '' File: tooling/semantic-abi.bas
+'' Module state counts procedure and parameter ABI rows separately. Reset both
+'' counters before exporting another module.
 '' Purpose: Preserve source modes separately from native frontend ABI types.
 '' Responsibilities: Initialized result policy, formal lowering and counted closure.
 '' This file intentionally does NOT contain: backend decomposition or machine locations.
@@ -55,7 +57,8 @@ sub fbSemanticModelProcedureAbi( byval proc as FBSYMBOL ptr, byval identity as l
 	end if
 	dim as longint ordinal = hNext(procedure_abi_count)
 	if( ordinal = 0 ) then exit sub
-	dim as string state = "available", result_kind
+	dim as string state = "available"
+	dim as string result_kind
 	if( symbIsReturnByRef(proc) = FALSE ) then state = hPendingValueType(proc->typ, proc->subtype)
 	if( proc->proc.realdtype = FB_DATATYPE_INVALID ) then state = "unavailable"
 	if( state = "available" ) then
@@ -87,23 +90,36 @@ sub fbSemanticModelParameterAbi( byval proc as FBSYMBOL ptr, byval param as FBSY
 	end if
 	dim as longint observation = hNext(parameter_abi_count)
 	if( observation = 0 ) then exit sub
-	dim as string mode_name, state = "available"
+	dim as string mode_name, classification
+	dim as string state = "available"
 	select case param->param.mode
 	case FB_PARAMMODE_BYVAL
 		mode_name = "byval"
 		state = hPendingValueType(param->typ, param->subtype)
-	case FB_PARAMMODE_BYREF: mode_name = "byref"
+	case FB_PARAMMODE_BYREF
+		mode_name = "byref"
+		classification = "reference"
 	case FB_PARAMMODE_BYDESC
 		mode_name = "bydesc"
-		if( param->param.bydescrealsubtype = NULL ) then state = "pending-descriptor"
+		if( param->param.bydescrealsubtype = NULL ) then
+			state = "pending-descriptor"
+		else
+			classification = "descriptor"
+		end if
 	case FB_PARAMMODE_VARARG
 		mode_name = "vararg"
 		state = "variadic"
+		classification = "variadic"
+	case FB_PARAMMODE_BYVALARRAY
+		'' BYVALARRAY is a call-site request. A formal must already have
+		'' been lowered to a descriptor before its ABI can be observed.
+		fbSemanticModelFailAt("array argument mode used for a formal ABI parameter")
+		exit sub
 	case else
 		fbSemanticModelFailAt("unknown formal ABI passing mode")
 		exit sub
 	end select
-	dim as string abi_dtype, abi_subtype, classification
+	dim as string abi_dtype, abi_subtype
 	if( state = "available" ) then
 		'' This production helper only transforms the two local output values.
 		'' It does not resolve a source overload or mutate a formal. Incomplete
@@ -113,14 +129,9 @@ sub fbSemanticModelParameterAbi( byval proc as FBSYMBOL ptr, byval param as FBSY
 		symbGetRealParamDtype(param, dtype, subtype)
 		abi_dtype = fbSemanticModelTypeNumber(culng(dtype))
 		abi_subtype = fbSemanticModelNumber(fbSemanticModelSymbolId(subtype))
-		select case param->param.mode
-		case FB_PARAMMODE_BYVAL
+		if( param->param.mode = FB_PARAMMODE_BYVAL ) then
 			classification = iif(dtype = param->typ, "value", "implicit-reference")
-		case FB_PARAMMODE_BYREF: classification = "reference"
-		case FB_PARAMMODE_BYDESC: classification = "descriptor"
-		end select
-	elseif( state = "variadic" ) then
-		classification = "variadic"
+		end if
 	end if
 	hProperty(identity, "frontend-parameter-abi:" + fbSemanticModelNumber(observation), _
 		fbSemanticModelNumber(fbSemanticModelSymbolId(proc)) + TABCHAR + fbSemanticModelNumber(ordinal) + _

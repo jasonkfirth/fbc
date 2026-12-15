@@ -10,7 +10,7 @@
 
 '' This module owns the registration table. rtlInit registers its declarations
 '' for each compiler session; callers only receive the resulting symbol handles.
-dim shared as FB_RTL_PROCDEF funcdata(0 to ...) = _
+dim shared as const FB_RTL_PROCDEF funcdata(0 to ...) = _
 { _
 	( @"fb_Serialize", NULL, FB_DATATYPE_STRING, FB_FUNCMODE_FBCALL, _
 	  NULL, FB_RTL_OPT_NONE, 3, _

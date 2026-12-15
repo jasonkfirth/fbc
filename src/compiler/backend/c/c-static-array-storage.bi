@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-static-array-storage.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Omit unobserved private static storage and fixed-array metadata.
 	Responsibilities: Retain initializer dependencies before AST loading consumes
 	them, close live constant bindings, and preserve element lifetime and addresses.
@@ -18,24 +19,25 @@ type CSTATICCONSTANT
 	next_pending as CSTATICCONSTANT ptr
 end type
 
-private function hCStaticArrayPrivate(byval sym as FBSYMBOL ptr, byval allow_reference as integer = FALSE) as integer
-	if( sym = NULL orelse symbIsVar(sym) = FALSE ) then return FALSE
-	if( symbIsLocal(sym) = FALSE orelse symbIsStatic(sym) = FALSE ) then return FALSE
-	if( symbGetIsLiteral(sym) or symbIsDynamic(sym) or symbIsParamVar(sym) ) then return FALSE
-	if( symbIsRef(sym) and (allow_reference = FALSE) ) then return FALSE
-	if( (sym->attrib and (FB_SYMBATTRIB_SHARED or FB_SYMBATTRIB_PUBLIC or _
+private function hCStaticArrayPrivate(byref sym as FBSYMBOL, byval allow_reference as integer = FALSE) as integer
+	if( symbIsVar(@sym) = FALSE ) then return FALSE
+	if( symbIsLocal(@sym) = FALSE orelse symbIsStatic(@sym) = FALSE ) then return FALSE
+	if( symbGetIsLiteral(@sym) or symbIsDynamic(@sym) or symbIsParamVar(@sym) ) then return FALSE
+	if( symbIsRef(@sym) andalso (allow_reference = FALSE) ) then return FALSE
+	if( (sym.attrib and (FB_SYMBATTRIB_SHARED or FB_SYMBATTRIB_PUBLIC or _
 	    FB_SYMBATTRIB_COMMON or FB_SYMBATTRIB_EXTERN or FB_SYMBATTRIB_IMPORT)) <> 0 ) then return FALSE
-	return (symbIsExport(sym) = FALSE) and (symbIsThreadLocal(sym) = FALSE) and (symbIsThreadLocalC(sym) = FALSE)
+	return (symbIsExport(@sym) = FALSE) and (symbIsThreadLocal(@sym) = FALSE) and (symbIsThreadLocalC(@sym) = FALSE)
 end function
 
 private function hCStaticConstantCandidate(byval sym as FBSYMBOL ptr) as integer
-	if( hCStaticArrayPrivate(sym, TRUE) = FALSE ) then return FALSE
-	if( symbGetArrayDimensions(sym) <> 0 or symbIsDescriptor(sym) or symbIsDataDesc(sym) ) then return FALSE
+	if( (sym = NULL) orelse hCStaticArrayPrivate(*sym, TRUE) = FALSE ) then return FALSE
+	if( symbGetArrayDimensions(sym) <> 0 orelse symbIsDescriptor(sym) orelse symbIsDataDesc(sym) ) then return FALSE
 	if( (sym->attrib and FB_SYMBATTRIB_FUNCRESULT) <> 0 ) then return FALSE
 	if( symbIsRef(sym) = FALSE ) then
 		if( symbGetIsTemporary(sym) or symbHasCtor(sym) or symbHasDtor(sym) ) then return FALSE
 		select case as const typeGetClass(symbGetFullType(sym))
 		case FB_DATACLASS_INTEGER, FB_DATACLASS_FPOINT
+			exit select
 		case else
 			return FALSE
 		end select
@@ -83,27 +85,27 @@ private sub hCStaticConstantReference(byval sym as FBSYMBOL ptr, byref index as 
 end sub
 
 private function hCStaticArrayBacking(byval sym as FBSYMBOL ptr) as FBSYMBOL ptr
-	if( hCStaticArrayPrivate(sym) = FALSE ) then return NULL
+	if( (sym = NULL) orelse hCStaticArrayPrivate(*sym) = FALSE ) then return NULL
 	var backing = sym
 	if( symbIsDescriptor(sym) ) then backing = sym->var_.desc.array
-	if( hCStaticArrayPrivate(backing) = FALSE ) then return NULL
-	if( symbGetArrayDimensions(backing) <= 0 or symbGetIsTemporary(backing) ) then return NULL
+	if( (backing = NULL) orelse hCStaticArrayPrivate(*backing) = FALSE ) then return NULL
+	if( symbGetArrayDimensions(backing) <= 0 orelse symbGetIsTemporary(backing) ) then return NULL
 	if( symbHasCtor(backing) or symbHasDtor(backing) or symbIsDataDesc(backing) ) then return NULL
 	'' Only default zero storage is omitted. An initializer has its own meaning
 	'' even when the procedure never directly reads the declared array.
 	if( symbGetTypeIniTree(backing) <> NULL ) then return NULL
 	var descriptor = symbGetArrayDescriptor(backing)
-	if( hCStaticArrayPrivate(descriptor) = FALSE ) then return NULL
+	if( (descriptor = NULL) orelse hCStaticArrayPrivate(*descriptor) = FALSE ) then return NULL
 	if( symbIsDescriptor(descriptor) = FALSE ) then return NULL
 	if( (descriptor->stats and FB_SYMBSTATS_IMPLICIT) = 0 ) then return NULL
 	if( descriptor->var_.desc.array <> backing ) then return NULL
-	if( sym <> backing and sym <> descriptor ) then return NULL
+	if( sym <> backing andalso sym <> descriptor ) then return NULL
 	return backing
 end function
 
 private function hCStaticScalarCandidate(byval sym as FBSYMBOL ptr) as integer
-	if( hCStaticArrayPrivate(sym) = FALSE ) then return FALSE
-	if( symbGetArrayDimensions(sym) <> 0 or symbIsDescriptor(sym) ) then return FALSE
+	if( (sym = NULL) orelse hCStaticArrayPrivate(*sym) = FALSE ) then return FALSE
+	if( symbGetArrayDimensions(sym) <> 0 orelse symbIsDescriptor(sym) ) then return FALSE
 	if( symbGetIsTemporary(sym) or symbIsDataDesc(sym) ) then return FALSE
 	if( (sym->attrib and FB_SYMBATTRIB_FUNCRESULT) <> 0 ) then return FALSE
 	if( symbHasCtor(sym) or symbHasDtor(sym) ) then return FALSE
@@ -128,38 +130,41 @@ private sub hCStaticInitializerPush(byref work as TLIST, byval n as ASTNODE ptr)
 	item->node = n
 end sub
 
-private sub hCStaticInitializerTree(byval n as ASTNODE ptr, byref work as TLIST, byref index as THASH, byref pending as CSTATICCONSTANT ptr)
+private sub hCStaticInitializerTree(byval root as ASTNODE ptr, byref work as TLIST, byref index as THASH, byref pending as CSTATICCONSTANT ptr)
 	assert(listGetTail(@work) = NULL)
-	hCStaticInitializerPush(work, n)
+	hCStaticInitializerPush(work, root)
 	'' TYPEINI uses R for its sibling chain. A reusable work pool avoids call
 	'' stack growth for large constant arrays; NEXT belongs to statement lists.
-	while( listGetTail(@work) <> NULL )
+	do
 		var item = cptr(CSTATICINITIALIZERWORK ptr, listGetTail(@work))
-		n = item->node
+		if( item = NULL ) then exit do
+		'' Push accepts only live nodes. Popping releases the work entry
+		'' while the AST remains owned by the initializer.
+		dim byref n as ASTNODE = *item->node
 		listDelNode(@work, item)
-		select case as const n->class
+		select case as const n.class
 		case AST_NODECLASS_VAR, AST_NODECLASS_IDX, AST_NODECLASS_OFFSET, AST_NODECLASS_ADDROF
-			hCStaticArrayReference(n->sym)
-			hCStaticConstantReference(n->sym, index, pending)
+			hCStaticArrayReference(n.sym)
+			hCStaticConstantReference(n.sym, index, pending)
 		end select
-		if( n->class = AST_NODECLASS_CALL ) then
-			hCStaticArrayReference(n->call.tmpres)
-			hCStaticConstantReference(n->call.tmpres, index, pending)
-			var tail = n->call.strtail
+		if( n.class = AST_NODECLASS_CALL ) then
+			hCStaticArrayReference(n.call.tmpres)
+			hCStaticConstantReference(n.call.tmpres, index, pending)
+			var tail = n.call.strtail
 			while( tail <> NULL )
 				hCStaticArrayReference(tail->sym)
 				hCStaticConstantReference(tail->sym, index, pending)
 				hCStaticInitializerPush(work, tail->srctree)
 				tail = tail->prev
 			wend
-			hCStaticInitializerPush(work, n->call.profbegin)
-			hCStaticInitializerPush(work, n->call.profend)
+			hCStaticInitializerPush(work, n.call.profbegin)
+			hCStaticInitializerPush(work, n.call.profend)
 		end if
 		'' TYPEINI's R is a tail alias, not another child. Its item list starts
 		'' at L and links siblings through R; visit each expression once.
-		if( n->class <> AST_NODECLASS_TYPEINI ) then hCStaticInitializerPush(work, n->r)
-		hCStaticInitializerPush(work, n->l)
-	wend
+		if( n.class <> AST_NODECLASS_TYPEINI ) then hCStaticInitializerPush(work, n.r)
+		hCStaticInitializerPush(work, n.l)
+	loop
 end sub
 
 private sub hCStaticInitializerSymbols(byval sym as FBSYMBOL ptr, byref work as TLIST, byval close_descriptors as integer, byref index as THASH, byref pending as CSTATICCONSTANT ptr)
@@ -197,12 +202,16 @@ end sub
 
 private sub hCStaticArrayInitializers(byval proc as FBSYMBOL ptr)
 	if( c_local_refs_complete = FALSE ) then exit sub
+	if( proc = NULL ) then
+		c_local_refs_complete = FALSE
+		exit sub
+	end if
 	dim as TLIST work, entries
 	dim as THASH index
 	dim as CSTATICCONSTANT ptr pending
-	listInit(@work, 32, sizeof(CSTATICINITIALIZERWORK), LIST_FLAGS_CLEAR)
-	listInit(@entries, 32, sizeof(CSTATICCONSTANT), LIST_FLAGS_CLEAR)
-	hashInit(@index, 256, TRUE)
+	listInit(@work, C_POOL_NODES, sizeof(CSTATICINITIALIZERWORK), LIST_FLAGS_CLEAR)
+	listInit(@entries, C_POOL_NODES, sizeof(CSTATICCONSTANT), LIST_FLAGS_CLEAR)
+	hashInit(@index, C_LOCAL_HASH_BUCKETS, TRUE)
 	'' Borrow symbols only until this procedure's declarations are emitted.
 	'' Roots are actual body uses and initializers whose storage remains. A
 	'' pending list closes reference chains without repeated whole-scope scans;

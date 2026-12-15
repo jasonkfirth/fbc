@@ -145,18 +145,18 @@ function astNewDECL _
 	function = n
 end function
 
-function astLoadDECL( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadDECL( byref n as ASTNODE ) as IRVREG ptr
 	if( ast.doemit ) then
 		'' Emit local variable declarations in-line for the C backend
-		if( symbIsLocal( n->sym ) ) then
-			irEmitDECL( n->sym )
+		if( symbIsLocal( n.sym ) ) then
+			irEmitDECL( n.sym )
 		end if
 	end if
 
 	'' call ctor?
-	if( n->l <> NULL ) then
-		astLoad( n->l )
-		astDelNode( n->l )
+	if( n.l <> NULL ) then
+		astLoad( n.l )
+		astDelNode( n.l )
 	end if
 
 	function = NULL

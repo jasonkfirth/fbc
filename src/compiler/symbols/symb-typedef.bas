@@ -251,7 +251,7 @@ function symbAddTypedef _
 	end if
 
 	''
-	function = t
+	return t
 
 end function
 
@@ -281,7 +281,7 @@ function symbAddFwdRef _
 	''
 	symb.fwdrefcnt += 1
 
-	function = f
+	return f
 
 end function
 

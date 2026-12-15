@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - comparison contract observations
 '' File: tooling/semantic-compare-contracts-impl.bi
+'' Private implementation include for semantic-expressions.bas.
+'' Ownership: Comparison snapshots own their copied nodes and borrow symbol references.
 '' Purpose: Observe actual equality selection for a selected Compare method.
 '' Responsibilities: Original operands, silent overload scoring and complete counts.
 '' This file intentionally does NOT construct replacement calls or infer contracts.
@@ -18,7 +20,7 @@ private function hCopyCompareSnapshot(byval original as ASTNODE ptr, _
 	byref work_left as integer, byref complete as integer, byval depth as integer = 0) as ASTNODE ptr
 	if( original = NULL ) then return NULL
 	work_left -= 1
-	if( (work_left < 0) or (depth > 64) ) then complete = FALSE: return NULL
+	if( (work_left < 0) orelse (depth > 64) ) then complete = FALSE: return NULL
 	dim as ASTNODE ptr snapshot = allocate(sizeof(ASTNODE))
 	if( snapshot = NULL ) then complete = FALSE: return NULL
 	*snapshot = *original
@@ -58,7 +60,7 @@ end sub
 sub fbSemanticModelCompareBegin(byref observation as FB_SEMANTIC_COMPARE_PROBE, _
 	byval callee as FBSYMBOL ptr, byval receiver as ASTNODE ptr, byval source_type as FBSYMBOL ptr)
 	if( (fbSemanticModelFullEnabled( ) = FALSE) or lex.ctx->semantic_probe ) then exit sub
-	if( (callee = NULL) or (receiver = NULL) or (source_type = NULL) ) then exit sub
+	if( (callee = NULL) orelse (receiver = NULL) orelse (source_type = NULL) ) then exit sub
 	if( symbIsMethod(callee) = FALSE ) then exit sub
 	if( ucase(*symbGetName(callee)) <> "COMPARE" ) then exit sub
 	if( symbGetProcParams(callee) <> 2 ) then exit sub
@@ -78,7 +80,8 @@ sub fbSemanticModelCompareBegin(byref observation as FB_SEMANTIC_COMPARE_PROBE, 
 	'' would allocate fresh IIf/LOOP labels and alter subsequent code generation.
 	'' This bounded snapshot never enters an AST loader, constructor or deleter.
 	'' It neither owns auxiliary compiler data nor registers temporary references.
-	dim as integer work_left = 4096, complete = TRUE
+	dim as integer work_left = 4096
+	dim as integer complete = TRUE
 	observation.receiver = hCopyCompareSnapshot(original, work_left, complete)
 	if( complete = FALSE ) then
 		fbSemanticModelFailAt("comparison contract receiver snapshot is incomplete")
@@ -107,9 +110,11 @@ sub fbSemanticModelCompareArgument(byref observation as FB_SEMANTIC_COMPARE_PROB
 	dim as FB_CALL_ARG left_argument = any, right_argument = any
 	left_argument.expr = observation.receiver: left_argument.mode = INVALID: left_argument.next = @right_argument
 	right_argument.expr = argument: right_argument.mode = INVALID: right_argument.next = NULL
-	dim as FBSYMBOL ptr selected, head = symb.globOpOvlTb(AST_OP_EQ).head
+	dim as FBSYMBOL ptr selected
+	dim as FBSYMBOL ptr head = symb.globOpOvlTb(AST_OP_EQ).head
 	dim as FB_ERRMSG error_number = FB_ERRMSG_OK
-	dim as string status = "no-overload", mode_text = "other"
+	dim as string status = "no-overload"
+	dim as string mode_text = "other"
 	if( argument_mode = INVALID ) then
 		mode_text = "default"
 	elseif( argument_mode = FB_PARAMMODE_BYVAL ) then
@@ -160,7 +165,7 @@ sub fbSemanticModelCompareArgument(byref observation as FB_SEMANTIC_COMPARE_PROB
 end sub
 
 sub fbSemanticModelCompareFinish(byref observation as FB_SEMANTIC_COMPARE_PROBE, byval binding as longint)
-	if( (observation.receiver = NULL) or (binding <= 0) ) then exit sub
+	if( (observation.receiver = NULL) orelse (binding <= 0) ) then exit sub
 	if( len(observation.payload) = 0 ) then exit sub
 	if( semantic_compare_contract_count >= SEMANTIC_COMPARE_CONTRACT_LIMIT ) then
 		fbSemanticModelFailAt("comparison contract observation budget exceeded"): exit sub

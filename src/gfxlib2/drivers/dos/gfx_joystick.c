@@ -14,8 +14,6 @@
 
 #define CALCPOS(pos, min, max)	(((((float)(pos) - (float)(min)) * 2.0f) / ((float)(max) - (float)(min) + 1.0f)) - 1.0f)
 
-static int detected = TRUE;
-
 static int min_x1 = JOY_COUNT, min_y1 = JOY_COUNT, min_x2 = JOY_COUNT, min_y2 = JOY_COUNT;
 static int max_x1 = 0, max_y1 = 0, max_x2 = 0, max_y2 = 0;
 
@@ -28,12 +26,6 @@ FBCALL int fb_GfxGetJoystick(int id, ssize_t *buttons, float *a1, float *a2, flo
 	if ((id != 0) || !buttons || !a1 || !a2 || !a3 || !a4 ||
 	    !a5 || !a6 || !a7 || !a8)
 		return fb_ErrorSetNum(FB_RTERROR_ILLEGALFUNCTIONCALL);
-
-	if (!detected) {
-		*buttons = -1;
-		*a1 = *a2 = *a3 = *a4 = *a5 = *a6 = *a7 = *a8 = -1000.0;
-		return fb_ErrorSetNum(FB_RTERROR_ILLEGALFUNCTIONCALL);
-	}
 
 	fb_dos_cli();
 
@@ -60,10 +52,10 @@ FBCALL int fb_GfxGetJoystick(int id, ssize_t *buttons, float *a1, float *a2, flo
 
 	fb_dos_sti();
 
+	/* Sample again on the next call so a later attachment is not latched out. */
 	if ((count == JOY_COUNT) && ((x1 == JOY_COUNT) || (y1 == JOY_COUNT))) {
-		detected = FALSE;
 		*buttons = -1;
-		*a1 = *a2 = *a3 = *a4 = *a5 = *a6 = -1000.0;
+		*a1 = *a2 = *a3 = *a4 = *a5 = *a6 = *a7 = *a8 = -1000.0;
 		return fb_ErrorSetNum(FB_RTERROR_ILLEGALFUNCTIONCALL);
 	}
 

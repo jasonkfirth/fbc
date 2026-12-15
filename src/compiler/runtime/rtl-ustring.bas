@@ -12,7 +12,7 @@
 '' -------------------------------------------------------------------------
 '' USTRING runtime procedure definitions
 '' -------------------------------------------------------------------------
-dim shared as FB_RTL_PROCDEF ufuncdata(0 to ...) = _
+dim shared as const FB_RTL_PROCDEF ufuncdata(0 to ...) = _
 { _
 	( _
 		@FB_RTL_USTRFROMBYTES, NULL, _
@@ -491,7 +491,7 @@ function rtlToUstr( byval expr as ASTNODE ptr ) as ASTNODE ptr
 		proc = astNewCALL( PROCLOOKUP( USTRFROMWSTR ) )
 		if( astNewARG( proc, expr ) = NULL ) then return NULL
 	else
-		if( typeGetClass( dtype ) <> FB_DATACLASS_STRING and dtype <> FB_DATATYPE_CHAR ) then
+		if( typeGetClass( dtype ) <> FB_DATACLASS_STRING andalso dtype <> FB_DATATYPE_CHAR ) then
 			expr = rtlToStr( expr, FALSE )
 			if( expr = NULL ) then return NULL
 			dtype = astGetDataType( expr )

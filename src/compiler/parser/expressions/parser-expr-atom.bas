@@ -149,10 +149,11 @@ function cParentExpression _
 	if( lexGetToken( ) = CHAR_RPRNT ) then
 		'' These saved outer-parser constraints explain why some otherwise
 		'' value-neutral parentheses are required by this grammar context.
-		'' Bits: equality-only-in-parens 1, greater-than 2, indexing 4,
-		'' optional call parentheses 8. The restored options stay unchanged.
-		dim as integer group_context = iif(eqinparensonly, 1, 0) or _
-			iif(gtinparensonly, 2, 0) or iif(idxinparensonly, 4, 0) or iif(is_opt, 8, 0)
+		dim as integer group_context = 0
+		if( eqinparensonly ) then group_context or= FB_SEM_GROUP_EQ
+		if( gtinparensonly ) then group_context or= FB_SEM_GROUP_GT
+		if( idxinparensonly ) then group_context or= FB_SEM_GROUP_INDEX
+		if( is_opt ) then group_context or= FB_SEM_GROUP_OPTIONAL
 		dim as longint operands = fbSemanticModelCaptureOperands(parexpr, NULL, "group", group_context, semantic_site)
 		lexSkipToken( )
 		fbSemanticModelAttachOperands(parexpr, operands)
@@ -168,7 +169,7 @@ function cParentExpression _
 		end if
 	end if
 
-	function = parexpr
+	return parexpr
 
 end function
 
@@ -183,14 +184,14 @@ private function hFindId_QB _
 	dim as integer suffix = lexGetType( )
 	dim as integer defdtype = symbGetDefType( id )
 
-	do
+	do while( chain_ <> NULL )
 		dim as FBSYMBOL ptr sym = chain_->sym
 		dim as FBSYMBOL ptr var_sym = NULL
 
 		'' no suffix?
 		if( suffix = FB_DATATYPE_INVALID ) then
 
-			do
+			do while( sym <> NULL )
 				dim as integer is_match = TRUE
 				'' is the original symbol suffixed?
 				if( symbIsSuffixed( sym ) ) then
@@ -243,11 +244,11 @@ private function hFindId_QB _
 				end if
 
 				sym = sym->hash.next
-			loop while( sym <> NULL )
+			loop
 
 		'' suffix..
 		else
-			do
+			do while( sym <> NULL )
 				dim as integer is_match = any
 				if( suffix = FB_DATATYPE_STRING ) then
 					select case as const symbGetType( sym )
@@ -299,7 +300,7 @@ private function hFindId_QB _
 				end if
 
 				sym = sym->hash.next
-			loop while( sym <> NULL )
+			loop
 		end if
 
 		'' vars have the less priority than keywords and rtl procs
@@ -308,9 +309,9 @@ private function hFindId_QB _
 		end if
 
 		chain_ = symbChainGetNext( chain_ )
-	loop while( chain_ <> NULL )
+	loop
 
-	function = NULL
+	return NULL
 
 end function
 
@@ -327,9 +328,9 @@ private function hFindId _
 		return hFindId_QB( base_parent, chain_ )
 	end if
 
-	do
+	do while( chain_ <> NULL )
 		dim as FBSYMBOL ptr sym = chain_->sym
-		do
+		do while( sym <> NULL )
 			select case as const symbGetClass( sym )
 			case FB_SYMBCLASS_CONST
 				return cConstant( sym )
@@ -389,12 +390,12 @@ private function hFindId _
 			end select
 
 			sym = sym->hash.next
-		loop while( sym <> NULL )
+		loop
 
 		chain_ = symbChainGetNext( chain_ )
-	loop while( chain_ <> NULL )
+	loop
 
-	function = NULL
+	return NULL
 
 end function
 
@@ -407,8 +408,7 @@ private function hBaseMemberAccess _
 		_
 	) as ASTNODE ptr
 
-	'' BASE
-	assert( lexGetToken( ) = FB_TK_BASE )
+	'' hFindId has already matched BASE.  Consume it only after checking the method.
 
 	var proc = parser.currproc
 
@@ -458,7 +458,7 @@ private function hBaseMemberAccess _
 	loop
 
 	dim as FBSYMCHAIN chain_ = (base_, NULL, FALSE)
-	function = hFindId( symbGetSubtype( base_ ), @chain_, FB_PARSEROPT_EXPLICITBASE )
+	return hFindId( symbGetSubtype( base_ ), @chain_, FB_PARSEROPT_EXPLICITBASE )
 end function
 
 private function hCheckId _
@@ -568,7 +568,7 @@ function cAtom _
 
 	end select
 
-	function = NULL
+	return NULL
 end function
 
 '' end of parser/expressions/parser-expr-atom.bas

@@ -1,5 +1,7 @@
 '' Project: FreeBASIC C ERROR owner recovery
 '' File: backend/c/ordinary-recovery.bi
+'' Private implementation include for ir-hlc.bas.
+'' Ownership: The pending list owns boundary records. The plan owns the recovery index.
 '' Purpose: Return proved recovery edges to the original owner activation.
 '' Responsibilities: Own pending boundaries and keep resumable paths in callbacks.
 '' This file intentionally does NOT infer destinations of opaque transfers.
@@ -82,7 +84,7 @@ private function hCErrRecoveryEntries() as integer
 	var known = cptr(ubyte ptr, callocate(errorplan->count))
 	dim as C_ERROR_HANDLER proof
 	proof.live = callocate(errorplan->count)
-	if( errorplan->recovery_ids = NULL or known = NULL or proof.live = NULL ) then
+	if( errorplan->recovery_ids = NULL orelse known = NULL orelse proof.live = NULL ) then
 		deallocate known
 		deallocate proof.live
 		return FALSE
@@ -96,7 +98,7 @@ private function hCErrRecoveryEntries() as integer
 		for i as integer = 0 to errorplan->count - 1
 			if( errorplan->statements[i] = entry->branch ) then source_index = i: exit for
 		next
-		dim as integer candidate = (boundary_index >= 0 and target_index >= 0 and source_index >= 0)
+		dim as integer candidate = (boundary_index >= 0 andalso target_index >= 0 andalso source_index >= 0)
 		if( candidate ) then
 			candidate = (entry->target = errorplan->exit_label orelse (errorplan->original_live <> NULL andalso errorplan->original_live[target_index] <> 0))
 			candidate and= (entry->branch->class = AST_NODECLASS_BRANCH andalso _
@@ -107,7 +109,7 @@ private function hCErrRecoveryEntries() as integer
 			next
 			dim as integer from_handler = FALSE
 			for i as integer = 0 to errorplan->handlercount - 1
-				from_handler or= errorplan->handlers[i].live[source_index] <> 0
+				from_handler or= (errorplan->handlers[i].live[source_index] <> 0)
 			next
 			candidate and= from_handler
 		end if
@@ -129,7 +131,7 @@ private function hCErrRecoveryEntries() as integer
 					proof.live[i] = 0
 				next
 				proof.label = entry->target
-				var safe = hCErrMark(@proof)
+				var safe = hCErrMark(proof)
 				if( safe ) then
 					for i as integer = 0 to errorplan->count - 1
 						if( proof.live[i] = 0 ) then continue for
@@ -149,7 +151,7 @@ private function hCErrRecoveryEntries() as integer
 				selected = TRUE
 			end if
 		end if
-		if( entry->target_id = 0 and boundary_index >= 0 ) then
+		if( entry->target_id = 0 andalso boundary_index >= 0 ) then
 			'' Unselected synthetic boundaries have no emitted source entry.
 			var n = errorplan->statements[boundary_index]
 			n->class = AST_NODECLASS_NOP
@@ -161,9 +163,9 @@ private function hCErrRecoveryEntries() as integer
 	deallocate known
 	if( selected ) then
 		for i as integer = 0 to errorplan->handlercount - 1
-			var h = @errorplan->handlers[i]
+			dim byref h as C_ERROR_HANDLER = errorplan->handlers[i]
 			for j as integer = 0 to errorplan->count - 1
-				h->live[j] = 0
+				h.live[j] = 0
 			next
 			if( hCErrMark(h) = FALSE ) then return FALSE
 		next
@@ -178,7 +180,7 @@ private function hCErrRecoveryEntries() as integer
 	if( exit_index >= 0 ) then
 		dim as integer late_exit = FALSE
 		for i as integer = 0 to errorplan->handlercount - 1
-			late_exit or= errorplan->handlers[i].live[exit_index] <> 0
+			late_exit or= (errorplan->handlers[i].live[exit_index] <> 0)
 		next
 		if( late_exit ) then
 			errorplan->exit_target_id = exit_index + 2

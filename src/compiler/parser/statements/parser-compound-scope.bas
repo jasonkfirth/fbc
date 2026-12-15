@@ -42,9 +42,6 @@ sub cScopeStmtBegin( )
 	lexSkipToken( LEXCHECK_POST_SUFFIX )
 
 	n = astScopeBegin( )
-	if( n = NULL ) then
-		errReport( FB_ERRMSG_RECLEVELTOODEEP )
-	end if
 
 	''
 	stk = cCompStmtPush( FB_TK_SCOPE )

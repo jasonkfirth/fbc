@@ -1,5 +1,6 @@
 '' Project: FreeBASIC C backend
 '' File: backend/c/c-gosub.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Lower procedure-local GOSUB calls without setjmp/longjmp.
 '' Responsibilities: Allocate return identifiers, retain runtime API roots and
 ''     dispatch RETURN within the same C activation.

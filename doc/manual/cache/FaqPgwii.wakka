@@ -1,0 +1,42 @@
+{{fbdoc item="title" value="Wii port FAQ"}}----
+
+This page describes the FreeBASIC homebrew target for the Nintendo Wii.
+
+**Wii port questions:**
+	==- What hardware and toolchain does this target use?==
+	==- How do I build a Wii program or homebrew bundle?==
+	==- Where can I run the result?==
+
+{{fbdoc item="back" value="DocToc|Table of Contents"}}
+
+----
+
+==What hardware and toolchain does this target use?==
+	This target is for Wii homebrew. It uses the devkitPPC compiler and libogc; a desktop PowerPC compiler is not a substitute. Use ##fbc-wii## to select the matching compiler, libraries, and conversion tools. The target define ##[[KeyPgDdfbwii|__FB_WII__]]## is available for code that needs Wii-specific behavior.
+
+==How do I build a Wii program or homebrew bundle?==
+	Build a standalone DOL file with:
+
+%%(sh)
+fbc-wii program.bas -x program.dol
+%%
+
+	To create a folder with ##boot.dol## and optional asset files:
+
+%%(sh)
+fbc-wii program.bas --bundle my-program --assets game-data
+%%
+
+	The bundle layout is suitable for the Homebrew Channel and Dolphin. See [[DevBuildWii|Building for Wii]] for package requirements and build scripts.
+
+==Where can I run the result?==
+	Run the DOL on a Wii set up for homebrew or use Dolphin. Check startup, graphics, sound, and controller input on the emulator or hardware used for release testing; a successful cross-compile alone does not establish runtime compatibility.
+
+{{fbdoc item="see"}}
+	- [[DevBuildWii|Building for Wii]]
+	- ##[[CompilerOpttarget|-target]]##
+	- ##[[KeyPgDdfbwii|__FB_WII__]]##
+	- [[FaqPgjs|JavaScript target FAQ]]
+	- [[FaqPgandroid|Android port FAQ]]
+
+{{fbdoc item="back" value="DocToc|Table of Contents"}}

@@ -316,7 +316,7 @@ private sub cConstAssign _
 
 	'' A constant's selected destination is just as important as a variable's.
 	'' Publish only after successful symbol creation, using the original RHS.
-	if( (symbol <> NULL) and (doskip = FALSE) ) then
+	if( (symbol <> NULL) andalso (doskip = FALSE) ) then
 		fbSemanticModelAssignmentTarget(semantic_initializer, symbol, symbGetFullType(symbol), _
 			symbGetSubtype(symbol), "initializer")
 	end if

@@ -19,6 +19,7 @@
 
 #include once "support/common.bi"
 #include once "support/containers/list.bi"
+#include once "support/containers/hash.bi"
 #include once "support/containers/flist.bi"
 #include once "support/containers/stack.bi"
 #include once "support/containers/pool.bi"
@@ -72,8 +73,77 @@ for initial as integer = 1 to 3
 	assert(listGetHead(@nodes) = NULL)
 next
 
+'' Growing a partly used list must keep its remaining free nodes.
+scope
+	dim as TLIST nodes
+	listInit(@nodes, 2, sizeof(integer))
+	var firstNode = listNewNode(@nodes)
+	listAllocTB(@nodes, 1)
+	var secondNode = listNewNode(@nodes)
+	var thirdNode = listNewNode(@nodes)
+	assert(nodes.nodes = 3)
+	assert(listGetHead(@nodes) = firstNode)
+	assert(listGetTail(@nodes) = thirdNode)
+	assert(listGetPrev(thirdNode) = secondNode)
+	assert(listGetNext(firstNode) = secondNode)
+	listEnd(@nodes)
+end scope
+
+'' Unlinked payloads share their first bytes with the free-list links.
+'' Repeated use must clear the payload without losing the rest of the pool.
+scope
+	dim as TLIST rawNodes
+	const payloadSize = 3 * sizeof(any ptr)
+	listInit(@rawNodes, 2, payloadSize, LIST_FLAGS_LINKFREENODES or LIST_FLAGS_CLEARNODES)
+	dim as ubyte ptr firstNode = listNewNode(@rawNodes)
+	for i as integer = 0 to payloadSize - 1
+		assert(firstNode[i] = 0)
+		firstNode[i] = &hff
+	next
+	listDelNode(@rawNodes, firstNode)
+	dim as ubyte ptr reused = listNewNode(@rawNodes)
+	assert(reused = firstNode)
+	for i as integer = 0 to payloadSize - 1
+		assert(reused[i] = 0)
+	next
+	var other = listNewNode(@rawNodes)
+	assert(other <> reused)
+	assert(rawNodes.nodes = 2)
+	listEnd(@rawNodes)
+end scope
+
+'' A single bucket forces collisions. Multiple tables share one item
+'' pool, but ending one must leave the other table's keys intact.
+scope
+	dim as TSTRSET names, copied
+	strsetInit(@names, 1)
+	strsetInit(@copied, 1)
+	strsetAdd(@names, "first", 1)
+	strsetAdd(@names, "middle", 2)
+	strsetAdd(@names, "last", 3)
+	strsetAdd(@names, "middle", 4)
+	strsetCopy(@copied, @names)
+	dim as TSTRSETITEM ptr entry = hashLookup(@names.hash, "middle")
+	assert(entry <> NULL)
+	assert(entry->userdata = 2)
+	strsetDel(@names, entry->s)
+	assert(hashLookup(@names.hash, "middle") = NULL)
+	assert(listGetNext(listGetHead(@names.list)) = listGetTail(@names.list))
+	strsetDel(@names, "first")
+	strsetDel(@names, "last")
+	assert(listGetHead(@names.list) = NULL)
+	strsetAdd(@names, "other", 5)
+	strsetEnd(@names)
+	entry = hashLookup(@copied.hash, "middle")
+	assert(entry <> NULL)
+	assert(entry->userdata = 2)
+	strsetEnd(@copied)
+end scope
+
 dim as TFLIST arena
 flistInit(@arena, 1, 3)
+assert(flistGetHead(@arena) = NULL)
+assert(arena.list.nodelen = xcheckedAlign(3 + sizeof(TFLISTITEM), sizeof(any ptr)))
 dim as ubyte ptr firstitem = flistNewItem(@arena)
 firstitem[0] = 1
 for i as integer = 2 to 32
@@ -88,9 +158,19 @@ for i as integer = 1 to 32
 	item = flistGetNext(item)
 next
 assert(item = NULL)
+var oldCapacity = arena.totitems
 flistReset(@arena)
-assert(flistNewItem(@arena) = firstitem)
+assert(flistGetHead(@arena) = NULL)
+item = flistNewItem(@arena)
+assert(item = firstitem)
+assert(flistGetNext(item) = NULL)
+for i as integer = 2 to 32
+	item = flistNewItem(@arena)
+	assert(item <> NULL)
+next
+assert(arena.totitems = oldCapacity)
 flistEnd(@arena)
+assert(flistGetHead(@arena) = NULL)
 
 for initial as integer = 0 to 3
 	dim as TSTACK frames
@@ -115,14 +195,24 @@ for initial as integer = 0 to 3
 next
 
 dim as TPOOL classes
-poolInit(@classes, 1, 4, 16)
+poolInit(@classes, 3, 4, 16)
 for bytes as integer = 1 to 32
-	dim as ubyte ptr payload = poolNewItem(@classes, bytes)
-	assert(payload <> NULL)
-	for i as integer = 0 to bytes - 1
-		payload[i] = i
+	'' Fill adjacent live items all the way to the end of each size class,
+	'' then free in reverse order. A short stride corrupts the next index.
+	dim as ubyte ptr items(0 to 2)
+	for i as integer = 0 to ubound(items)
+		items(i) = poolNewItem(@classes, bytes)
+		assert(items(i) <> NULL)
+		for j as integer = 0 to bytes - 1
+			items(i)[j] = i + j
+		next
 	next
-	poolDelItem(@classes, payload)
+	for i as integer = ubound(items) to 0 step -1
+		for j as integer = 0 to bytes - 1
+			assert(items(i)[j] = i + j)
+		next
+		poolDelItem(@classes, items(i))
+	next
 next
 poolEnd(@classes)
 
@@ -140,12 +230,36 @@ DZstrAllocate(text, 0)
 assert(text.data = NULL)
 
 dim as DWSTRING wide
+DWstrAssignC(wide, asc("a"))
+assert(wide.len = 1)
+assert(*wide.data = wstr("a"))
+DWstrConcatAssignC(wide, asc("b"))
+assert(wide.len = 2)
+assert(*wide.data = wstr("ab"))
 DWstrAssign(wide, wstr("a"))
 for i as integer = 1 to 100
 	DWstrConcatAssignC(wide, asc("b"))
 next
 assert(wide.len = 101)
 assert(*wide.data = wstr("a" + string(100, "b")))
+'' Repeated appends should reuse spare capacity, including after reset.
+dim as integer growths = 0
+for i as integer = 1 to 4096
+	var previousSize = wide.size
+	DWstrConcatAssignC(wide, asc("x"))
+	if wide.size <> previousSize then growths += 1
+	assert(wide.len <= wide.size)
+next
+assert(growths < 64)
+assert(wide.len = 4197)
+assert(len(*wide.data) = wide.len)
+var savedBuffer = wide.data
+var savedSize = wide.size
+DWstrReset(wide)
+DWstrConcatAssignC(wide, asc("z"))
+assert(wide.data = savedBuffer)
+assert(wide.size = savedSize)
+assert(*wide.data = wstr("z"))
 DWstrAllocate(wide, 0)
 assert(wide.data = NULL)
 

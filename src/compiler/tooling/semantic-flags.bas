@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - normalized semantic flags
 '' File: tooling/semantic-flags.bas
+'' The module owns separate counters for symbols, aggregates and procedures.
+'' Their closing counts describe a single export.
 '' Purpose: Serialize class-aware flags and actual primitive remap/rank policy.
 '' Responsibilities: Self-describing definitions, live snapshots and counted closure.
 '' This file intentionally does NOT contain: flag mutation or inferred ABI locations.
@@ -160,7 +162,7 @@ sub fbSemanticModelPrimitivePolicy( byval dtype as integer )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
 	dim as integer remap = symbGetDatatypeInfo(dtype).remaptype
 	dim as string remap_name
-	if( (remap >= 0) and (remap < FB_DATATYPES) ) then
+	if( (remap >= 0) andalso (remap < FB_DATATYPES) ) then
 		remap_name = *symbGetDatatypeInfo(remap).name
 		if( remap = FB_DATATYPE_FIXSTR ) then remap_name = "fixed-string"
 	end if

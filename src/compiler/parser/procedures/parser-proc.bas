@@ -106,14 +106,14 @@ function cAliasAttribute( ) as zstring ptr
 			lexSkipToken( )
 
 			if( len( aliasid ) > 0 ) then
-				function = @aliasid
-			else
-				errReport( FB_ERRMSG_EMPTYALIASSTRING )
+				return @aliasid
 			end if
+			errReport( FB_ERRMSG_EMPTYALIASSTRING )
 		else
 			errReport( FB_ERRMSG_SYNTAXERROR )
 		end if
 	end if
+	return NULL
 end function
 
 '' [LIB "string"]
@@ -216,8 +216,13 @@ private sub hCheckPrototype _
 	dim as FBSYMBOL ptr param = any, proto_param = any
 	dim as integer params = any, proto_params = any, i = any
 
+	if( (proto = NULL) orelse (proc = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+
 	'' Check ALIAS id
-	if( (palias <> NULL) and ((proto->stats and FB_SYMBSTATS_HASALIAS) <> 0) ) then
+	if( (palias <> NULL) andalso ((proto->stats and FB_SYMBSTATS_HASALIAS) <> 0) ) then
 		if( *palias <> *proto->id.alias ) then
 			errReportEx( FB_ERRMSG_DIFFERENTALIASTHANPROTO, """" + *palias + """" )
 		end if
@@ -245,6 +250,10 @@ private sub hCheckPrototype _
 	param = symbGetProcHeadParam( proc )
 	params = symbGetProcParams( proc )
 	if( symbIsMethod( proc ) ) then
+		if( param = NULL ) then
+			errReport( FB_ERRMSG_ARGCNTMISMATCH, TRUE )
+			exit sub
+		end if
 		params -= 1
 		param = param->next
 	end if
@@ -252,6 +261,10 @@ private sub hCheckPrototype _
 	proto_param = symbGetProcHeadParam( proto )
 	proto_params = symbGetProcParams( proto )
 	if( symbIsMethod( proto ) ) then
+		if( proto_param = NULL ) then
+			errReport( FB_ERRMSG_ARGCNTMISMATCH, TRUE )
+			exit sub
+		end if
 		proto_params -= 1
 		proto_param = proto_param->next
 	end if
@@ -264,7 +277,12 @@ private sub hCheckPrototype _
 	'' parameters, we already showed an error, but still can check at least
 	'' the common parameters, for better error recovery.
 	i = 1
-	while( (i <= proto_params) and (i <= params) )
+	while( (i <= proto_params) andalso (i <= params) )
+		'' Header recovery can leave the linked list shorter than its count.
+		if( (proto_param = NULL) orelse (param = NULL) ) then
+			errReport( FB_ERRMSG_ARGCNTMISMATCH, TRUE )
+			exit sub
+		end if
 		dim as integer dtype = symbGetFullType( proto_param )
 
 		'' convert any AS ANY arg to the final one
@@ -332,7 +350,7 @@ end sub
 
 private sub hCheckAttribs _
 	( _
-		byval proto as FBSYMBOL ptr, _
+		byref proto as FBSYMBOL, _
 		byval attrib as FB_SYMBATTRIB, _
 		byval pattrib as FB_PROCATTRIB, _
 		byref semantic_site as LEX_LOCATION, _
@@ -340,15 +358,15 @@ private sub hCheckAttribs _
 	)
 
 	'' if one returns BYREF, the other must too
-	if( ((pattrib and FB_PROCATTRIB_RETURNBYREF) <> 0) <> symbIsReturnByRef( proto ) ) then
-		if( header_valid andalso fbSemanticDiagnosticsProcedureValid(proto) ) then
+	if( ((pattrib and FB_PROCATTRIB_RETURNBYREF) <> 0) <> symbIsReturnByRef( @proto ) ) then
+		if( header_valid andalso fbSemanticDiagnosticsProcedureValid(@proto) ) then
 			fbSemanticDiagnosticsAt("procedure-signature-mismatch", semantic_site)
 		end if
 		errReport( FB_ERRMSG_TYPEMISMATCH, TRUE )
 		fbSemanticDiagnosticsContext("")
 		'' Error recovery: if the proto had BYREF, add it for the body
 		'' too, otherwise remove it from the body
-		if( symbIsReturnByRef( proto ) ) then
+		if( symbIsReturnByRef( @proto ) ) then
 			pattrib or= FB_PROCATTRIB_RETURNBYREF
 		else
 			pattrib and= not FB_PROCATTRIB_RETURNBYREF
@@ -356,25 +374,25 @@ private sub hCheckAttribs _
 	end if
 
 	'' the body can only be STATIC if the proto is too
-	if( (attrib and FB_SYMBATTRIB_STATIC) and (not symbIsStatic( proto )) ) then
+	if( (attrib and FB_SYMBATTRIB_STATIC) and (not symbIsStatic( @proto )) ) then
 		errReport( FB_ERRMSG_PROCPROTOTYPENOTSTATIC )
 	end if
 
 	'' same for CONST
-	if( (attrib and FB_SYMBATTRIB_CONST) and (not symbIsConstant( proto )) ) then
+	if( (attrib and FB_SYMBATTRIB_CONST) and (not symbIsConstant( @proto )) ) then
 		errReport( FB_ERRMSG_PROCPROTOTYPENOTCONST )
 	end if
 
 	'' and ABSTRACT (abstracts are VIRTUAL too, so checking them first)
-	if( (pattrib and FB_PROCATTRIB_ABSTRACT) and (not symbIsAbstract( proto )) ) then
+	if( (pattrib and FB_PROCATTRIB_ABSTRACT) and (not symbIsAbstract( @proto )) ) then
 		errReport( FB_ERRMSG_PROCPROTOTYPENOTABSTRACT )
 	'' and VIRTUAL
-	elseif( (pattrib and FB_PROCATTRIB_VIRTUAL) and (not symbIsVirtual( proto )) ) then
+	elseif( (pattrib and FB_PROCATTRIB_VIRTUAL) and (not symbIsVirtual( @proto )) ) then
 		errReport( FB_ERRMSG_PROCPROTOTYPENOTVIRTUAL )
 	end if
 
-	proto->attrib or= attrib
-	proto->pattrib or= pattrib
+	proto.attrib or= attrib
+	proto.pattrib or= pattrib
 
 end sub
 
@@ -395,7 +413,7 @@ private function hSamePrototype _
 
 	dim as FBSYMBOL ptr param = any, proto_param = any
 	dim as integer params = any, proto_params = any
-	if( (proto = NULL) or (proc = NULL) ) then return FALSE
+	if( (proto = NULL) orelse (proc = NULL) ) then return FALSE
 	if( (symbGetClass( proto ) <> FB_SYMBCLASS_PROC) or _
 	    (symbGetClass( proc ) <> FB_SYMBCLASS_PROC) ) then return FALSE
 	if( (symbGetFullType( proto ) <> proc_dtype) or _
@@ -424,6 +442,7 @@ private function hSamePrototype _
 	param = symbGetProcHeadParam( proc )
 	params = symbGetProcParams( proc )
 	if( symbIsMethod( proc ) ) then
+		if( param = NULL ) then return FALSE
 		params -= 1
 		param = param->next
 	end if
@@ -431,6 +450,7 @@ private function hSamePrototype _
 	proto_param = symbGetProcHeadParam( proto )
 	proto_params = symbGetProcParams( proto )
 	if( symbIsMethod( proto ) ) then
+		if( proto_param = NULL ) then return FALSE
 		proto_params -= 1
 		proto_param = proto_param->next
 	end if
@@ -439,7 +459,7 @@ private function hSamePrototype _
 		return FALSE
 	end if
 
-	while( (proto_param <> NULL) and (param <> NULL) )
+	while( (proto_param <> NULL) andalso (param <> NULL) )
 		if( check_param_types andalso _
 		    ((symbGetFullType( proto_param ) <> symbGetFullType( param )) or _
 		     (symbGetSubtype( proto_param ) <> symbGetSubtype( param ))) ) then
@@ -469,7 +489,7 @@ private function hSamePrototype _
 		param = param->next
 	wend
 
-	return (proto_param = NULL) and (param = NULL)
+	return (proto_param = NULL) andalso (param = NULL)
 end function
 
 '' A rejected declaration conflicts only when none of the same-name native
@@ -486,7 +506,7 @@ private function hConflictingPrototype _
 		byval mode as integer _
 	) as integer
 
-	if( (head_proc = NULL) or (proc = NULL) ) then return FALSE
+	if( (head_proc = NULL) orelse (proc = NULL) ) then return FALSE
 	if( symbGetClass( head_proc ) <> FB_SYMBCLASS_PROC ) then return FALSE
 	dim as FBSYMBOL ptr proto = head_proc
 	do
@@ -518,7 +538,7 @@ private function hFindDuplicatePrototype _
 
 	dim as FBSYMBOL ptr proto = any
 	if( env.clopt.lang = FB_LANG_FB ) then return NULL
-	if( (head_proc = NULL) or (proc = NULL) ) then return NULL
+	if( (head_proc = NULL) orelse (proc = NULL) ) then return NULL
 	proto = symbFindOverloadProc( head_proc, proc, _
 		iif( is_get, FB_SYMBFINDOPT_PROPGET, FB_SYMBFINDOPT_NONE ) )
 	if( proto = NULL ) then return NULL
@@ -673,7 +693,7 @@ sub cProcRetType _
 		select case( typeGetDtAndPtrOnly( dtype ) )
 		case FB_DATATYPE_WCHAR
 			'' WSTRING allowed only if BYREF, or is prototype
-			if( ((pattrib and FB_PROCATTRIB_RETURNBYREF) = 0) and (is_proto = FALSE) ) then
+			if( ((pattrib and FB_PROCATTRIB_RETURNBYREF) = 0) andalso (is_proto = FALSE) ) then
 				errReport( FB_ERRMSG_CANNOTRETURNFIXLENFROMFUNCTS )
 				'' error recovery: fake a type
 				dtype = FB_DATATYPE_STRING
@@ -706,7 +726,7 @@ sub cProcRetType _
 				select case symbGetUdtValistType( subtype )
 				case FB_CVA_LIST_BUILTIN_C_STD, FB_CVA_LIST_BUILTIN_PPC, _
 				     FB_CVA_LIST_BUILTIN_ARM, FB_CVA_LIST_BUILTIN_S390X
-					if( ((pattrib and FB_PROCATTRIB_RETURNBYREF) = 0) and _
+					if( ((pattrib and FB_PROCATTRIB_RETURNBYREF) = 0) andalso _
 						typeIsPtr( dtype ) = FALSE ) then
 						errReport( FB_ERRMSG_INVALIDDATATYPES )
 						'' error recovery: fake a type
@@ -769,6 +789,10 @@ function cProcCallingConv _
 		default = env.target.fbcall
 	end if
 
+	'' Disabled THISCALL/FASTCALL attributes still consume their token.
+	'' Start with the target default for all implicit conventions.
+	function = default
+
 	'' (CDECL|STDCALL|PASCAL|THISCALL|FASTCALL)?
 	select case as const lexGetToken( )
 	case FB_TK_CDECL
@@ -811,18 +835,11 @@ function cProcCallingConv _
 
 	end select
 
-	'' no explicit calling convention given? then, calculate a default
+	'' Only an implicit convention can be changed by the enclosing EXTERN.
 	if( is_explicit = FALSE ) then
 		select case as const parser.mangling
-		case FB_MANGLING_BASIC, FB_MANGLING_RTLIB
-			function = default
-
 		case FB_MANGLING_CDECL, FB_MANGLING_CPP
-			if( default = FB_FUNCMODE_THISCALL ) then
-				function = default
-			else
-				function = FB_FUNCMODE_CDECL
-			end if
+			if( default <> FB_FUNCMODE_THISCALL ) then function = FB_FUNCMODE_CDECL
 
 		case FB_MANGLING_STDCALL
 			'' FB_FUNCMODE_STDCALL may be remapped to FB_FUNCMODE_STDCALL_MS
@@ -890,35 +907,68 @@ private sub hCheckAttrib _
 
 end sub
 
+private function hGetOperatorParam _
+	( _
+		byref proc as FBSYMBOL, _
+		byval param as FBSYMBOL ptr, _
+		byval num as integer _
+	) as FBSYMBOL ptr
+	'' A recovered header may have fewer linked parameters than reported.
+	if( param = NULL ) then
+		errReport( FB_ERRMSG_ARGCNTMISMATCH, TRUE )
+		return NULL
+	end if
+
+	'' vararg?
+	if( symbGetParamMode( param ) = FB_PARAMMODE_VARARG ) then
+		hParamError( @proc, num, FB_ERRMSG_VARARGPARAMNOTALLOWED )
+		return NULL
+	end if
+
+	'' optional?
+	if( symbParamIsOptional( param ) ) then
+		hParamError( @proc, num, FB_ERRMSG_PARAMCANTBEOPTIONAL )
+		return NULL
+	end if
+	return param
+end function
+
+private function hIsUserTypeParam( byref param as FBSYMBOL ) as integer
+	select case symbGetType( @param )
+	case FB_DATATYPE_STRUCT, FB_DATATYPE_ENUM
+		return TRUE
+	end select
+	return FALSE
+end function
+
+'' Both arithmetic and relational operators need at least one user type.
+'' Validate the second parameter even if the first one qualifies.
+private function hCheckBinaryOpParams( byref proc as FBSYMBOL, byref lhs as FBSYMBOL ) as integer
+	const RHS_INDEX = 2
+	var rhs = hGetOperatorParam( proc, lhs.next, RHS_INDEX )
+	if( rhs = NULL ) then return FALSE
+
+	if( hIsUserTypeParam( lhs ) orelse hIsUserTypeParam( *rhs ) ) then return TRUE
+	hParamError( @proc, RHS_INDEX, FB_ERRMSG_ATLEASTONEPARAMMUSTBEANUDT )
+	return FALSE
+end function
+
 '' Operator parameter validation is a closed table of language signatures.
 ''
 private function hCheckOpOvlParams _
 	( _
 		byval parent as FBSYMBOL ptr, _
 		byval op as integer, _
-		byval proc as FBSYMBOL ptr _
+		byref proc as FBSYMBOL _
 	) as integer
 
 	dim as integer found_mismatch = any
-	dim as integer is_method = symbIsMethod( proc )
-
-#macro hCheckParam( proc, param, num )
-	'' vararg?
-	if( symbGetParamMode( param ) = FB_PARAMMODE_VARARG ) then
-		hParamError( proc, num, FB_ERRMSG_VARARGPARAMNOTALLOWED )
-		exit function
-	end if
-
-	'' optional?
-	if( symbParamIsOptional( param ) ) then
-		hParamError( proc, num, FB_ERRMSG_PARAMCANTBEOPTIONAL )
-		exit function
-	end if
-#endmacro
+	dim as integer is_method = symbIsMethod( @proc )
 
 	function = FALSE
 
 	'' check the number of params
+	const BINARY_OPERANDS = 2
 	dim as integer min_params = any, max_params = any
 	select case as const astGetOpClass( op )
 	case AST_NODECLASS_UOP, AST_NODECLASS_ADDROF
@@ -937,137 +987,68 @@ private function hCheckOpOvlParams _
 		'' self only if FOR, STEP and NEXT
 		if( astGetOpIsSelf( op ) ) then
 			min_params = 0
-	'           min_params = iif( op = AST_OP_NEXT, 1, 0 )
 			max_params = 1
 			if( op = AST_OP_NEXT ) then
 				min_params += 1
 				max_params += 1
 			end if
 		else
-			min_params = 2
+			min_params = BINARY_OPERANDS
 			max_params = min_params
 		end if
 
 	'' bop..
 	case else
-		min_params = iif( astGetOpIsSelf( op ), 1, 2 )
+		min_params = iif( astGetOpIsSelf( op ), 1, BINARY_OPERANDS )
 		max_params = min_params
 	end select
 
-	dim as integer params = symbGetProcParams( proc )
+	dim as integer params = symbGetProcParams( @proc )
 	dim as integer real_params = params - iif( is_method, 1, 0 )
-	if( (real_params < min_params) or (real_params > max_params) ) then
+	if( (real_params < min_params) orelse (real_params > max_params) ) then
 		errReport( FB_ERRMSG_ARGCNTMISMATCH, TRUE )
 		exit function
 	end if
 
 	if( params > 0 ) then
-		'' check the params, at least one param must be an UDT
-		dim as FBSYMBOL ptr param = symbGetProcHeadParam( proc )
-
-		hCheckParam( proc, param, 1 )
+		var param = hGetOperatorParam( proc, symbGetProcHeadParam( @proc ), 1 )
+		if( param = NULL ) then exit function
 
 		select case as const astGetOpClass( op )
-		'' unary, cast or addressing?
 		case AST_NODECLASS_UOP, AST_NODECLASS_CONV, AST_NODECLASS_ADDROF
-			'' is the param an UDT?
-			select case symbGetType( param )
-			case FB_DATATYPE_STRUCT, FB_DATATYPE_ENUM ', FB_DATATYPE_CLASS
-				exit select
-
-			case else
-				hParamError( proc, 1, FB_ERRMSG_ATLEASTONEPARAMMUSTBEANUDT )
+			if( hIsUserTypeParam( *param ) = FALSE ) then
+				hParamError( @proc, 1, FB_ERRMSG_ATLEASTONEPARAMMUSTBEANUDT )
 				exit function
-			end select
-
-		'' binary?
-		case AST_NODECLASS_BOP
-			if( params > 1 ) then
-				dim as FBSYMBOL ptr nxtparam = param->next
-
-				hCheckParam( proc, nxtparam, 2 )
-
-				'' is the 1st param an UDT?
-				select case symbGetType( param )
-				case FB_DATATYPE_STRUCT, FB_DATATYPE_ENUM ', FB_DATATYPE_CLASS
-					exit select
-
-				case else
-					'' try the 2nd one..
-					select case symbGetType( nxtparam )
-					case FB_DATATYPE_STRUCT, FB_DATATYPE_ENUM ', FB_DATATYPE_CLASS
-						exit select
-
-					case else
-						hParamError( proc, 2, FB_ERRMSG_ATLEASTONEPARAMMUSTBEANUDT )
-						exit function
-					end select
-				end select
 			end if
 
-		'' NEW or DELETE?
+		case AST_NODECLASS_BOP
+			if( params > 1 ) then
+				if( hCheckBinaryOpParams( proc, *param ) = FALSE ) then exit function
+			end if
+
 		case AST_NODECLASS_MEM
+			dim as integer dtype = symbGetType( param )
 			select case op
 			case AST_OP_NEW_SELF, AST_OP_NEW_VEC_SELF
-				'' must be an integer
-				if( typeGetClass( symbGetType( param ) ) = FB_DATACLASS_INTEGER ) then
-					dim as integer is_integer = TRUE
-					if( typeIsPtr( symbGetType( param ) ) ) then
-						is_integer = FALSE
-					end if
-					select case symbGetType( param )
-					case FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR
-						is_integer = FALSE
-					end select
-					if( is_integer = FALSE ) then
-						hParamError( proc, 1, FB_ERRMSG_PARAMMUSTBEANINTEGER )
-						exit function
-					end if
-				else
-					hParamError( proc, 1, FB_ERRMSG_PARAMMUSTBEANINTEGER )
+				'' The allocator takes a byte count, excluding strings and pointers.
+				if( (typeGetClass( dtype ) <> FB_DATACLASS_INTEGER) orelse typeIsPtr( dtype ) orelse _
+				    (dtype = FB_DATATYPE_CHAR) orelse (dtype = FB_DATATYPE_WCHAR) ) then
+					hParamError( @proc, 1, FB_ERRMSG_PARAMMUSTBEANINTEGER )
 					exit function
 				end if
-
 			case else
-				'' must be a pointer
-				if( typeGetClass( symbGetType( param ) ) = FB_DATACLASS_INTEGER ) then
-					if( typeIsPtr( symbGetType( param ) ) = FALSE ) then
-						hParamError( proc, 1, FB_ERRMSG_PARAMMUSTBEAPOINTER )
-						exit function
-					end if
-				else
-					hParamError( proc, 1, FB_ERRMSG_PARAMMUSTBEAPOINTER )
+				if( (typeGetClass( dtype ) <> FB_DATACLASS_INTEGER) orelse (typeIsPtr( dtype ) = FALSE) ) then
+					hParamError( @proc, 1, FB_ERRMSG_PARAMMUSTBEAPOINTER )
 					exit function
 				end if
-
 			end select
 
 		'' FOR, STEP or NEXT?
 		case AST_NODECLASS_COMP
 			select case as const op
-			'' relational? it must return an integer
 			case AST_OP_EQ, AST_OP_NE, AST_OP_GT, AST_OP_LT, AST_OP_GE, AST_OP_LE
 				if( params > 1 ) then
-					dim as FBSYMBOL ptr nxtparam = param->next
-
-					hCheckParam( proc, nxtparam, 2 )
-
-					'' is the 1st param an UDT?
-					select case symbGetType( param )
-					case FB_DATATYPE_STRUCT, FB_DATATYPE_ENUM ', FB_DATATYPE_CLASS
-						exit select
-
-					case else
-						'' try the 2nd one..
-						select case symbGetType( nxtparam )
-						case FB_DATATYPE_STRUCT, FB_DATATYPE_ENUM ', FB_DATATYPE_CLASS
-							exit select
-
-						case else
-							hParamError( proc, 2, FB_ERRMSG_ATLEASTONEPARAMMUSTBEANUDT )
-							exit function
-						end select
-					end select
+					if( hCheckBinaryOpParams( proc, *param ) = FALSE ) then exit function
 				end if
 
 			'' FOR, STEP or NEXT?
@@ -1080,25 +1061,25 @@ private function hCheckOpOvlParams _
 						end if
 
 						'' must be of the same type as parent
-						if( (param = NULL) or (parent = NULL) ) then
-							hParamError( proc, 1, FB_ERRMSG_PARAMTYPEINCOMPATIBLEWITHPARENT )
+						if( (param = NULL) orelse (parent = NULL) ) then
+							hParamError( @proc, 1, FB_ERRMSG_PARAMTYPEINCOMPATIBLEWITHPARENT )
 							exit function
 						end if
 
-						hCheckParam( proc, param, 1 )
+						if( hGetOperatorParam( proc, param, 1 ) = NULL ) then exit function
 
 						'' same type?
 						if( (symbGetType( param ) <> symbGetType( parent )) or _
 						    (symbGetSubtype( param ) <> parent) ) then
-							hParamError( proc, 1, FB_ERRMSG_PARAMTYPEINCOMPATIBLEWITHPARENT )
+							hParamError( @proc, 1, FB_ERRMSG_PARAMTYPEINCOMPATIBLEWITHPARENT )
 							exit function
 						end if
 					end if
 				end if
-				case else
-					errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-					exit function
-				end select
+			case else
+				errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+				exit function
+			end select
 		end select
 	end if
 
@@ -1108,39 +1089,39 @@ private function hCheckOpOvlParams _
 	select case astGetOpClass( op )
 	case AST_NODECLASS_CONV
 		'' return and param types can't be the same
-		if( symbGetSubtype( proc ) = parent ) then
+		if( symbGetSubtype( @proc ) = parent ) then
 			errReport( FB_ERRMSG_SAMEPARAMANDRESULTTYPES, TRUE )
 			exit function
 		end if
 
 		'' return type can't be a void
-		found_mismatch = (symbGetType( proc ) = FB_DATATYPE_VOID)
+		found_mismatch = (symbGetType( @proc ) = FB_DATATYPE_VOID)
 
 	'' unary?
 	case AST_NODECLASS_UOP
 		'' return type can't be a void
-		found_mismatch = (symbGetType( proc ) = FB_DATATYPE_VOID)
+		found_mismatch = (symbGetType( @proc ) = FB_DATATYPE_VOID)
 
 	'' assignment?
 	case AST_NODECLASS_ASSIGN
 		'' it must be a SUB
-		found_mismatch = (symbGetType( proc ) <> FB_DATATYPE_VOID)
+		found_mismatch = (symbGetType( @proc ) <> FB_DATATYPE_VOID)
 
 	'' addressing?
 	case AST_NODECLASS_ADDROF
 		select case op
 		case AST_OP_ADDROF
 			'' return type must be a pointer
-			found_mismatch = not typeIsPtr( symbGetType( proc ) )
+			found_mismatch = not typeIsPtr( symbGetType( @proc ) )
 
 		case AST_OP_FLDDEREF
 			'' return type must be an UDT
-			found_mismatch = (symbGetType( proc ) <> FB_DATATYPE_STRUCT)
+			found_mismatch = (symbGetType( @proc ) <> FB_DATATYPE_STRUCT)
 
 		case else
 			assert( op = AST_OP_DEREF )
 			'' Must be a function, not a sub
-			found_mismatch = (symbGetType( proc ) = FB_DATATYPE_VOID)
+			found_mismatch = (symbGetType( @proc ) = FB_DATATYPE_VOID)
 
 		end select
 
@@ -1149,11 +1130,11 @@ private function hCheckOpOvlParams _
 		select case op
 		case AST_OP_NEW_SELF, AST_OP_NEW_VEC_SELF
 			'' should return a pointer
-			found_mismatch = not typeIsPtr( symbGetType( proc ) )
+			found_mismatch = not typeIsPtr( symbGetType( @proc ) )
 
 		case else
 			'' should not return anything
-			found_mismatch = (symbGetType( proc ) <> FB_DATATYPE_VOID)
+			found_mismatch = (symbGetType( @proc ) <> FB_DATATYPE_VOID)
 		end select
 
 	'' binary?
@@ -1161,17 +1142,17 @@ private function hCheckOpOvlParams _
 		select case as const op
 		'' relational? it must return an integer
 		case AST_OP_EQ, AST_OP_NE, AST_OP_GT, AST_OP_LT, AST_OP_GE, AST_OP_LE
-			found_mismatch = (symbGetType( proc ) <> FB_DATATYPE_INTEGER)
+			found_mismatch = (symbGetType( @proc ) <> FB_DATATYPE_INTEGER)
 		case AST_OP_PTRINDEX
 			'' Must be a function, not a sub
-			found_mismatch = (symbGetType( proc ) = FB_DATATYPE_VOID)
+			found_mismatch = (symbGetType( @proc ) = FB_DATATYPE_VOID)
 		case else
 			'' self? must be a SUB
 			if( astGetOpIsSelf( op ) ) then
-				found_mismatch = (symbGetType( proc ) <> FB_DATATYPE_VOID)
+				found_mismatch = (symbGetType( @proc ) <> FB_DATATYPE_VOID)
 			'' anything else, it can't be a void
 			else
-				found_mismatch = (symbGetType( proc ) = FB_DATATYPE_VOID)
+				found_mismatch = (symbGetType( @proc ) = FB_DATATYPE_VOID)
 			end if
 		end select
 
@@ -1180,13 +1161,13 @@ private function hCheckOpOvlParams _
 		if( astGetOpIsSelf( op ) ) then
 			'' it must return an integer (if NEXT) or void otherwise
 			if( op = AST_OP_NEXT ) then
-				found_mismatch = (symbGetType( proc ) <> FB_DATATYPE_INTEGER)
+				found_mismatch = (symbGetType( @proc ) <> FB_DATATYPE_INTEGER)
 			else
-				found_mismatch = (symbGetType( proc ) <> FB_DATATYPE_VOID)
+				found_mismatch = (symbGetType( @proc ) <> FB_DATATYPE_VOID)
 			end if
 		'' anything else, it can't be a void
 		else
-			found_mismatch = (symbGetType( proc ) = FB_DATATYPE_VOID)
+			found_mismatch = (symbGetType( @proc ) = FB_DATATYPE_VOID)
 		end if
 
 	end select
@@ -1202,16 +1183,17 @@ end function
 private function hCheckIsSelfCloneByval _
 	( _
 		byval parent as FBSYMBOL ptr, _
-		byval proc as FBSYMBOL ptr, _
+		byref proc as FBSYMBOL, _
 		byval options as integer _
 	) as integer
 
 	function = FALSE
 
-	dim as FBSYMBOL ptr param = symbGetProcHeadParam( proc )
+	dim as FBSYMBOL ptr param = symbGetProcHeadParam( @proc )
 
 	'' if it's a proto, skip the instance param
 	if( options and FB_PROCOPT_ISPROTO ) then
+		if( param = NULL ) then exit function
 		param = param->next
 	end if
 
@@ -1256,7 +1238,7 @@ end function
 
 private sub hCheckPropParams _
 	( _
-		byval proc as FBSYMBOL ptr, _
+		byref proc as FBSYMBOL, _
 		byval is_get as integer _
 	)
 
@@ -1271,19 +1253,19 @@ private sub hCheckPropParams _
 		max_params = 2
 	end if
 
-	if ((symbGetProcParams( proc ) < 1 + min_params) or _
-	    (symbGetProcParams( proc ) > 1 + max_params)) then
+	if ((symbGetProcParams( @proc ) < 1 + min_params) or _
+	    (symbGetProcParams( @proc ) > 1 + max_params)) then
 		errReport( iif( is_get, _
 		                FB_ERRMSG_PARAMCNTFORPROPGET, _
 		                FB_ERRMSG_PARAMCNTFORPROPSET ), TRUE )
 	end if
 
 	'' any optional param?
-	param = symbGetProcHeadParam( proc )
+	param = symbGetProcHeadParam( @proc )
 	i = 0
 	while( param )
 		if( symbParamIsOptional( param ) ) then
-			hParamError( proc, 1+i, FB_ERRMSG_PARAMCANTBEOPTIONAL )
+			hParamError( @proc, 1+i, FB_ERRMSG_PARAMCANTBEOPTIONAL )
 		end if
 
 		i += 1
@@ -1298,6 +1280,10 @@ private sub hSetUdtPropertyFlags _
 		byval is_get as integer _
 	)
 
+	if( parent = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	if( is_indexed ) then
 		if( is_get = FALSE ) then
 			symbSetUDTHasIdxSetProp( parent )
@@ -1438,7 +1424,7 @@ private function hResolveProcParent _
 		hCheckAttrib( pattrib, FB_PROCATTRIB_VIRTUAL , FB_ERRMSG_VIRTUALNONMEMBERPROC  )
 	end if
 
-	function = TRUE
+	return TRUE
 end function
 
 private function hPreAddHeaderProc _
@@ -1527,7 +1513,7 @@ private function hPreAddHeaderProc _
 	case else
 		'' Procedure/property ID
 		head_proc = hGetId( parent, id, @dtype, _
-				(tk = FB_TK_SUB) or (tk = FB_TK_PROPERTY) )
+				(tk = FB_TK_SUB) orelse (tk = FB_TK_PROPERTY) )
 
 		if( fbLangOptIsSet( FB_LANG_OPT_SUFFIX ) ) then
 			if( dtype <> FB_DATATYPE_INVALID ) then
@@ -1615,7 +1601,7 @@ private function hFinishProcHeaderSignature _
 	( _
 		byval tk as integer, _
 		byval parent as FBSYMBOL ptr, _
-		byval proc as FBSYMBOL ptr, _
+		byref proc as FBSYMBOL, _
 		byval options as FB_PROCOPT, _
 		byval is_memberproc as integer, _
 		byval id as zstring ptr, _
@@ -1631,7 +1617,7 @@ private function hFinishProcHeaderSignature _
 
 	select case( tk )
 	case FB_TK_DESTRUCTOR
-		if( symbGetProcParams( proc ) > 1 ) then
+		if( symbGetProcParams( @proc ) > 1 ) then
 			errReport( FB_ERRMSG_DTORCANTCONTAINPARAMS )
 		end if
 
@@ -1646,15 +1632,17 @@ private function hFinishProcHeaderSignature _
 		end if
 
 		'' vararg?
-		if( symbGetParamMode( symbGetProcTailParam( proc ) ) = FB_PARAMMODE_VARARG ) then
-			hParamError( proc, 0, FB_ERRMSG_VARARGPARAMNOTALLOWED )
+		dim as FBSYMBOL ptr param = symbGetProcTailParam( @proc )
+		if( (param <> NULL) andalso (symbGetParamMode( param ) = FB_PARAMMODE_VARARG) ) then
+			hParamError( @proc, 0, FB_ERRMSG_VARARGPARAMNOTALLOWED )
 			'' error recovery: remove the param
-			dim as FBSYMBOL ptr param = symbGetProcTailParam( proc )
-			symbGetProcTailParam( proc ) = param->prev
+			symbGetProcTailParam( @proc ) = param->prev
 			if( param->prev <> NULL ) then
 				param->prev->next = NULL
+			else
+				symbGetProcHeadParam( @proc ) = NULL
 			end if
-			symbGetProcParams( proc ) -= 1
+			symbGetProcParams( @proc ) -= 1
 			symbFreeSymbol( param )
 		end if
 
@@ -1665,18 +1653,18 @@ private function hFinishProcHeaderSignature _
 		'' special cases, '-' or '+' with just one param are actually unary ops
 		select case op
 		case AST_OP_SUB
-			if( symbGetProcParams( proc ) = 1 ) then
+			if( symbGetProcParams( @proc ) = 1 ) then
 				op = AST_OP_NEG
 			end if
 
 		case AST_OP_ADD
-			if( symbGetProcParams( proc ) = 1 ) then
+			if( symbGetProcParams( @proc ) = 1 ) then
 				op = AST_OP_PLUS
 			end if
 
 		'' '*' with one param is actually a deref
 		case AST_OP_MUL
-			if( symbGetProcParams( proc ) = 1 ) then
+			if( symbGetProcParams( @proc ) = 1 ) then
 				op = AST_OP_DEREF
 			end if
 		end select
@@ -1690,7 +1678,7 @@ private function hFinishProcHeaderSignature _
 
 			'' AS SymbolType
 			if( lexGetToken( ) = FB_TK_AS ) then
-				cProcRetType( attrib, pattrib, proc, ((options and FB_PROCOPT_ISPROTO) <> 0), _
+				cProcRetType( attrib, pattrib, @proc, ((options and FB_PROCOPT_ISPROTO) <> 0), _
 				              dtype, subtype )
 			else
 				errReport( FB_ERRMSG_EXPECTEDRESTYPE )
@@ -1699,9 +1687,9 @@ private function hFinishProcHeaderSignature _
 			end if
 		end if
 
-		symbGetFullType( proc ) = dtype
-		symbGetSubtype( proc ) = subtype
-		symbSetProcOpOvl( proc, op )
+		symbGetFullType( @proc ) = dtype
+		symbGetSubtype( @proc ) = subtype
+		symbSetProcOpOvl( (@proc), op )
 
 		'' operator LET can't take a byval arg of its own type
 		if( op = AST_OP_ASSIGN ) then
@@ -1722,9 +1710,9 @@ private function hFinishProcHeaderSignature _
 
 		'' (AS SymbolType)?
 		if( lexGetToken( ) = FB_TK_AS ) then
-			cProcRetType( attrib, pattrib, proc, ((options and FB_PROCOPT_ISPROTO) <> 0), _
+			cProcRetType( attrib, pattrib, @proc, ((options and FB_PROCOPT_ISPROTO) <> 0), _
 			              dtype, subtype )
-			is_indexed = (symbGetProcParams( proc ) = 1+1)
+			is_indexed = (symbGetProcParams( @proc ) = 1+1)
 			is_get = TRUE
 		else
 			'' found BYREF before?
@@ -1734,18 +1722,18 @@ private function hFinishProcHeaderSignature _
 				pattrib and= not FB_PROCATTRIB_RETURNBYREF
 			end if
 			dtype = FB_DATATYPE_VOID
-			is_indexed = (symbGetProcParams( proc ) = 1+2)
+			is_indexed = (symbGetProcParams( @proc ) = 1+2)
 		end if
 
-		symbGetFullType( proc ) = dtype
-		symbGetSubType( proc ) = subtype
+		symbGetFullType( @proc ) = dtype
+		symbGetSubType( @proc ) = subtype
 		hCheckPropParams( proc, is_get )
 
 	case else
 		'' Member procedures are overloaded by default, unless they're vararg
 		if( is_memberproc ) then
-			if( (symbGetProcParams( proc ) <= 0) orelse _
-			    (symbGetProcTailParam( proc )->param.mode <> FB_PARAMMODE_VARARG) ) then
+			var tail = symbGetProcTailParam( @proc )
+			if( (tail = NULL) orelse (symbGetParamMode( tail ) <> FB_PARAMMODE_VARARG) ) then
 				pattrib or= FB_PROCATTRIB_OVERLOADED
 			end if
 		end if
@@ -1756,10 +1744,10 @@ private function hFinishProcHeaderSignature _
 		'' (AS SymbolType)?
 		if( lexGetToken( ) = FB_TK_AS ) then
 			semantic_result_form = "as"
-			if( (dtype <> FB_DATATYPE_INVALID) or (tk = FB_TK_SUB) ) then
+			if( (dtype <> FB_DATATYPE_INVALID) orelse (tk = FB_TK_SUB) ) then
 				errReport( FB_ERRMSG_SYNTAXERROR )
 			end if
-			cProcRetType( attrib, pattrib, proc, ((options and FB_PROCOPT_ISPROTO) <> 0), _
+			cProcRetType( attrib, pattrib, @proc, ((options and FB_PROCOPT_ISPROTO) <> 0), _
 			              dtype, subtype )
 		else
 			if( tk = FB_TK_FUNCTION ) then
@@ -1781,7 +1769,7 @@ private function hFinishProcHeaderSignature _
 		end if
 	end select
 
-	function = TRUE
+	return TRUE
 end function
 
 private function hAddProcPrototype _
@@ -1849,7 +1837,7 @@ private function hAddProcPrototype _
 	''   compile-time check in the inheritance hierarchy, and does
 	''   not affect the method at all
 	'' - Not allowed on ctors, since they cannot be VIRTUAL
-	if( ((options and FB_PROCOPT_HASPARENT) <> 0) and _
+	if( ((options and FB_PROCOPT_HASPARENT) <> 0) andalso _
 	    (tk <> FB_TK_CONSTRUCTOR) ) then
 		cOverrideAttribute( proc )
 	end if
@@ -1875,7 +1863,7 @@ private function hAddProcPrototype _
 
 	if( semantic_repeated = FALSE ) then fbSemanticDiagnosticsProcedure(proc, header_valid)
 	fbSemanticModelMarkDeclared(proc)
-	function = proc
+	return proc
 end function
 
 '' ProcHeader  =
@@ -1936,7 +1924,7 @@ function cProcHeader _
 		exit function
 	end if
 
-	if( (tk = FB_TK_SUB) or (tk = FB_TK_FUNCTION) or (tk = FB_TK_PROPERTY) ) then
+	if( (tk = FB_TK_SUB) orelse (tk = FB_TK_FUNCTION) orelse (tk = FB_TK_PROPERTY) ) then
 		semantic_site = lexGetCurrentLocation( )
 		semantic_abi_site = semantic_site
 		diagnostic_site = semantic_site
@@ -1949,6 +1937,7 @@ function cProcHeader _
 
 	proc = hPreAddHeaderProc( tk, parent, is_memberproc, @id, head_proc, _
 	                          attrib, pattrib, dtype, op )
+	if( proc = NULL ) then return NULL
 	diagnostic_new_header = (head_proc = NULL)
 	if( tk = FB_TK_FUNCTION ) then
 		semantic_result_form = iif(dtype = FB_DATATYPE_INVALID, "implicit", "suffix")
@@ -1974,7 +1963,7 @@ function cProcHeader _
 	''
 	'' Note: Even parameter initializers are affected, thus this must be
 	'' done even before parsing the parameter list.
-	if( ((options and FB_PROCOPT_ISPROTO) = 0) and (parent <> NULL) ) then
+	if( ((options and FB_PROCOPT_ISPROTO) = 0) andalso (parent <> NULL) ) then
 		if( parent <> symbGetCurrentNamespc( ) ) then
 			symbNestBegin( parent, TRUE )
 			is_nested = TRUE
@@ -1987,7 +1976,7 @@ function cProcHeader _
 	'' Parameters?
 	cParameters( parent, proc, mode, ((options and FB_PROCOPT_ISPROTO) <> 0) )
 
-	if( hFinishProcHeaderSignature( tk, parent, proc, options, is_memberproc, _
+	if( hFinishProcHeaderSignature( tk, parent, *proc, options, is_memberproc, _
 	                               @id, attrib, pattrib, dtype, subtype, op, _
 	                               is_get, is_indexed, semantic_result_form ) = FALSE ) then
 		exit function
@@ -2026,8 +2015,8 @@ function cProcHeader _
 		proc = hAddProcPrototype( tk, parent, head_proc, proc, @id, palias, _
 		                          attrib, pattrib, mode, op, dtype, subtype, _
 		                          options, is_get, is_indexed, semantic_repeated, diagnostic_site, diagnostic_header_valid )
-		if( (proc <> NULL) and _
-		    ((tk = FB_TK_SUB) or (tk = FB_TK_FUNCTION) or (tk = FB_TK_PROPERTY)) ) then
+		if( (proc <> NULL) andalso _
+		    ((tk = FB_TK_SUB) orelse (tk = FB_TK_FUNCTION) orelse (tk = FB_TK_PROPERTY)) ) then
 			fbSemanticModelExportBinding(proc, semantic_site, TRUE)
 		end if
 		if( proc <> NULL ) then
@@ -2062,7 +2051,7 @@ function cProcHeader _
 		'' a static member yet, as it depends on the corresponding
 		'' prototype which we only check below. I.e. this check must be
 		'' repeated later.
-		if( ((pattrib and FB_PROCATTRIB_METHOD) <> 0) or _
+		if( ((pattrib and FB_PROCATTRIB_METHOD) <> 0) orelse _
 		    (tk = FB_TK_FUNCTION) ) then
 			errReport( FB_ERRMSG_SYNTAXERROR, TRUE )
 		elseif( symbGetProcParams( proc ) <> 0 ) then
@@ -2090,7 +2079,7 @@ function cProcHeader _
 				lexSkipToken( )
 			else
 				priority = clng( *lexGetText() )
-				if priority < USER_PRIORITY_MIN or priority > USER_PRIORITY_MAX then
+				if priority < USER_PRIORITY_MIN orelse priority > USER_PRIORITY_MAX then
 					errReport( FB_ERRMSG_INVALIDPRIORITY )
 					'' error recovery: skip token
 					lexSkipToken( )
@@ -2242,7 +2231,7 @@ function cProcHeader _
 			'' use the prototype
 			proc = head_proc
 
-			hCheckAttribs( proc, attrib, pattrib, diagnostic_site, diagnostic_header_valid )
+			hCheckAttribs( *proc, attrib, pattrib, diagnostic_site, diagnostic_header_valid )
 
 			if( stats and (FB_SYMBSTATS_GLOBALCTOR or FB_SYMBSTATS_GLOBALDTOR) ) then
 				if( symbIsMethod( proc ) ) then
@@ -2254,17 +2243,19 @@ function cProcHeader _
 		end if
 	end if
 
-	if( proc ) then
-		var is_global = (symbGetAttrib( proc ) and _
-			(FB_SYMBATTRIB_COMMON or FB_SYMBATTRIB_PUBLIC or _
-			FB_SYMBATTRIB_EXTERN or FB_SYMBATTRIB_SHARED)) <> 0
+	'' If even the recovery symbol could not be created, let cProcStmtBegin()
+	'' close the namespace and skip the body before we register anything.
+	if( proc = NULL ) then return NULL
 
-		'' only warn if the symbol is global and in the global namespace
-		if( is_global ) then
-			if( (len(id) > 0) and (symbGetNamespace( proc ) = @symbGetGlobalNamespc( )) ) then
-				if( parserIsGlobalAsmKeyword( @id ) ) then
-					errReportWarnEx( FB_WARNINGMSG_RESERVEDGLOBALSYMBOL, @id , lexLineNum( ) )
-				end if
+	var is_global = (symbGetAttrib( proc ) and _
+		(FB_SYMBATTRIB_COMMON or FB_SYMBATTRIB_PUBLIC or _
+		FB_SYMBATTRIB_EXTERN or FB_SYMBATTRIB_SHARED)) <> 0
+
+	'' only warn if the symbol is global and in the global namespace
+	if( is_global ) then
+		if( (len(id) > 0) andalso (symbGetNamespace( proc ) = @symbGetGlobalNamespc( )) ) then
+			if( parserIsGlobalAsmKeyword( @id ) ) then
+				errReportWarnEx( FB_WARNINGMSG_RESERVEDGLOBALSYMBOL, @id , lexLineNum( ) )
 			end if
 		end if
 	end if
@@ -2290,26 +2281,24 @@ function cProcHeader _
 		hSetUdtPropertyFlags( parent, is_indexed, is_get )
 	end if
 
-	if( (proc <> NULL) and _
-	    ((tk = FB_TK_SUB) or (tk = FB_TK_FUNCTION) or (tk = FB_TK_PROPERTY)) ) then
+	if( (tk = FB_TK_SUB) orelse (tk = FB_TK_FUNCTION) orelse (tk = FB_TK_PROPERTY) ) then
 		fbSemanticModelExportBinding(proc, semantic_site, TRUE)
 	end if
-	if( proc <> NULL ) then
-		if( diagnostic_new_header ) then fbSemanticDiagnosticsProcedure(proc, diagnostic_header_valid)
-		fbSemanticLinkProcedure(proc, diagnostic_site, diagnostic_header_valid, tk, FALSE)
-		dim as LEX_LOCATION declaration_end = lexGetLastLocation( )
-		declaration_site.end_line = declaration_end.end_line
-		declaration_site.end_column = declaration_end.end_column
-		declaration_site.is_physical and= declaration_end.is_physical and _
-			(declaration_nonphysical = lexGetNonphysicalTokenCount( ))
-		fbSemanticModelExportDeclaration(proc, declaration_site, "procedure-definition", id)
-		fbSemanticModelProcedureTyping(proc, tk, "definition", semantic_result_form)
-		hSemanticWrittenOverload(proc, semantic_written_overload)
-		fbSemanticModelProcedureAbiInput(proc, "definition", semantic_has_library, semantic_has_alias, semantic_callback_start, semantic_abi_site, _
-			semantic_written_convention, semantic_dynamic_string, tk, id)
-	end if
 
-	function = proc
+	if( diagnostic_new_header ) then fbSemanticDiagnosticsProcedure(proc, diagnostic_header_valid)
+	fbSemanticLinkProcedure(proc, diagnostic_site, diagnostic_header_valid, tk, FALSE)
+	dim as LEX_LOCATION declaration_end = lexGetLastLocation( )
+	declaration_site.end_line = declaration_end.end_line
+	declaration_site.end_column = declaration_end.end_column
+	declaration_site.is_physical and= declaration_end.is_physical and _
+		(declaration_nonphysical = lexGetNonphysicalTokenCount( ))
+	fbSemanticModelExportDeclaration(proc, declaration_site, "procedure-definition", id)
+	fbSemanticModelProcedureTyping(proc, tk, "definition", semantic_result_form)
+	hSemanticWrittenOverload(proc, semantic_written_overload)
+	fbSemanticModelProcedureAbiInput(proc, "definition", semantic_has_library, semantic_has_alias, semantic_callback_start, semantic_abi_site, _
+		semantic_written_convention, semantic_dynamic_string, tk, id)
+
+	return proc
 end function
 
 '' ProcStmtBegin  =  (PRIVATE|PUBLIC)? (STATIC? | CONST? VIRTUAL?)

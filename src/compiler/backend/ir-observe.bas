@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - observed IR dispatch
 '' File: backend/ir-observe.bas
+'' The module owns the saved backend dispatch table. irObserveEnd() restores it
+'' before the next backend is installed.
 '' Purpose: Preserve ordinary backend dispatch while observing semantic transfers.
 '' Responsibilities: Delegate each callback once and preserve absent callbacks.
 '' This file intentionally does NOT contain: CFG construction or backend policy.

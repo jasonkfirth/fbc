@@ -63,7 +63,7 @@ from semantic_prototypes import validate_prototypes
 from semantic_load_payloads import validate_load_payloads, validate_load_assembly
 from semantic_datatypes import (NATIVE_PRIMITIVE_NAMES as PRIMITIVE_NAMES, STABLE_PRIMITIVE_NAMES,
                                 NUMERIC_NAMES, BOOLEAN_NUMERIC_NAMES, FLOAT_NAMES, primitive_name)
-from semantic_array_storage import validate_array_storage_inputs
+from semantic_array_storage import is_directive_bound, validate_array_storage_inputs
 from semantic_literals import validate_wide_literals
 from semantic_queries import validate_query_inputs
 from semantic_member_selections import validate_member_selections
@@ -1719,6 +1719,27 @@ class Model:
                 if "size-query-kind" not in self.properties["expression", query]:
                     raise ValueError("Size query source lacks its original input receipt")
 
+    def literal_definition_owns(self, expression: int, source: int) -> bool:
+        """A macro definition and the expression using it can be in different files."""
+        if self.properties.get(("expression", expression), {}).get("literal-token-source-kind") != "definition":
+            return False
+        invocation = self.macro_origins.get(("expression", expression, "start"))
+        if invocation is None:
+            return False
+        definition = self.macro_definitions[int(self.macro_invocations[invocation][3])]
+        if int(definition[3]) != int(self.source_contexts[source][4]):
+            return False
+        # Tie the token back to the declaration of the selected macro.
+        # Merely sharing a module with the caller is insufficient.
+        properties = self.properties.get(("symbol", int(definition[2])), {})
+        for key in properties:
+            if key.startswith("identifier-hint-binding:"):
+                binding = number(key.split(":", 1)[1], 1)
+                if (binding <= len(self.records["B"]) and self.records["B"][binding - 1][2] == "declaration"
+                        and self.origins.get(("binding", binding)) == source):
+                    return True
+        return False
+
     def validate_source_ownership(self, subject_modules: dict[tuple[str, int], int]) -> None:
         """A byte location must describe the same occurrence as its source fact.
 
@@ -1739,6 +1760,9 @@ class Model:
             if domain not in ("binding", "declaration", "expression"):
                 continue
             if self.origins.get((domain, identity)) != sourceid:
+                if (domain == "expression" and row[3] == "literal-token-source"
+                        and self.literal_definition_owns(identity, sourceid)):
+                    continue
                 raise ValueError("Physical location differs from its source origin")
             if domain == "binding":
                 fact, flag_column, range_column = self.records["B"][identity - 1], 3, 4
@@ -1817,8 +1841,11 @@ class Model:
             if self.capabilities[module].get("array-bound-query-inputs") != "available" or result is None or int(result[12]) & 511 != 8 or result[14] != "0":
                 raise ValueError("Array bound result lacks its selected integer type")
             statement = self.statement_owners.get((domain, identity))
-            if statement is None or self.statement_endings[statement][3] != "parsed":
-                raise ValueError("Array bound query lacks accepted statement ownership")
+            if statement is None:
+                if not is_directive_bound(self, identity, symbol):
+                    raise ValueError("Array bound query lacks accepted statement ownership")
+            elif self.statement_endings[statement][3] != "parsed":
+                raise ValueError("Array bound query has an unparsed owner")
             # Older receipts always carried an input expression. New producers
             # explicitly mark an omitted argument with zero, while retaining
             # the compiler-selected dimension as a real expression.
@@ -1834,6 +1861,8 @@ class Model:
             for operand in ((selected,) if original == 0 else (original, selected)):
                 if subject_modules.get(("expression", operand)) != module or self.statement_owners.get(("expression", operand)) != statement:
                     raise ValueError("Array bound query has a missing or foreign dimension")
+                if statement is None and self.properties.get(("expression", operand), {}).get("preprocessor-expression") != "1":
+                    raise ValueError("Array bound dimension lacks its preprocessor marker")
             value = expressions.get(selected)
             if value is None or int(value[12]) & 511 != 8 or value[14] != "0":
                 raise ValueError("Array bound query lacks its converted integer dimension")
@@ -2078,7 +2107,11 @@ class Model:
                 raise ValueError("Incomplete or unknown string intrinsic properties")
             statement = self.statement_owners.get((domain, identity))
             start, ending = self.statements.get(statement), self.statement_endings.get(statement)
-            if start is None or int(start[7]) != module or ending is None or ending[3] != "parsed":
+            evaluation = self.evaluation_expression_owners.get((module, identity))
+            if evaluation is not None:
+                if self.evaluation_contexts[module, evaluation]["end"] is None:
+                    raise ValueError("String intrinsic has an unfinished evaluation")
+            elif start is None or int(start[7]) != module or ending is None or ending[3] != "parsed":
                 raise ValueError("String intrinsic lacks accepted statement ownership")
             result_dtype = int(expressions[identity][12])
             if result_dtype & 0x1e0 or primitive_name(self, module, result_dtype) not in ("zstring", "wstring", "string", "ustring"):
@@ -2115,6 +2148,8 @@ class Model:
                 operand = number(properties[f"string-intrinsic-argument-{ordinal}"], 1)
                 if operand >= identity or subject_modules.get(("expression", operand)) != module or self.statement_owners.get(("expression", operand)) != statement:
                     raise ValueError("Missing, cyclic or foreign string intrinsic input")
+                if self.evaluation_expression_owners.get((module, operand)) != evaluation:
+                    raise ValueError("String intrinsic input belongs to another evaluation")
 
     def validate_file_transfers(self, subject_modules: dict[tuple[str, int], int]) -> None:
         """A transfer input is the typed object, before BYREF AS ANY lowering."""

@@ -4,23 +4,21 @@
 
 The ""FreeBASIC"" port to DOS is based on the [[http://www.delorie.com/djgpp/|DJGPP]] port of the GNU toolchain to 32-bit protected-mode DOS.
 
-The current maintainer of this port is [[DrV|DrV]].
+The current DOS build targets the DJGPP ABI and uses a DPMI host. Compatibility depends on that host and on the DOS drivers and hardware available to the program. This tree has DOSBox-X and FreeDOS qualification notes, but those do not establish compatibility with every physical machine or extender.
 
-//To be written: platform-specific information, differences from ""Win32""/Linux, differences from QB?, tutorials, etc. //
-
-**WANTED TESTERS**
-
-The DOS version/target of ""FreeBASIC"" needs more testers. If you are interested in using ""FreeBASIC"" on DOS, please don't wait for future releases, give it a try now. Tests from running in DOS on both old and new PC's are welcome (graphics, file I/O, serial port, ...). If something doesn't work, please place a detailed bug report into the forum or bug Tracker. If all works well, you can write about your success as well. Make sure to test a recent version of FB (reports from FB older than 0.90 will be probably considered as obsolete and useless), and check this document **before** complaining about anything.
+When reporting a DOS problem, include the FreeBASIC package/version, DOS or emulator version, DPMI host, and the hardware or emulated device involved. A small reproducer and the exact command help distinguish compiler, runtime, and driver issues.
 
 **Limitations**
 
-The DOS target is fairly well working and supported by ""FreeBASIC"", and up-to-date. A few differences compared to other platforms exist, however. The features missing are mostly those not supported by the operating system or DOS extender or C runtime:
-	- Cross-compiling to an other target
-	- Multithreading (see FAQ 23)
-	- Graphics in windowed mode or using ""OpenGL""
-	- Setting ##[[KeyPgScreenres|Screenres]]## to a size not matching any resolution supported by the graphics card  
-	- Unicode isn't supported in DOS, ##[[KeyPgWstring|Wstring]]## will be the same as ##[[KeyPgZstring|Zstring]]##, character sets other than latin aren't supported. (do it yourself)
-	- Shared libraries (DLL's) can't be created/used (at least not "easily"), amount of available static external libraries usable with DOS is limited
+The default DJGPP runtime has several target-specific limits. Optional providers and hardware support are called out separately below:
+	- This compiler targets DOS; use a host compiler to build for other targets
+	- Threads are disabled in the default runtime; an optional preemptive thread provider is described in FAQ 23
+	- TCP/IP is disabled by default; an optional Watt-32 provider is described in FAQ 30
+	- The built-in graphics library uses full-screen VGA/VESA modes; windowed graphics and ""OpenGL"" are unavailable
+	- ##[[KeyPgScreenres|Screenres]]## only sets modes supported by the graphics library, video BIOS, and available video memory
+	- DOS builds use one-byte ##[[KeyPgWstring|Wstring]]## characters. This is not Unicode text or a Unicode console; use the active DOS code page or encode data explicitly
+	- DOS supports DJGPP DXE shared libraries with limitations; these are not Windows DLLs. See [[ProPgSharedLibrariesDOS|DOS shared library limitations]]
+	- The set of third-party static libraries depends on whether a compatible DJGPP build is available
 
 **""FreeBASIC"" DOS related questions:**
 	
@@ -46,13 +44,14 @@ The DOS target is fairly well working and supported by ""FreeBASIC"", and up-to-
 	==- {{anchor name="item20|20. Mouse trouble! Mouse doesn't work at all in DOS / arrow 'jumps' / etc. ..."}}==
 	==- {{anchor name="item21|21. What about the 64 KiB and 640 KiB problems / how much memory is supported by FB in DOS?"}}==
 	==- {{anchor name="item22|22. My program crashes when I try to use more than cca 1 MiB RAM! Is this a bug in FreeBASIC?"}}==
-	==- {{anchor name="item23|23. Threading functions are disallowed in DOS? Help!"}}==
+	==- {{anchor name="item23|23. Can DOS use preemptive multitasking or FreeBASIC threads?"}}==
 	==- {{anchor name="item24|24. Executables made with FB DOS are bloated!"}}==
 	==- {{anchor name="item25|25. Compilation is very slow with FB!"}}==
 	==- {{anchor name="item26|26. SLEEP doesn't work! How can I cause a delay?"}}==
 	==- {{anchor name="item27|27. The performance is very bad in DOS!"}}==
 	==- {{anchor name="item28|28. Can I access disk sectors with FB?"}}==
 	==- {{anchor name="item29|29. Can I use inline ASM with advanced instructions like SSE in DOS ?"}}==
+	==- {{anchor name="item30|30. Can I use TCP/IP networking in DOS?"}}==
 
 {{anchor name="item999|See also"}}
 
@@ -62,48 +61,40 @@ The DOS target is fairly well working and supported by ""FreeBASIC"", and up-to-
 @@**""FreeBASIC"" DOS related questions**@@
 
 {{anchor name="item1"}}==1. FB is a 32-bit compiler - do I need a 32-bit DOS?==
-	No, the DOS version of ""FreeBASIC"" uses a **DOS extender**, allowing you to execute 32-bit code on top of a 16 bit DOS kernel. You can use ""FreeDOS"" (16-bit), Enhanced-Dr-DOS, old closed Dr-DOS, or even MS-DOS down to version cca 4. You need at least 80386 CPU, see also [[CompilerRequirements|Requirements]].
+	No. The DOS version uses DJGPP protected-mode code and a DPMI host, so it can run on a 16-bit DOS kernel. The CPU must be 80386-compatible or newer. DOS version, extender, and memory limits depend on the DPMI environment; see [[CompilerRequirements|Requirements]] for the current minimums.
 
 {{anchor name="item2"}}==2. What about ""FreeDOS-32""? Does/will FB work, is/will there be a version?==
-	""FreeDOS-32"" is experimental at time of writing, but it should execute ""FreeBASIC"" and applications generated by it with no change. While FB DOS support already works on ""FreeDOS"" (16), it should be ready for ""FreeDOS-32"" as well. 
+	There is no separate FreeBASIC build for FreeDOS-32. The supported ##dos## target is built for DJGPP and expects the DPMI and executable environment described in FAQ 1. Treat other DOS-compatible kernels as unqualified until the exact kernel, DPMI host, and runtime package have been tested together.
 
 {{anchor name="item3"}}==3. When running ""FreeBASIC"" in DOS, I get a 'Error: No DPMI' message!==
-	You need a DPMI host (DPMI kernel, DPMI server), means the file "CWSDPMI.EXE" (cca 20 ""KiB"") or HDPMI32.EXE (cca 34 ""KiB""). See requirements, and FAQ 4 for more details.
+	The program has not found a DPMI host. Some environments provide one; otherwise start a compatible server such as CWSDPMI or HDPMI before running the compiler or program. Those are examples, not the only possible hosts. See [[CompilerRequirements|Requirements]] and FAQ 4.
 
 {{anchor name="item4"}}==4. Is there a possibility how to get rid of this CWSDPMI.EXE and CWSDPMI.SWP?==
-	Yes, 2 possibilities. To get rid of CWSDPMI.EXE and create a standalone DOS executable embedding CWSDPMI, you need the CWSDPMI package and the "EXE2COFF.EXE" file. Using EXE2COFF, you remove the CWSDPMI.EXE loader (file loses 2 ""KiB"" of size, resulting in a "COFF" file without extension), and then glue the file "CWSDSTUB.EXE" before this COFF. The new executable is cca 21 ""KiB"" bigger than the original one, but it is standalone, no additional files are needed. To get rid of CWSDPMI.SWP, you can then edit your executable with CWSPARAM.EXE, and disable the swapping (occasionally also - incorrectly - referred as paging).  Note, however, that this will limit the memory that can be allocated to the amount of physical memory that is installed in a system. This work can be done both with the FBC.EXE file and all executables created by FBC. The method is also described in the CWSDPMI docs in the package. Alternatively, you can use the **WDOSX** or **D3X** extender. They don't swap and create standalone executables. Since they run your executable in Ring 0, the crash handling of them is not very good and can cause freezers or reboots on bugs where other hosts exit the "civil" way with a register dump. Also, spawning might not work well / at all with WDOSX or D3X. Finally, you can use **HDPMI** . Download the "HXRT.ZIP" file (here: [[http://japheth.de/HX.html|japheth.de/HX.html]] [[http://www.xaver.me/drdoswiki/index.php?n=Main.HXDOScomplists#toc8|alternative links]]), extract "HDPMI32.EXE" (cca 34 ""KiB"") and "HDPMI.TXT" (not required by the code, just for your information), and include it to your DOS startup ("HDPMI32 -r"). This will make HDPMI resident and prevent all ""FreeBASIC"" (also ""FreePASCAL"" and DJGPP) programs from both crying about missing DPMI and swapping. HDPMI can **not** (easily / yet) be included into your executables. Running an executable containing D3X, CWSDPMI or some DPMI host inside under HDPMI or other external host is fine - the built-in host will be simply skipped. Using DPMI is definitely required for ""FreeBASIC"", since it can't generate 16-bit real mode code, and there is no other good way to execute 32-bit code in DOS.
+	A DPMI host must be available when a program starts. CWSDPMI can create a swap file when its configuration and memory needs call for one; that file is managed by the host, not by FreeBASIC. Keep the host's default memory policy unless you understand the limits of the machine and have checked the host's documentation. Embedding CWSDPMI or using a resident host is possible with the host's own tools, but the exact procedure and trade-offs are host-specific. The FreeBASIC DOS target requires DPMI; it does not require CWSDPMI specifically.
 
 {{anchor name="item5"}}==5. Can I use other DOS extenders, like DOS/4GW, Causeway, DOS/32A?==
-	Not any extender around. So-called WATCOM-like extenders can't be used because of important differences in memory management and executable structure. WDOSX and D3X do work, since they are a multi-standard extenders, not only WATCOM-like. You also can use PMODE/DJ (not "original" Tran's PMODE, nor PMODE/W (!), saves cca 5 ""KiB"" compared to CWSDPMI, can be included into the EXE, but might affect stability or performance) or, as aforementioned, HDPMI.
+	FreeBASIC DOS executables use DJGPP/GO32 conventions and need a compatible DPMI environment. DOS extenders do not all use interchangeable executable formats or APIs. A product name alone is not enough to establish compatibility; test the exact extender version with the compiler, runtime, and program you plan to ship. CWSDPMI and HDPMI are examples of DPMI hosts, not alternate compiler targets.
 
 {{anchor name="item6"}}==6. Where is the nice blue screen with all the ... / where is the IDE?==
-	The ""FreeBASIC"" project focuses on the compiler, generating the executables from your BAS sources. It looks unspectacular, but is most important for the quality of software developed by you. The project does not include an IDE. There are several external IDEs for ""FreeBASIC"", but probably none does have a DOS version by now.  If you really need one, you could try Rhide, but note that it is complicated and buggy, so use it at your own risk. See also FAQ 7 and 8.
+	The FreeBASIC distribution provides the compiler, not an integrated IDE. Third-party DOS IDEs and editors exist; RHIDE is one historical option, but it is maintained separately and compatibility depends on the version and setup. Any editor that saves plain-text source can be used. See FAQs 7 and 8.
 
 {{anchor name="item7"}}==7. How can I view the documentation in CHM or PDF format in DOS?==
-	There is no good way to view CHM or PDF files in DOS by now. But you can view the ""FreeBASIC"" documentation nevertheless. One of the ""FreeBASIC"" developers, ""coderJeff"" provides a ""FreeBASIC"" documentation viewer with the docs included in a special format, and having also a DOS version. It looks similar the QB's built-in help viewer, but does not contain an editor or IDE. Download here: [[http://www.execulink.com/~coder/FreeBASIC/docs.html]]
+	CHM is a Windows help format, and PDF support depends on third-party DOS software. For a format that works with ordinary DOS text tools, download the [[https://deb.fbxl.net/docs/1.20.6/FB-manual-1.20.6.txt|plain-text FreeBASIC manual]]. Third-party DOS documentation viewers may also work, but they are separate projects and are not part of the compiler.
 
 {{anchor name="item8"}}==8. How can I write/edit my source code?==
-	There are many editors for DOS around, but only few of them are **good** - some possibilities are ""FreeDOS"" EDIT (use version 0.7d (!!) or 0.9, 64 ""KiB"" limit, suboptimal stability (save your work regularly) ), SETEDIT, INFOPAD (comes with CC386 compiler, can edit big texts also, has syntax highlighting for C and ASM, but not for BASIC).
+	Use any editor that saves plain-text source files. If the compiler reports encoding or filename problems, check that the editor did not save rich text or add an unexpected byte-order mark, and check whether the DOS filesystem supports the path's long filenames. Editor size limits and syntax highlighting are editor-specific.
 
 {{anchor name="item9"}}==9. How can I play sound in DOS?==
-	There are 2 ways how to play sound in DOS: either the ("archaic") PC speaker, famous for beeping if something goes wrong, or a soundcard. The speaker is easy to control, allows more than one might think, even to play audio files (WAV, with decompression code also OGG Vorbis, MP3 etc.), you can re-use most of existing QB code easily (example: [[http://www.o-bizz.de/qbdown/qbsound/speaker.zip|o-bizz.de/qb...speaker.zip]]) or ASM code via inline ASM,  but provides one channel and 6 bits only, and of course significantly worse quality than a soundcard, and, on some newest (P4) PC's the speaker quality is **very** bad or there is no speaker at all. For old ISA soundcards, there is much example code around, a newer PCI soundcard can be accessed (supposing bare DOS in this category) either using a ( "emulation" SB16 compatible) driver, if it is available for your card (unfortunately, this is becoming more and more a problem, the DOS drivers are poor or even inexistent), or access the card directly (this is low-level programming, hardware-related, assembler is also needed, and you need technical docs about the card). There are a few sources of inspiration like the DOS audio player MPXPLAY (written in C with some ASM), supporting both methods (native + "emu" drivers), see an up-to-date list here: [[http://www.xaver.me/drdoswiki/index.php?n=Main.SoundCardChip|drdos.org/...wiki...SoundCardChip]]. Support of sound in DOS is **not** business FB DOS port, actually FB doesn't "support" sound on ""Win32"" and Linux either - the games "connect to the API" rather than use ""FreeBASIC"" commands or libraries. To play compressed files (MP3, OGG Vorbis, FLAC, ...) , you additionally need the decompressing code, existing DJGPP ports of those libraries should be usable for this.
+	The DOS runtime includes ##sfxlib## for FreeBASIC's sound commands. Its DOS backends include Sound Blaster, PC speaker, and Intel ICH AC'97 output; the selected backend and audible result depend on the hardware, driver, and emulator configuration. The optional ##-dos-threads pdmlwp## runtime can feed some backends from a worker, but the default runtime remains synchronous. sfxlib's built-in decoders support WAV, MP3, and Ogg Vorbis files through ##MUSIC LOAD## and ##SFX LOAD##. They decode the file into memory before playback, so file size matters on DOS. FLAC is not supported by these built-in decoders. The backend sends decoded audio to the selected output device; it does not determine which file formats sfxlib can decode. See ##[[CatPgSfx|Sound Library Reference]]##, ##[[KeyPgMusic|MUSIC]]##, ##[[KeyPgSfx|SFX]]##, ##[[KeyPgSfxBackends|sfxlib backends]]##, and the [[https://deb.fbxl.net/docs/1.20.6/msdos-ac97.md|DOS AC'97 notes]].
 
 {{anchor name="item10"}}==10. How can I use USB in DOS?==
-	Again, not business of FB, you need a driver, FB doesn't "support" USB on ""Win32"" or Linux either, see other Wiki: [[http://www.xaver.me/drdoswiki/index.php?n=Main.USB|drdos.org/...wiki...USB]] about possibilities of USB usage in DOS.
+	FreeBASIC does not provide a USB host stack or USB device driver. DOS needs a compatible USB driver or BIOS legacy support that exposes the device through a DOS interface. Once a device appears as a file, COM port, LPT port, or other supported interface, a BASIC program can use that interface. Which devices work depends on the DOS USB stack, controller, and device driver.
 
 {{anchor name="item11"}}==11. How can I use graphics in DOS?==
-	GUI or graphics in DOS is definitely possible, there are several approaches:
-		-Use the FB graphics library. It uses VESA (preferably linear, but also supports banked) to access the video card and supports any resolution reported by the card's VESA VBE driver, in addition to standard VGA modes.
-		-VGA mode 320x200x8bpp: very simple, maximum reliability and compatibility, but low resolution and 256 colours only, see example.
-		-VGA """ModeX""" 320x240x8bpp: similar to above, less easy, good reliability and compatibility, but low resolution and 256 colours only, see example.
-		-VGA "planed" mode 640x480x4bpp: difficult to set pixels, maximum reliability and compatibility, but low resolution and 16 colours only, no public example yet (?).
-		-Some other "odd" VGA """ModeX""" modes (like 360x240x8bpp): possible, but for freaks only ;-)
-		-Write your own VESA code: More difficult, good compatibility, high-res and true color possible, there might be reliability problems if not implemented carefully.
-		-Use an external library (DUGL, Allegro, MGL, ""WxWidgets""): Allows to create "expensive" graphics & GUI's, bloats EXE size, need to respect library license, potential loss of reliability.
-	Note that some graphic cards report limited features through VESA, most notably less memory (for example 8 ""MiB"" instead of 64 ""MiB"") or less modes (for example only 24 bpp modes visible while 32 bpp hidden, only lower resolutions visible (up to cca 1280x1024) while higher hidden, only "4:3" modes visible while "wide" modes hidden). This is a problem of the card, not of DOS or ""FreeBASIC"". You will see the additional features in systems other than DOS, or in DOS only using hardware detection tools going to the lowest level bypassing VESA.
+	The built-in graphics library uses VGA and VESA BIOS Extensions for full-screen graphics. A mode must be supported by the graphics library and reported by the machine's VBE implementation, with enough video memory available; a VBE mode list does not guarantee every mode or pixel format will work. DOS graphics are not windowed and do not use OpenGL. Results vary across video BIOS versions, emulators, and hardware. See [[GfxLib|Graphics Library]] for the mode and driver details.
 
 {{anchor name="item12"}}==12. DEF SEG is missing in FB! How can I workaround this in my code?==
-	DEF SEG is related to 16-bit RM addressing and was removed because of this. "direct" access to VGA or other low memory areas is not possible, because ""FreeBASIC""'s memory model (same as DJGPP's) is not zero-based. For accessing low DOS memory, use DOSMEMGET and DOSMEMPUT , see "vga13h.bas" example, or "_dos_ds" selector for inline ASM, see example:
+	##DEF SEG## described QuickBASIC's 16-bit segment model, which is not the DJGPP protected-mode memory model. Low DOS memory is still accessible through DJGPP's DPMI helpers such as ##dosmemget## and ##dosmemput##, or through the ##_dos_ds## selector in carefully written inline assembly. These are explicit protected-mode access paths; they are not a replacement for assuming that an arbitrary BASIC pointer is a physical address. The example below shows the selector method.
 
 {{fbdoc item="filename" value="examples/manual/faq/dos/lowmemas.bas"}}%%(freebasic)
 '' DOS only example of inline ASM accessing low memory 
@@ -156,7 +147,7 @@ End
 {{anchor name="item13"}}==13. How can I rewrite QB's CALL INTERRUPT / access the DOS and BIOS interrupts?==
 	Those interrupts can be accessed only using the DOS version/target of FB.
 
-	The access to interrupts is slower than in QB: with FB the DPMI host will have to do 2 context switches, going to real-mode and coming back. All of that will eat hundreds of clocks in raw DOS and thousands of clocks if emm386 is loaded or if inside a Windows' DOS box. The slow down might be negligible or relevant, it depends. You should try to minimize the number of such calls, and process more data per call  - at least several ""KiB"", not just one byte or a few bytes.
+	Use a DPMI wrapper from ##dos/dpmi.bi##, such as the interrupt call shown in the example. The DPMI host mediates real-mode interrupt calls, so they have more overhead than a direct register operation. The cost depends on the host; batch work into fewer calls when practical.
  
 	Use DJGPP's DPMI wrapper:
 
@@ -171,95 +162,73 @@ type RegTypeX as __dpmi_regs
 	Alternatively you can call INT's via inline ASM, 2 important things you have to care about are the fact that FB's memory model is not zero-based (see also FAQ 12, "DEF SEG" issues), and additionally "direct" passing of addresses (like DS:[E]DX) to an INT will not work except you have a DPMI host with "DOS API translation".  
 
 {{anchor name="item14"}}==14. How can I rewrite QB's XMS/EMS handling?==
-	Depends why original code uses it. If it's just to bypass low memory limits, simply remove it and use "ordinary" FB's data types / memory handling features instead. If it is used for (sound) DMA, you are out of luck and have to redesign the code completely, about sound see FAQ 9. For DMA use preferably the low memory (should be no big problem, since the application code and most buffers are in DPMI memory instead), DMA in DPMI memory is possible but more difficult.  
+	For ordinary application memory, use FreeBASIC arrays and memory functions such as ##[[KeyPgAllocate|Allocate]]## rather than managing XMS or EMS pages. Device DMA has additional physical-address and alignment requirements; use a device library that manages its buffers, or allocate and map memory according to the device's DOS/DPMI API. For audio, use the DOS ##sfxlib## support described in FAQ 9 instead of copying a legacy QB sound driver blindly.
 
 {{anchor name="item15"}}==15. FBC gives me a 'cannot find lsupcxx' error!==
-	The source of this problem is the **libsupcxx.a** file in **LIB\DOS\** directory, having 9 characters in the name. Your fault is to have extracted the ZIP with long file names enabled, usually in Windows, and then using FB in DOS with no LFN support, resulting in this file looks **LIBSUP~1.A** and can't be found. Rename the file in **LIBSUPCX.A** (one **X** only) or extract the ZIP again in DOS. Note: changes in FB 0.18, retest needed. 
+	Current DOS packages use the 8.3-safe archive name ##LIB\DOS\LIBSUPCX.A##. The older ##libsupcxx.a## name can cause a lookup failure when an archive is extracted with long filenames and then used from DOS without an LFN provider. First verify that the installed package matches the compiler and that the expected archive is present in the DOS library directory. Reinstall the current package rather than renaming files in a mixed or partially updated installation.
 
 {{anchor name="item16"}}==16. How can I use the serial or parallel port?==
-	The DOS INT14 is not very useful/efficient as it sends/reads a single char in each call. So it's better to use an external DOS32 comms library. /* does someone know a good one ? */ FB up to 0.18.2 doesn't support OPEN COM on DOS target, ""coderJeff"" has an experimental library/driver available, included with FB since 0.18.3. 
+	Use ##[[KeyPgOpenCom|OPEN COM]]## for a serial UART. The DOS backend accesses COM1 through COM4 directly and is still documented as experimental; supported baud rates and options are limited by that driver and by the machine's UART and IRQ setup. For portable modem-line and queue controls, see ##[[ProPgFbcom|fbcom.bi]]## and check which operations the DOS backend supports.
+
+	For parallel output, use ##[[KeyPgOpenLpt|OPEN LPT]]## and write to the returned file number. DOS output is directed to an LPT device; it is not a general printer spooler. See FAQ 17.
 
 {{anchor name="item17"}}==17. How can I use a printer?==
-	DOS kernel won't help you here, so you have to prepare the text (trivial) or pixel data (acceptably easy for printers compatible with the "ESC/P" standard) yourself and send in to the printer via the parallel port or USB using an additional driver (see FAQ 10). So-called "GDI" or "Windows" printers can't be made working in DOS with reasonable effort.
+	The DOS runtime provides ##OPEN LPT## for LPT devices; it does not provide a DOS print spooler or Windows GDI printing. Send data in a language the attached printer understands, such as its documented text or page-description format. ##LPRINT## is available in the QB-compatible dialects and writes to the default DOS LPT device. USB printing only works if a separate DOS driver exposes a usable printer interface; see FAQ 10.
 
 {{anchor name="item18"}}==18. How can I make a screenshot of a ""FreeBASIC"" program running in DOS?==
-	Ideally include this feature into your own code. DOS TSR based screenshooters like SNARF mostly will work with text based screens, but probably none of them with ""FreeBASIC""'s GFX library. It's not really a bug on one or other side, it's a problem "by design".
+	If the program runs in an emulator, use the emulator or host operating system's capture function; it can capture the emulated display without a DOS TSR. On physical DOS hardware, a screen-capture utility must support the active text or VGA/VESA mode. Older TSR tools may only capture text modes, so an application-level screenshot function is the most reliable choice for graphics.
 
-{{anchor name="item19"}}==19. Graphics mode doesn't work  (freeze / black screen / garbage output)!==
-	Place a bug report into the forum. To make it as useful and productive as possible, please beware of the following, proceed given steps and provide all related information:
-		- Check the limitations listed on the page [[GfxLib]]
-		- The graphics might not work well / at all on very old PC's. If your CPU has less than cca 500 MHz, provide exact info about it, if you don't know, use ""RayeR""'s CPUID or similar program to test.
-		- Exact info about your graphics card is needed. Test on DOS using [[DrV|DrV]]'s VBEDIAG (reports info only) and ""RayeR's"" VESATEST (also tries to set mode, allows visual inspection of the result). Find out what "useful" modes (640x480, 800x600) are supported and with what bitdepths (8, 16, 24, 32 bpp), and whether they can be set and look correctly.
-		- Find out and describe exactly what's wrong ("mode works with VESATEST but not with FB", "no graphics but no error either", "black screen and freezer", "graphics is messy/incomplete", ...).
-		- If some sophisticated program doesn't work, try also a minimal test like placing a circle in middle of the screen.
-		- Try without a mouse driver (this reduces the CPU "cost").
-		- Find out what modes are affected. If a mode doesn't work, reduce the resolution or bitdeph, make sure to test the "cheapest"/safest modes 640x480 with 32/24/16/8 bpp, 640x480 with 4 bpp, and 320x200 with 8bpp.
-		- For some old cards there are VESA drivers available (S3VBE/UVIVBE). Test both with and without, and include this info into your report.
-		- Remove potentially problematic content (memory managers, drivers) from DOS startup files. Nothing of such is required for FB, except a DPMI host (see also FAQ 4.).
-		- Post info about your graphics card, CPU (if old), DOS type and version, bug symptoms, and a simple example code.
-	""RayeR""'s VESATEST and CPUID can be downloaded here: [[http://rayer.ic.cz/programm/programe.htm|rayer.ic.cz/programm/programe.htm]] , VBEDIAG here [[http://drv.nu/vbediag/|drv.nu/vbediag/]].
+{{anchor name="item19"}}==19. Graphics mode doesn't work (freeze / black screen / garbage output)!==
+	Check [[GfxLib|Graphics Library]] for the supported drivers and mode requirements. To isolate a failure, try a small program that opens the same mode and draws a few pixels, then compare a lower resolution or color depth. Record the exact video card and BIOS, CPU, DOS version, DPMI host, requested mode, and whether the failure also occurs in an emulator. Remove or change other startup drivers one at a time; graphics, mouse, and sound hardware may each need their own driver or BIOS support. Include the small reproducer and the exact symptom in a bug report.
 
 {{anchor name="item20"}}==20. Mouse trouble! Mouse doesn't work at all in DOS / arrow 'jumps' / etc. ...==
-	To use a mouse in DOS, you need a compatible driver, recognizing your mouse, and recognized by ""FreeBASIC"" library. For optimal results, you need a **good** driver and a **suitable** mouse.
+	The DOS graphics library reads mouse input through the DOS mouse-driver interface. A compatible driver must be loaded and must recognize the attached mouse. PS/2 and serial mice can work with suitable DOS drivers; a USB mouse needs a USB driver or BIOS legacy emulation that exposes a compatible mouse interface. The result depends on the machine, driver, and emulator.
 
-	Mouse: the optimal choice, and pretty well available nowadays, is a PS/2 mouse. The old type would be a serial mouse, also this one should work. The newest is USB mouse - but is not very suitable for use in DOS, since it would need a compatible (INT33) high quality native USB mouse driver (none available by now, only some experimental), or rely on BIOS emulation (not always available, or "unprecise").
-
-	Driver: the preferred choice is CTMOUSE from ""FreeDOS"" project. There are versions 1.9a1, 2.0a4, and 2.1b4 from 2008-July available. It is included with (but not limited to) ""FreeDOS"", or download a version from here: [[http://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/dos/mouse/|ibiblio.org/pub/...mouse]] . None of them is perfect, but still they are well usable and better than most competitors. 1.9xx and 2.1xx will cooperate with BIOS, allowing USB emulation, 2.0xx bypasses BIOS and thus USB emulation will **NOT** work. Also Logitech mouse drivers usually do a good job, download from here: [[http://www.uwe-sieber.de/util_e.html|uwe-sieber.de/util_e.html]] - version 6.50 is a good start. Known for problems are DRMOUSE and some (old ?) versions of MSMOUSE.
-
-	If the mouse does not work at all, then most likely the driver is not loaded, doesn't recognize the mouse (see driver messages), or is not compatible with the INT33 "standard". For USB mouse, activating the "USB mouse emulation" in BIOS settings can help. 
-
-	If the mouse control is "unprecise", the arrow "jumps" , then you either have a bad driver - use a better one, or the BIOS emulation is bad - the solution is to buy a PS/2 mouse then.
+	If the mouse is missing, check the driver's startup messages and confirm that its interface is available before starting the program. If movement is erratic, compare another driver or the machine's BIOS mouse-emulation setting. Include the driver name and version when reporting a problem.
 
 {{anchor name="item21"}}==21. What about the 64 ""KiB"" and 640 ""KiB"" problems / how much memory is supported by FB in DOS?==
-	Memory management is business of the DPMI host, rather than the compiler. ""FreeBASIC"" and executables generated by it do **not** suffer from this problem, since they use 32-bit DPMI code, rather than real mode. You can use almost all the memory of your PC, with some limitations, but they are **far** above 64 or 640 ""KiB"". CWSDPMI **r5** is verified to work well up to 512 ""MiB"" only, additional memory does not crash it (unlike some older versions), but is silently ignored. HDPMI is supposed to support more: up to 4 ""GiB"" (the limit of 32-bit addressing), but there was not much testing on such huge machines - verified up to cca 1.5 ""GiB"". ""FreeBASIC"" and code generated by it do **not** require classical DOS based memory managers (HIMEM/XMS and EMM386/EMS), but are supposed to coexist with them if they are present. All this of course applies to true DOS only, things like "Dos Box" will keep the control over the memory management and provide only a small piece of memory (depends, up to cca 64 ""MiB"") to your DOS code. 
+	DOS programs built for this target use 32-bit protected-mode memory through a DPMI host, so the old real-mode 64 ""KiB"" and 640 ""KiB"" limits do not describe the program's address space. The amount the program can allocate depends on the DPMI host, available machine memory, DOS configuration, and any limits imposed by an emulator. There is no single memory limit that applies to every host; check the host's documentation and handle allocation failures.
 
 {{anchor name="item22"}}==22. My program crashes when I try to use more than cca 1 ""MiB"" RAM! Is this a bug in ""FreeBASIC""?==
-	No, it's not a bug in ""FreeBASIC"" and it's not really DOS specific, see also [[CompilerFAQ|Compiler FAQ]]. For a beginner, the easy solution is to use ##[[KeyPgShared|Shared]]## for arrays. More advanced users could consider using memory management functions like ##[[KeyPgAllocate|Allocate]]##. This is even more important in DOS, since it allows the application to run on (old) PCs with little memory (and still edit at least small texts for example), as well as to use all huge RAM if available (and edit huge texts for example).
+	A failure near a particular array size often points to a large local fixed-size array exhausting the program stack, not a general DOS memory ceiling. Move large buffers to dynamically sized arrays or use ##[[KeyPgAllocate|Allocate]]##, and check allocation results before using the memory. The amount available still depends on the DPMI host and machine; see [[CompilerFAQ|Compiler FAQ]].
 
-{{anchor name="item23"}}==23. Threading functions are disallowed in DOS? Help!==
-	The [[CatPgThreading|Threading Support Functions]] are not supported for DOS target, and most likely won't be soon/ever. The reason is simple: neither the DOS kernel, nor the DPMI host/standard, nor "GO32" DOS Extender support threading, unlike the ""Win32"" or Linux kernel. However nothing is impossible in DOS: you can set up your threading on the top of DPMI. There are multiple possibilities, two of which are:
-		- Set up an ISR, see "ISR_TIMER.BAS" example. This is not a "full" replacement, but sufficient in some cases.
-		- There is a **pthreads** library for DJGPP allowing to "emulate" Linux-like threading to some degree. It works acceptably for [P]7-ZIP DJGPP port (written in ""C++""), no tests with FB yet.
-		- See forum [[http://www.freebasic.net/forum/viewtopic.php?t=21274|t=21274]]
+{{anchor name="item23"}}==23. Can DOS use preemptive multitasking or FreeBASIC threads?==
+	DOS does not provide a native process scheduler, so this does not turn DOS into a multitasking operating system. The default FreeBASIC DOS runtime also leaves its thread functions disabled. An optional DJGPP runtime profile adds preemptive FreeBASIC threads: the PDMLWP scheduler switches shared-memory threads on one CPU using the real-time clock. It is suitable for concurrent work inside one program, not multicore execution.
+
+	Build the runtime with ##DOS_THREAD_PROVIDER=pdmlwp##, then compile and link the program with ##-target dos -dos-threads pdmlwp##. A DPMI host is required. Ordinary ##-mt## alone remains unsupported on DOS. The provider requires exclusive periodic RTC use, x87 floating-point code, and does not support SSE, ThreadCall, or every external library's thread-safety assumptions. The separate ##DOS_DPMI_YIELD=YesPlease## option only releases a DPMI host time slice; it does not create FreeBASIC threads. See [[DevBuildDos|Building for DOS]] and [[DOSLibrarySupport|DOS library support]] for the build details and current boundaries.
 
 {{anchor name="item24"}}==24. Executables made with FB DOS are bloated!==
-	This is true but there is no easy/fast way to fix. FB is a 32-bit HLL compiler, and most of the size is imported from DJGPP. !writeme! (see forum: [[http://freebasic.net/forum/viewtopic.php?t=11757|t=11757]])
+	The executable contains the runtime code and any library routines needed by the program. Its size depends on which features and libraries are linked, so a small BASIC source file can still produce a larger executable than expected. Use ##-strip## to omit symbol information when that is appropriate, and compare the linked libraries before trying to remove runtime pieces.
 
 {{anchor name="item25"}}==25. Compilation is very slow with FB!==
 	Problem: "FBC takes 10 seconds to compile a "Hello world" program ! ""TurboBASIC"" / QBASIC / VBDOS / ""PowerBASIC"" do take < 1 second for the same job ..."
 
-	True, but this is "by design": FB compiles your sources in 3 steps, saving the intermediate files, as described in [[CompilerCmdLine]], while many older compilers do just 1 pass in memory. This is related mostly to file I/O performance, see FAQ 27 below about possibilities of improvements, additionally a small improvement can be achieved here by making the DPMI host resident (**HDPMI32 -r** or **CWSDPMI -p** , see FAQ 4 above). Note that the delay is mostly "additive" , so it won't hurt too much with bigger projects.
+	FreeBASIC translates source to assembly, assembles it to object code, then links the executable. The intermediate assembly and object files are deleted by default; ##-R## and ##-RR## retain different intermediate outputs. See [[CompilerCmdLine|Compiler Command Line Options]]. Compile time depends on the source, toolchain, storage, and DPMI host; profile the actual build before changing DOS memory or cache settings.
 
 {{anchor name="item26"}}==26. SLEEP doesn't work! How can I cause a delay?==
-	##[[KeyPgSleep|Sleep]]## does work ... but has a resolution of cca 55ms = 1/18s only, thus "SLEEP 500" is fine, while for example using "SLEEP 2" for 2 milliseconds won't work. !writeme! / !fixme! 
-		- PIT / BIOS timer (runs at 18.2 Hz by default), peek the BIOS timer or set your own, see "ISR_TIMER.BAS" example, raise PIT frequency (use with care)
-		- Poll the BIOS timer + PIT counter, method from TIMERHLP.ASM from DKRNL32, allows to enhance precision of above without raising the PIT frequency 
-		- RDTSC instruction (Pentium and newer)
-		- RTC clock
-		- Delay loops
+	Do not assume that DOS ##Sleep## always has a 55 ms resolution. The default DOS runtime uses a busy wait for delay calls to avoid unsafe DPMI yields on unqualified hosts. A runtime built with ##DOS_DPMI_YIELD=YesPlease## may yield to a tested DPMI host, while the optional PDMLWP profile can sleep a FreeBASIC thread on its scheduler clock. These modes have different timing and CPU-use behavior, and none makes DOS a hard real-time system. See [[DevBuildDos|Building for DOS]] for the profile requirements.
 
 {{anchor name="item27"}}==27. The performance is very bad in DOS!==
 	Problem: "The performance in DOS is poor compared to ""Win32"" / Linux binary compiled from the very same source !" or "Even worse, the very same DOS binary runs much faster in NTVDM than in DOS !"
 
-	Both indeed can happen, nevertheless, DOS is no way predestined to be slow, the inefficiencies can be fixed. First you have to identify the area where you code looses performance. 
-
-		**File I/O**: DOS by default uses very little memory for its buffers, while other systems use much more and are "aggressive" with file caching. When dealing with many small files, this results in serious performance degrade. The solution is to install a filecache, for example **LBACache**, or you can install a RAMDISK (a good one: **SRDISK** ) and copy the "offending" files (for example ""FreeBASIC"" installation) there in and work there (make sure to backup your work to a more durable media regularly). Both will need an XMS host (use **HIMEMX** ). Also DOS by default uses BIOS to access the hard drives, while other systems try hard to find and use DMA. Test util: IDECHECK by Japheth (Download: [[http://www.japheth.de/Download/IDECheck.zip|japheth.de/Download/IDECheck.zip]]) - run it in "I13" and "DMA" modes and compare results. If "DMA" is much faster (can be 1...10 times, depends from PC model), then installing a DOS DMA driver (for example **XDMA 3.1** is worth to try) can bring a big speedup on large files. Also make sure to read and write data in large pieces (16 ""KiB"" at least), not just single bytes. Other OSes are more forgiving here, but on DOS every single file I/O call causes a small "additive" delay, thus an efficient code design with good buffering is crucial.
-
-		**Graphics**: Pentium 2 and newer CPU's have a cache related feature called "MTRR" to speed up writes to video RAM. Drivers of other OSes usually do enable it.  DOS doesn't (since it doesn't deal with graphics at all), neither does FB GFX. Use "VESAMTRR" tool by Japheth (contained in "HXGUI.ZIP" package), it will enable the speedup, surviving also mode switches and most "non-fatal" application crashes, up to a reboot. The possible speedup factor varies much depending from the PC model, up to cca 20 times. Also the mouse handling eats some (too much) CPU performance on DOS, this is a known weak point (the design of DOS FB GFX is not "very bad", it's just the common "standard" - which is not very good), fixing is theoretically possible but not easy, you just can try several mouse drivers (see FAQ 20).
+	First measure which part of the program is slow on the machine or emulator where it runs. For file I/O, batch small reads and writes when the program permits it, and compare results on the same storage and DOS configuration. Graphics speed depends on the video mode, card, VESA implementation, and whether the mode uses banked or linear memory. Avoid installing low-level cache, DMA, or video-memory tools based only on a benchmark from a different machine; their compatibility is hardware-specific. For mouse problems, see FAQ 20.
 
 {{anchor name="item28"}}==28. Can I access disk sectors with FB?==
-	You can ... but ""FreeBASIC"" won't help you too much here: no "portable" solution, use OS specific low level way. For DOS 3 methods are possible 
-		- Use logical disk access features of DOS for sector access bypassing the filesystem, see example in the forum: [[http://freebasic.net/forum/viewtopic.php?t=11830|freebasic.net/forum/viewtopic.php?t=11830]]
-		- Use physical disk BIOS INT 13, bypassing DOS
-		- Use CPU ports, lowest level, bypassing both DOS and BIOS, see forum [[http://www.freebasic.net/forum/viewtopic.php?t=16196|freebasic.net/forum/viewtopic.php?t=16196]], source of IDECHECK from FAQ 27 above, FASM forum or some OS development resources
-	Note that such experiments are a bit "dangerous" - you can easily lose data or make your PC unbootable if something goes wrong.
+	There is no portable FreeBASIC sector API. A DOS program can request raw sectors through DOS or BIOS interfaces, but the available calls and disk layout depend on the DOS version, driver, and hardware. Raw writes can corrupt a filesystem or partition table; do not experiment on a disk with data you need to keep. Direct controller-port programming is hardware-specific and is not a general disk-access method.
 
 {{anchor name="item29"}}==29. Can I use inline ASM with advanced instructions like SSE in DOS ?==
-	You can ... but SSE2 and above need to get enabled before. This is usually considered as business of the DPMI host, HDPMI32 and CWSDPMI 7 will do that, most other hosts won't. Make sure to properly CPUID for such instructions before using them. It's a good idea to provide a code branch compatible with older CPU's (early Pentium, 80386) besides supporting latest instructions, and to avoid CMOV in those too.
+	Inline assembly can emit instructions supported by the selected CPU, but the CPU must support each instruction and the DOS environment must preserve the required processor state. Check CPU features before executing optional instructions. The default DOS runtime is not a promise that SSE state is managed across every host or interrupt; the optional PDMLWP thread provider explicitly does not preserve XMM/AVX state and rejects SSE builds. See [[DOSLibrarySupport|DOS library support]] for that provider's limits.
+
+{{anchor name="item30"}}==30. Can I use TCP/IP networking in DOS?==
+	The default FreeBASIC DOS runtime has TCP disabled. An optional ##DOS_TCP_PROVIDER=watt32## runtime build adds IPv4 TCP support through [[https://www.watt-32.net/|Watt-32]], a DOS TCP/IP library. The build needs matching Watt-32 headers and ##libwatt.a##. At run time, DOS also needs a compatible packet driver and ##WATTCP.CFG## configured for the network. This does not add a TCP/IP stack to the DOS kernel, and it is independent of the optional thread provider in FAQ 23.
+
+	Programs can then use FreeBASIC's ##[[KeyPgOpenTcp|OPEN TCP]]## and ##[[KeyPgOpenTcpServer|OPEN TCP SERVER]]## interfaces. Check the return codes and handle partial reads because TCP is a byte stream. See [[DevBuildDos|Building for DOS]] and [[DOSLibrarySupport|DOS library support]] for the tested configuration and limits.
 
 {{anchor name="item999"}}{{fbdoc item="see"}}
 	- [[CompilerFAQ|Compiler FAQ]].
 	- [[FaqPgrtlib|FB Runtime Library FAQ]].
 	- [[FaqPggfxlib2|Frequently Asked FreeBASIC Graphics Library Questions]]
+	- [[DevBuildDos|Building for DOS]]
+	- [[DOSLibrarySupport|DOS library support]]
 
 {{fbdoc item="back" value="DocToc|Table of Contents"}}

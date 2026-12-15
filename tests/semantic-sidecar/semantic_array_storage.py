@@ -6,6 +6,16 @@ This file intentionally does NOT infer whether an array element is read.
 """
 
 
+def is_directive_bound(model, identity, symbol):
+    # A folded LBOUND/UBOUND in #if or #assert has no statement owner.
+    # Plain storage needs no receiver. Field snapshots still need their owner.
+    key = ('expression', identity)
+    properties = model.properties[key]
+    return (model.symbols[symbol][3] == '1' and properties.get('preprocessor-expression') == '1'
+            and properties.get('array-bound-kind') in ('lower', 'upper')
+            and model.constants.get(key, (None,))[0] == 'signed')
+
+
 def validate_array_storage_inputs(model, number, subject_modules):
     roots = {}
     selections = {}
@@ -64,8 +74,11 @@ def validate_array_storage_inputs(model, number, subject_modules):
         if selections[identity] != symbol:
             raise ValueError('Array storage properties differ from the selected array')
         statement = model.statement_owners.get((domain, identity))
-        if statement is None or model.statement_endings[statement][3] != 'parsed':
-            raise ValueError('Array storage expression lacks accepted ownership')
+        if statement is None:
+            if not is_directive_bound(model, identity, symbol):
+                raise ValueError('Array storage expression lacks accepted ownership')
+        elif model.statement_endings[statement][3] != 'parsed':
+            raise ValueError('Array storage expression has an unparsed owner')
         is_field = model.symbols[symbol][3] == '12'
         if properties['array-storage-kind'] != ('field' if is_field else 'variable'):
             raise ValueError('Array storage kind differs from the compiler symbol')

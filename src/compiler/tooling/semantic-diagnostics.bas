@@ -2,6 +2,8 @@
 '' File: tooling/semantic-diagnostics.bas
 '' Purpose: Retain diagnostics actually reported by the compiler.
 '' Responsibilities: Preserve severity, code, text, source, and parser context.
+'' Module state ownership: Context changes release saved parameters. Variable records are removed
+''            on symbol release or when the diagnostic table is cleared.
 '' This file intentionally does NOT contain: diagnostic policy or console parsing.
 
 #include once "tooling/semantic-private.bi"
@@ -73,7 +75,7 @@ sub fbSemanticDiagnosticsPolicy( byval initialized as integer, byval options as 
 	hDiagnosticContextClear( )
 	if( (diagnostic_output = NULL) and (fbSemanticModelEnabled( ) = FALSE) ) then exit sub
 	'' Level zero is used by the native unused-parameter/variable warnings.
-	if( (warning_level < -1) or (warning_level > FB_WARNINGMSGS_HIGHEST_LEVEL) ) then
+	if( (warning_level < -1) orelse (warning_level > FB_WARNINGMSGS_HIGHEST_LEVEL) ) then
 		diagnostic_failed = TRUE
 		fbSemanticModelFailAt("invalid native warning catalog level")
 		exit sub
@@ -202,7 +204,7 @@ private function hDiagnosticVariable( byref key_text as const string ) as DIAGNO
 end function
 
 sub fbSemanticDiagnosticsVariableReleased( byval sym as FBSYMBOL ptr )
-	if( (diagnostic_variables.list = NULL) or (sym = NULL) ) then exit sub
+	if( (diagnostic_variables.list = NULL) orelse (sym = NULL) ) then exit sub
 	dim as string key_text = hex(cuint(sym))
 	dim as DIAGNOSTIC_VARIABLE ptr entry = hDiagnosticVariable(key_text)
 	if( entry = NULL ) then exit sub
@@ -258,7 +260,7 @@ end sub
 function fbSemanticDiagnosticsVariableCollision( ) as integer
 	dim as integer collision = diagnostic_variable_collision
 	diagnostic_variable_collision = FALSE
-	return (diagnostic_output <> NULL) and (diagnostic_failed = FALSE) and collision
+	return (diagnostic_output <> NULL) andalso (diagnostic_failed = FALSE) andalso collision
 end function
 
 private sub hDiagnosticWrite( byref record_text as const string )
@@ -279,8 +281,8 @@ private sub hDiagnosticWrite( byref record_text as const string )
 end sub
 
 sub fbSemanticDiagnosticsFinishModule( byref outcome as const string, byval error_count as integer )
-	dim as integer valid = (((outcome = "accepted") or (outcome = "restarted")) and (error_count = 0)) or _
-		((outcome = "rejected") and (error_count > 0)) or ((outcome = "aborted") and (error_count = -1))
+	dim as integer valid = (((outcome = "accepted") orelse (outcome = "restarted")) andalso (error_count = 0)) orelse _
+		((outcome = "rejected") andalso (error_count > 0)) orelse ((outcome = "aborted") andalso (error_count = -1))
 	if( valid = FALSE ) then
 		diagnostic_failed = TRUE
 		fbSemanticModelFailAt("invalid diagnostic attempt outcome")
@@ -293,7 +295,7 @@ sub fbSemanticDiagnosticsFinishModule( byref outcome as const string, byval erro
 			fbSemanticModelNumber(diagnostic_model_errors) + TABCHAR + fbSemanticModelNumber(diagnostic_model_warnings) + TABCHAR + _
 			fbSemanticModelNumber(diagnostic_model_promoted) + TABCHAR + fbSemanticModelNumber(error_count) + TABCHAR + outcome))
 	end if
-	if( (diagnostic_output = NULL) or (diagnostic_module_open = FALSE) ) then exit sub
+	if( (diagnostic_output = NULL) orelse (diagnostic_module_open = FALSE) ) then exit sub
 	hDiagnosticWrite("ME" + TABCHAR + fbSemanticModelNumber(diagnostic_modules) + TABCHAR + _
 		outcome + TABCHAR + fbSemanticModelNumber(error_count))
 	diagnostic_module_open = FALSE
@@ -478,7 +480,7 @@ function fbSemanticDiagnosticsEnd( byval succeeded as integer ) as integer
 	diagnostic_invalid_count = 0
 	diagnostic_invalid_capacity = 0
 	diagnostic_header_work = DIAGNOSTIC_HEADER_WORK_LIMIT
-	return (published <> 0) and (diagnostic_failed = FALSE)
+	return (published <> 0) andalso (diagnostic_failed = FALSE)
 end function
 
 private function hDiagnosticPolicyFields( ) as string
@@ -578,7 +580,7 @@ end sub
 sub fbSemanticModelDiagnostic _
 	( byref severity as const string, byval code as integer, byval line_number as integer, _
 	  byval message as const zstring ptr, byval detail as const zstring ptr, byval custom_text as const zstring ptr )
-	if( (fbSemanticModelEnabled( ) = FALSE) and (diagnostic_output = NULL) ) then exit sub
+	if( (fbSemanticModelEnabled( ) = FALSE) andalso (diagnostic_output = NULL) ) then exit sub
 	dim as string text, extra, custom
 	if( message <> NULL ) then text = *message
 	if( detail <> NULL ) then extra = *detail

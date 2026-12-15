@@ -12,7 +12,7 @@
 dim shared as ASTNODE arena(0 to 15)
 dim shared as integer allocations, literal_queries
 
-function astNewNode( byval class_ as integer, byval dtype as integer, byval subtype as FBSYMBOL ptr ) as ASTNODE ptr
+function astNewNode( byval class_ as AST_NODECLASS, byval dtype as integer, byval subtype as FBSYMBOL ptr ) as ASTNODE ptr
 	if( allocations > ubound(arena) ) then end 50
 	dim as ASTNODE ptr result = @arena(allocations)
 	allocations += 1

@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - semantic emission identities
 '' File: tooling/semantic-emission-names.bas
+'' The module owns the set of emitted names. Reset the set between translations
+'' so one backend cannot hide another backend's entries.
 '' Purpose: Retain selected backend tokens and compiler-known object symbols.
 '' Responsibilities: Copy names while symbols live and close per-module observations.
 '' This file intentionally does NOT contain: calls to the mangler or external tools.
@@ -29,7 +31,7 @@ private function hNameKey( byval sym as FBSYMBOL ptr, byref stage as const strin
 end function
 
 function fbSemanticModelObjectNameNeeded( byval sym as FBSYMBOL ptr ) as integer
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (sym = NULL) ) then return FALSE
+	if( (fbSemanticModelFullEnabled( ) = FALSE) orelse (sym = NULL) ) then return FALSE
 	if( (sym->class <> FB_SYMBCLASS_VAR) and (sym->class <> FB_SYMBCLASS_PROC) ) then return FALSE
 	if( sym->class = FB_SYMBCLASS_PROC ) then
 		if( symbGetIsFuncPtr(sym) ) then return FALSE
@@ -42,7 +44,7 @@ end function
 sub fbSemanticModelEmissionName _
 	( byval sym as FBSYMBOL ptr, byref stage as const string, byref selected_name as const string, _
 	  byref state as const string, byref reason as const string )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (sym = NULL) ) then exit sub
+	if( (fbSemanticModelFullEnabled( ) = FALSE) orelse (sym = NULL) ) then exit sub
 	if( (sym->class <> FB_SYMBCLASS_VAR) and (sym->class <> FB_SYMBCLASS_PROC) ) then exit sub
 	if( sym->class = FB_SYMBCLASS_PROC ) then
 		if( symbGetIsFuncPtr(sym) ) then exit sub

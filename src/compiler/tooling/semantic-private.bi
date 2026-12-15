@@ -10,6 +10,29 @@
 #include once "tooling/semantic-hooks.bi"
 #include once "lexer/lex.bi"
 
+'' The exporters also build independently for the native guard tests.
+'' Keep these two stateless checks here so each uses the same limits
+'' and recovery sentinel without linking the complete serializer.
+const FB_SEM_TABLE_INITIAL = 128
+const FB_SEM_SMALL_TABLE_INITIAL = 64
+private const SEMANTIC_MODEL_GROWTH = 2
+
+'' Callers check their record limit before appending. Clamp the last
+'' growth step before multiplying, including on 32-bit hosts.
+private function fbSemanticModelNextCapacity( byval capacity as integer, byval maximum as integer, _
+	byval initial as integer = FB_SEM_TABLE_INITIAL ) as integer
+	assert( (capacity >= 0) and (maximum > 0) and (initial > 0) )
+	if( capacity = 0 ) then return iif( initial < maximum, initial, maximum )
+	if( capacity > maximum \ SEMANTIC_MODEL_GROWTH ) then return maximum
+	return capacity * SEMANTIC_MODEL_GROWTH
+end function
+
+'' An unresolved symbol may be absent. The recovery sentinel is distinct
+'' from NULL and cannot be exported as a native symbol.
+private function fbSemanticModelInvalidSymbol( byval sym as FBSYMBOL ptr ) as integer
+	return sym = cast( FBSYMBOL ptr, INVALID )
+end function
+
 declare function fbSemanticModelFullEnabled( ) as integer
 declare function fbSemanticModelTypedExpressionsEnabled( ) as integer
 declare function fbSemanticModelMacroProvenanceEnabled( ) as integer
@@ -37,8 +60,20 @@ declare function fbSemanticModelParameterVariable _
 	( byval param as FBSYMBOL ptr, byval variables_live as integer ) as longint
 declare function fbSemanticModelTypeKind( byval sym as FBSYMBOL ptr ) as string
 declare function fbSemanticModelOperatorCode( byval op as integer ) as string
+'' The serializer pushes children in reverse visit order. Control flow
+'' records left and right directly, and links the remaining call actions
+'' in a separate list for evaluation before or after the call.
+enum SEMANTIC_FLOW_EDGE
+	FLOW_ROOT
+	FLOW_LEFT
+	FLOW_RIGHT
+	FLOW_COPYBACK
+	FLOW_PROFILE_BEGIN
+	FLOW_PROFILE_END
+end enum
+
 declare sub fbSemanticModelExportFlow( byval phase as longint )
-declare sub fbSemanticModelFlowNode( byval node as ASTNODE ptr, byval identity as longint, byval parent as longint, byval edge as integer )
+declare sub fbSemanticModelFlowNode( byval node as ASTNODE ptr, byval identity as longint, byval parent as longint, byval edge as SEMANTIC_FLOW_EDGE )
 declare function fbSemanticModelPhaseBegin( byval proc as FBSYMBOL ptr, byref phase as const string, byval emitted as integer ) as longint
 declare sub fbSemanticModelPhaseEnd( )
 declare sub fbSemanticModelExportType( byref domain as const string, byval identity as longint, byval dtype as integer, byval subtype as FBSYMBOL ptr, byval storage_bytes as longint = 0, byref role as const string = "value" )
@@ -60,6 +95,9 @@ declare function fbSemanticModelExportTree _
 declare sub fbSemanticModelExportValue _
 	( byref domain as const string, byval identity as longint, _
 	  byval dtype as integer, byval value as FBVALUE ptr )
+'' Counted input includes any embedded zero units in decoded literals.
+declare function fbSemanticModelWideText _
+	( byval text as const wstring ptr, byval units as integer ) as string
 declare function fbSemanticModelFormatValue _
 	( byval dtype as integer, byval value as FBVALUE ptr, _
 	  byref value_kind as string, byref value_text as string ) as integer

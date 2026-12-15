@@ -1,9 +1,13 @@
 '' Project: FreeBASIC C error-owner lowering
 '' File: backend/c/error-owner-code.bi
+'' Private implementation include for ir-hlc.bas.
+'' Ownership: hCErrDestroy() releases the plan and its handler, capture and resource tables.
 '' Purpose: Outline callable handlers while keeping their owner storage live.
 '' Responsibilities: Follow handler control flow, retain heap-owned values across
 ''     GOSUB returns, and return retry/next to the failing C activation.
 '' This file intentionally does NOT implement general object/partial-construction unwinding.
+
+#include once "support/allocate.bi"
 
 declare function astBuildFieldDtorTree(byval this_ as FBSYMBOL ptr, byval fld as FBSYMBOL ptr) as ASTNODE ptr
 declare sub hCErrEmitPartialFields( byval resource as FBSYMBOL ptr )
@@ -80,6 +84,21 @@ function irhlcErrorNeedsCleanupBoundary( byval body as ASTNODE ptr ) as integer
 	return FALSE
 end function
 
+'' Tables hold one pointer per entry. Start with a small block for
+'' ordinary procedures and grow by half for long handler bodies.
+'' Commit the new capacity only after reallocation succeeds.
+private function hCErrGrowTable _
+	( byval items as any ptr, byref capacity as integer, byval initial as integer ) as any ptr
+	const GROWTH_DIVISOR = 2
+	var needed = initial
+	if( capacity > 0 ) then
+		needed = xcheckedAdd( capacity, xgrowthCount( capacity, GROWTH_DIVISOR ) )
+	end if
+	var storage = reallocate( items, xcheckedMultiply( needed, sizeof(any ptr) ) )
+	if( storage <> NULL ) then capacity = needed
+	return storage
+end function
+
 private sub hCErrAppend( byval n as ASTNODE ptr )
 	if( n = NULL ) then exit sub
 	if( n->class = AST_NODECLASS_LINK ) then
@@ -88,11 +107,10 @@ private sub hCErrAppend( byval n as ASTNODE ptr )
 		exit sub
 	end if
 	if( errorplan->count = errorplan->capacity ) then
-		var capacity = errorplan->capacity + 64
-		var storage = reallocate( errorplan->statements, capacity * sizeof( ASTNODE ptr ) )
+		const INITIAL_STATEMENTS = 64
+		var storage = hCErrGrowTable( errorplan->statements, errorplan->capacity, INITIAL_STATEMENTS )
 		if( storage = NULL ) then errReportEx( FB_ERRMSG_INTERNAL, "C error statement allocation" ): exit sub
 		errorplan->statements = storage
-		errorplan->capacity = capacity
 	end if
 	errorplan->statements[errorplan->count] = n
 	errorplan->count += 1
@@ -107,6 +125,7 @@ private function hCErrLabelIndex( byval label as FBSYMBOL ptr ) as integer
 end function
 
 private function hCErrResume( byval n as ASTNODE ptr ) as integer
+	if( n = NULL ) then return 0
 	if( n->class <> AST_NODECLASS_BRANCH ) then return 0
 	if( n->op.op <> AST_OP_JUMPPTR ) then return 0
 	select case hCErrName( n->l )
@@ -119,28 +138,28 @@ end function
 private function hCErrMarkContinuations _
 	( _
 		byval n as ASTNODE ptr, _
-		byval h as C_ERROR_HANDLER ptr, _
+		byref h as C_ERROR_HANDLER, _
 		byref changed as integer _
 	) as integer
 	if( n = NULL ) then return TRUE
 	if( n->class = AST_NODECLASS_VAR andalso n->sym <> NULL andalso symbIsLabel( n->sym ) ) then
 		var target = hCErrLabelIndex( n->sym )
 		if( target < 0 ) then return FALSE
-		if( h->live[target] = 0 ) then h->live[target] = 1: changed = TRUE
+		if( h.live[target] = 0 ) then h.live[target] = 1: changed = TRUE
 	end if
 	return hCErrMarkContinuations( n->l, h, changed ) andalso hCErrMarkContinuations( n->r, h, changed )
 end function
 
-private function hCErrMark( byval h as C_ERROR_HANDLER ptr ) as integer
-	var start = hCErrLabelIndex( h->label )
+private function hCErrMark( byref h as C_ERROR_HANDLER ) as integer
+	var start = hCErrLabelIndex( h.label )
 	if( start < 0 ) then return FALSE
-	h->live[start] = 1
+	h.live[start] = 1
 	dim as integer changed
 	do
 		changed = FALSE
 		for i as integer = 0 to errorplan->count - 1
-			if( h->live[i] <> 1 ) then continue for
-			h->live[i] = 2
+			if( h.live[i] <> 1 ) then continue for
+			h.live[i] = 2
 			var n = errorplan->statements[i]
 			'' Stop at the owner's final boundaries. Proven cleanup can transfer
 			'' before destruction; otherwise source cleanup remains in the clone
@@ -183,11 +202,11 @@ private function hCErrMark( byval h as C_ERROR_HANDLER ptr ) as integer
 				return FALSE
 			end select
 			if( target >= 0 ) then
-				if( h->live[target] = 0 ) then h->live[target] = 1: changed = TRUE
+				if( h.live[target] = 0 ) then h.live[target] = 1: changed = TRUE
 			end if
 			if( falls ) then
 				if( i + 1 = errorplan->count ) then return FALSE
-				if( h->live[i+1] = 0 ) then h->live[i+1] = 1: changed = TRUE
+				if( h.live[i+1] = 0 ) then h.live[i+1] = 1: changed = TRUE
 			end if
 		next
 	loop while( changed )
@@ -289,7 +308,7 @@ private sub hCErrMarkOriginal()
 end sub
 
 function irhlcErrorOriginalStatementNeeded(byval n as ASTNODE ptr) as integer
-	if( errorplan = NULL or errorhelper ) then return TRUE
+	if( errorplan = NULL orelse errorhelper ) then return TRUE
 	if( errorplan->original_live = NULL ) then return TRUE
 	var index = errorplan->original_cursor
 	if( index >= errorplan->count orelse errorplan->statements[index] <> n ) then
@@ -333,6 +352,19 @@ end function
 
 #include once "backend/c/c-error-emission-uses.bi"
 
+private function hCErrAddCapture( byval sym as FBSYMBOL ptr ) as integer
+	if( hCErrCapture( sym ) >= 0 ) then return TRUE
+	if( errorplan->capturecount = errorplan->capturecapacity ) then
+		const INITIAL_CAPTURES = 32
+		var storage = hCErrGrowTable( errorplan->captures, errorplan->capturecapacity, INITIAL_CAPTURES )
+		if( storage = NULL ) then return FALSE
+		errorplan->captures = storage
+	end if
+	errorplan->captures[errorplan->capturecount] = sym
+	errorplan->capturecount += 1
+	return TRUE
+end function
+
 private function hCErrScan( byval n as ASTNODE ptr ) as integer
 	if( n = NULL ) then return TRUE
 	if( n->class = AST_NODECLASS_CALL ) then
@@ -342,16 +374,7 @@ private function hCErrScan( byval n as ASTNODE ptr ) as integer
 	var sym = hCErrPhysical( n->sym )
 	if( sym ) then
 		if( symbIsStatic( sym ) ) then return FALSE
-		if( hCErrCapture( sym ) < 0 ) then
-			if( errorplan->capturecount = errorplan->capturecapacity ) then
-				errorplan->capturecapacity += 32
-				var storage = reallocate( errorplan->captures, errorplan->capturecapacity * sizeof( FBSYMBOL ptr ) )
-				if( storage = NULL ) then return FALSE
-				errorplan->captures = storage
-			end if
-			errorplan->captures[errorplan->capturecount] = sym
-			errorplan->capturecount += 1
-		end if
+		if( hCErrAddCapture( sym ) = FALSE ) then return FALSE
 	end if
 	return hCErrScan( n->l ) andalso hCErrScan( n->r )
 end function
@@ -426,14 +449,16 @@ private function hCErrDiscover( byval n as ASTNODE ptr ) as integer
 				if( errorplan->handlers[i].label = label ) then found = TRUE
 			next
 			if( found = FALSE ) then
-				var h = @errorplan->handlers[errorplan->handlercount]
-				h->label = label
-				h->live = callocate( errorplan->count )
+				'' The plan reserves at most one distinct target per statement.
+				if( errorplan->handlercount >= errorplan->count ) then return FALSE
+				dim byref h as C_ERROR_HANDLER = errorplan->handlers[errorplan->handlercount]
+				h.label = label
+				h.live = callocate( errorplan->count )
 				errorplan->handlercount += 1
-				if( h->live = NULL ) then return FALSE
+				if( h.live = NULL ) then return FALSE
 				if( hCErrMark( h ) = FALSE ) then return FALSE
 				for i as integer = 0 to errorplan->count - 1
-					if( h->live[i] ) then
+					if( h.live[i] ) then
 						if( hCErrScan( errorplan->statements[i] ) = FALSE ) then return FALSE
 					end if
 				next
@@ -472,16 +497,7 @@ private function hCErrOwnerCaptures( byval sym as FBSYMBOL ptr ) as integer
 					next
 				end if
 				if( needs_capture = FALSE ) then sym = symbGetNext(sym): continue while
-				if( hCErrCapture( physical ) < 0 ) then
-					if( errorplan->capturecount = errorplan->capturecapacity ) then
-						errorplan->capturecapacity += 32
-						var storage = reallocate( errorplan->captures, errorplan->capturecapacity * sizeof( FBSYMBOL ptr ) )
-						if( storage = NULL ) then return FALSE
-						errorplan->captures = storage
-					end if
-					errorplan->captures[errorplan->capturecount] = physical
-					errorplan->capturecount += 1
-				end if
+				if( hCErrAddCapture( physical ) = FALSE ) then return FALSE
 			end if
 		end select
 		sym = symbGetNext( sym )
@@ -489,8 +505,11 @@ private function hCErrOwnerCaptures( byval sym as FBSYMBOL ptr ) as integer
 	return TRUE
 end function
 
+'' Bound recursive UDT field walks in the cleanup proofs below.
+const C_ERROR_MAX_FIELD_DEPTH = 64
+
 private function hCErrPlainObjectFields( byval udt as FBSYMBOL ptr, byval depth as integer = 0 ) as integer
-	if( udt = NULL or depth > 64 ) then return FALSE
+	if( udt = NULL orelse depth > C_ERROR_MAX_FIELD_DEPTH ) then return FALSE
 	var fld = symbUdtGetFirstField(udt)
 	while( fld <> NULL )
 		if( symbIsDynamic(fld) or typeIsDynamicString(symbGetType(fld)) ) then return FALSE
@@ -504,8 +523,8 @@ private function hCErrPlainObjectFields( byval udt as FBSYMBOL ptr, byval depth 
 end function
 
 private function hCErrZeroSafeObjectFields( byval udt as FBSYMBOL ptr, byval depth as integer = 0, byval allow_user_dtor as integer = FALSE ) as integer
-	if( udt = NULL or depth > 64 ) then return FALSE
-	if( udt->udt.base <> NULL or symbGetUDTIsUnion(udt) or symbGetUDTHasAnonUnion(udt) ) then return FALSE
+	if( udt = NULL orelse depth > C_ERROR_MAX_FIELD_DEPTH ) then return FALSE
+	if( udt->udt.base <> NULL orelse symbGetUDTIsUnion(udt) orelse symbGetUDTHasAnonUnion(udt) ) then return FALSE
 	var dtor = symbGetCompDtor1(udt)
 	if( dtor <> NULL ) then
 		if( symbIsVirtual(dtor) ) then return FALSE
@@ -614,7 +633,7 @@ private function hCErrConstructedObject( byval sym as FBSYMBOL ptr ) as integer
 end function
 
 private function hCErrGeneratedArrayFields( byval udt as FBSYMBOL ptr, byval depth as integer = 0 ) as integer
-	if( udt = NULL or depth > 64 ) then return FALSE
+	if( udt = NULL orelse depth > C_ERROR_MAX_FIELD_DEPTH ) then return FALSE
 	var ctor = symbGetCompCtorHead(udt)
 	while( ctor <> NULL )
 		if( (symbGetAttrib(ctor) and FB_SYMBATTRIB_INTERNAL) = 0 ) then return FALSE
@@ -631,6 +650,7 @@ private function hCErrGeneratedArrayFields( byval udt as FBSYMBOL ptr, byval dep
 end function
 
 private function hCErrFixedObjectArray( byval sym as FBSYMBOL ptr ) as integer
+	if( (sym = NULL) orelse (symbGetSubtype(sym) = NULL) ) then return FALSE
 	if( symbGetType(sym) <> FB_DATATYPE_STRUCT or symbGetArrayDimensions(sym) <= 0 ) then return FALSE
 	if( symbIsDynamic(sym) or symbIsRef(sym) or symbGetDontInit(sym) ) then return FALSE
 	if( sym->var_.array.desc = NULL ) then return FALSE
@@ -644,7 +664,7 @@ private function hCErrFixedObjectArray( byval sym as FBSYMBOL ptr ) as integer
 end function
 
 private function hCErrObjectIndex( byval sym as FBSYMBOL ptr ) as integer
-	if( errorplan = NULL or sym = NULL ) then return -1
+	if( errorplan = NULL orelse sym = NULL ) then return -1
 	for i as integer = 0 to errorplan->resourcecount - 1
 		if( errorplan->resources[i] = sym andalso symbGetType(sym) = FB_DATATYPE_STRUCT andalso symbGetArrayDimensions(sym) = 0 ) then return i
 	next
@@ -652,7 +672,7 @@ private function hCErrObjectIndex( byval sym as FBSYMBOL ptr ) as integer
 end function
 
 function irhlcErrorUDTCallBegin( byval call_node as ASTNODE ptr ) as integer
-	if( errorplan = NULL or call_node = NULL ) then return -1
+	if( errorplan = NULL orelse call_node = NULL ) then return -1
 	if( symbIsConstructor(call_node->sym) = FALSE and symbIsDestructor1(call_node->sym) = FALSE ) then return -1
 	var index = hCErrObjectIndex(hCErrCallObject(call_node))
 	if( index < 0 ) then return -1
@@ -693,11 +713,11 @@ private function hCErrResources( byval sym as FBSYMBOL ptr ) as integer
 				'' Variable ownership also covers strings and dynamic arrays;
 				'' symbHasDtor alone describes only the UDT destructor case.
 				if( symbGetVarHasDtor( sym ) ) then
-					if( symbGetType(sym) = FB_DATATYPE_STRING or (symbGetArrayDimensions(sym) <> 0 andalso _
+					if( symbGetType(sym) = FB_DATATYPE_STRING orelse (symbGetArrayDimensions(sym) <> 0 andalso _
 					    typeHasDtor(symbGetType(sym), symbGetSubtype(sym)) = FALSE) or hCErrConstructedObject(sym) or hCErrFixedObjectArray(sym) ) then
 						if( errorplan->resourcecount = errorplan->resourcecapacity ) then
-							errorplan->resourcecapacity += 16
-							var storage = reallocate( errorplan->resources, errorplan->resourcecapacity * sizeof( FBSYMBOL ptr ) )
+							const INITIAL_RESOURCES = 16
+							var storage = hCErrGrowTable( errorplan->resources, errorplan->resourcecapacity, INITIAL_RESOURCES )
 							if( storage = NULL ) then return FALSE
 							errorplan->resources = storage
 						end if
@@ -749,7 +769,20 @@ private sub hCErrPrototype( byval proc as FBSYMBOL ptr, byval has_address_refere
 	hCPrototypeRemember(identifier, prototype)
 end sub
 
+private function hCErrKeepFrameAPIs( ) as integer
+	if( hCErrKeepAPI( rtlProcLookup( @FB_RTL_ERRORFRAMEENTER, FB_RTL_IDX_ERRORFRAMEENTER ) ) = FALSE ) then return FALSE
+	if( hCErrKeepAPI( rtlProcLookup( @FB_RTL_ERRORFRAMEBUFFER, FB_RTL_IDX_ERRORFRAMEBUFFER ) ) = FALSE ) then return FALSE
+	if( hCErrKeepAPI( rtlProcLookup( @FB_RTL_ERRORFRAMESETHANDLER, FB_RTL_IDX_ERRORFRAMESETHANDLER ) ) = FALSE ) then return FALSE
+	if( hCErrKeepAPI( rtlProcLookup( @FB_RTL_ERRORFRAMELEAVE, FB_RTL_IDX_ERRORFRAMELEAVE ) ) = FALSE ) then return FALSE
+	if( hCErrKeepAPI( rtlProcLookup( @FB_RTL_END, FB_RTL_IDX_END ) ) = FALSE ) then return FALSE
+	if( hCErrKeepAPI( rtlProcLookup( @FB_RTL_ERRORFRAMEREADY, FB_RTL_IDX_ERRORFRAMEREADY ) ) = FALSE ) then return FALSE
+	if( hCErrKeepAPI( rtlProcLookup( @FB_RTL_ERRORFRAMESETTARGET, FB_RTL_IDX_ERRORFRAMESETTARGET ) ) = FALSE ) then return FALSE
+	if( hCErrKeepAPI( rtlProcLookup( @FB_RTL_ERRORFRAMEGETTARGET, FB_RTL_IDX_ERRORFRAMEGETTARGET ) ) = FALSE ) then return FALSE
+	return TRUE
+end function
+
 private function hCErrPrepare( byval proc as FBSYMBOL ptr ) as integer
+	if( proc = NULL ) then return FALSE
 	if( symbIsNaked( proc ) ) then return FALSE
 	errorplan = callocate( sizeof( C_ERROR_PLAN ) )
 	if( errorplan = NULL ) then return FALSE
@@ -763,7 +796,7 @@ private function hCErrPrepare( byval proc as FBSYMBOL ptr ) as integer
 		n = n->next
 	wend
 	if( errGetCount( ) ) then hCErrDestroy( ): return FALSE
-	errorplan->handlers = callocate( errorplan->count * sizeof( C_ERROR_HANDLER ) )
+	errorplan->handlers = callocate( xcheckedMultiply( errorplan->count, sizeof( C_ERROR_HANDLER ) ) )
 	if( errorplan->handlers = NULL ) then hCErrDestroy( ): return FALSE
 	for i as integer = 0 to errorplan->count - 1
 		if( hCErrDiscover( errorplan->statements[i] ) = FALSE ) then hCErrDestroy( ): return FALSE
@@ -773,7 +806,11 @@ private function hCErrPrepare( byval proc as FBSYMBOL ptr ) as integer
 		'' The root activation cannot be abandoned by an outer BASIC owner.
 		'' In particular, do not introduce TLS entry before main's fb_Init.
 		if( astGetProc( )->block.proc.ismain ) then hCErrDestroy( ): return FALSE
-		if( errorplan->resourcecount = 0 and errorplan->unsupported_cleanup = FALSE and symbGetProcStatGosub( proc ) = FALSE and hCResumeNeedsCaptures() = FALSE ) then hCErrDestroy( ): return FALSE
+		if( (errorplan->resourcecount = 0) andalso (errorplan->unsupported_cleanup = FALSE) andalso _
+		    (symbGetProcStatGosub( proc ) = FALSE) andalso (hCResumeNeedsCaptures() = FALSE) ) then
+			hCErrDestroy( )
+			return FALSE
+		end if
 	end if
 	'' A RESUME-only callback never transfers to the owner's final cleanup.
 	'' Its checkpoint still owns handler metadata, but must not introduce a
@@ -787,7 +824,7 @@ private function hCErrPrepare( byval proc as FBSYMBOL ptr ) as integer
 	'' Heap values survive actual ERROR checkpoints. Local GOSUB dispatch
 	'' uses return identifiers and does not revisit a setjmp activation.
 	'' Keep the existing storage for assembly that can observe hidden frames.
-	errorplan->heap = (errorplan->handlercount > 0 or hCResumeNeedsCaptures() or _
+	errorplan->heap = ((errorplan->handlercount > 0) or hCResumeNeedsCaptures() or _
 		(symbGetProcStatGosub(proc) andalso ctx.computedgotoopaque))
 	if( hCErrOwnerCaptures( symbGetProcSymbTbHead( proc ) ) = FALSE ) then hCErrDestroy( ): return FALSE
 	'' Preserve the observed source procedure before replacing codegen roots.
@@ -801,52 +838,56 @@ private function hCErrPrepare( byval proc as FBSYMBOL ptr ) as integer
 	'' These callbacks have no source body for a debugger to retain. Their
 	'' emitting owner supplies the address edge, including in debug builds.
 	for i as integer = 0 to errorplan->handlercount - 1
-		var h = @errorplan->handlers[i]
+		dim byref h as C_ERROR_HANDLER = errorplan->handlers[i]
 		var cb = symbPreAddProc( NULL )
-		symbAddProcParam( cb, NULL, typeAddrOf( FB_DATATYPE_VOID ), NULL, 0, FB_PARAMMODE_BYVAL, 0, 0 )
+		if( (cb = NULL) orelse _
+		    (symbAddProcParam( cb, NULL, typeAddrOf( FB_DATATYPE_VOID ), NULL, 0, FB_PARAMMODE_BYVAL, 0, 0 ) = NULL) ) then
+			errReportEx( FB_ERRMSG_INTERNAL, "C error callback parameter" )
+			hCErrDestroy( )
+			return FALSE
+		end if
 		var cbname = "fb_error_callback_" + str( errorserial ) + "_" + str( i )
-		h->callback = symbAddProc( cb, strptr(cbname), strptr(cbname), FB_DATATYPE_LONG, NULL, FB_SYMBATTRIB_PRIVATE or FB_SYMBATTRIB_INTERNAL, FB_PROCATTRIB_NONE, FB_FUNCMODE_CDECL, FB_SYMBOPT_NONE )
-		if( h->callback = NULL ) then
+		h.callback = symbAddProc( cb, strptr(cbname), strptr(cbname), FB_DATATYPE_LONG, NULL, FB_SYMBATTRIB_PRIVATE or FB_SYMBATTRIB_INTERNAL, FB_PROCATTRIB_NONE, FB_FUNCMODE_CDECL, FB_SYMBOPT_NONE )
+		if( h.callback = NULL ) then
 			errReportEx( FB_ERRMSG_INTERNAL, "C error callback symbol" )
 			hCErrDestroy( )
 			return FALSE
 		end if
 	next
 	for i as integer = 0 to errorplan->handlercount - 1
-		var h = @errorplan->handlers[i]
+		dim byref h as C_ERROR_HANDLER = errorplan->handlers[i]
 		for j as integer = 0 to errorplan->count - 1
 			n = errorplan->statements[j]
-			if( h->live[j] or n->class = AST_NODECLASS_SCOPEBEGIN or n->class = AST_NODECLASS_SCOPEEND ) then
+			if( h.live[j] orelse n->class = AST_NODECLASS_SCOPEBEGIN orelse n->class = AST_NODECLASS_SCOPEEND ) then
 				var clone = hCErrClone( n )
-				if( h->clones = NULL ) then
-					h->clones = clone
-				else
-					h->clonetail->next = clone
+				if( clone = NULL ) then
+					hCErrDestroy( )
+					return FALSE
 				end if
-				h->clonetail = clone
+				if( h.clones = NULL ) then
+					h.clones = clone
+				else
+					h.clonetail->next = clone
+				end if
+				h.clonetail = clone
 			end if
 		next
 	next
 	var cleanup = symbPreAddProc( NULL )
-	symbAddProcParam( cleanup, NULL, typeAddrOf( FB_DATATYPE_VOID ), NULL, 0, FB_PARAMMODE_BYVAL, 0, 0 )
+	if( (cleanup = NULL) orelse _
+	    (symbAddProcParam( cleanup, NULL, typeAddrOf( FB_DATATYPE_VOID ), NULL, 0, FB_PARAMMODE_BYVAL, 0, 0 ) = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, "C error callback parameter" )
+		hCErrDestroy( )
+		return FALSE
+	end if
 	var cleanupname = "fb_error_cleanup_" + str( errorserial )
 	errorplan->cleanup_callback = symbAddProc( cleanup, strptr(cleanupname), strptr(cleanupname), FB_DATATYPE_VOID, NULL, FB_SYMBATTRIB_PRIVATE or FB_SYMBATTRIB_INTERNAL, FB_PROCATTRIB_NONE, FB_FUNCMODE_CDECL, FB_SYMBOPT_NONE )
 	if( errorplan->cleanup_callback = NULL ) then errReportEx( FB_ERRMSG_INTERNAL, "C cleanup callback symbol" ): hCErrDestroy( ): return FALSE
 	if( errorplan->unsupported_cleanup ) then symbSetProcIsNoReturn(errorplan->cleanup_callback)
-	for i as integer = 0 to 7
-		dim as FBSYMBOL ptr api
-		select case i
-		case 0: api = rtlProcLookup( @FB_RTL_ERRORFRAMEENTER, FB_RTL_IDX_ERRORFRAMEENTER )
-		case 1: api = rtlProcLookup( @FB_RTL_ERRORFRAMEBUFFER, FB_RTL_IDX_ERRORFRAMEBUFFER )
-		case 2: api = rtlProcLookup( @FB_RTL_ERRORFRAMESETHANDLER, FB_RTL_IDX_ERRORFRAMESETHANDLER )
-		case 3: api = rtlProcLookup( @FB_RTL_ERRORFRAMELEAVE, FB_RTL_IDX_ERRORFRAMELEAVE )
-		case 4: api = rtlProcLookup( @FB_RTL_END, FB_RTL_IDX_END )
-		case 5: api = rtlProcLookup( @FB_RTL_ERRORFRAMEREADY, FB_RTL_IDX_ERRORFRAMEREADY )
-		case 6: api = rtlProcLookup( @FB_RTL_ERRORFRAMESETTARGET, FB_RTL_IDX_ERRORFRAMESETTARGET )
-		case else: api = rtlProcLookup( @FB_RTL_ERRORFRAMEGETTARGET, FB_RTL_IDX_ERRORFRAMEGETTARGET )
-		end select
-		if( hCErrKeepAPI(api) = FALSE ) then hCErrDestroy(): return FALSE
-	next
+	if( hCErrKeepFrameAPIs( ) = FALSE ) then
+		hCErrDestroy( )
+		return FALSE
+	end if
 	for i as integer = 0 to errorplan->resourcecount - 1
 		var resource = errorplan->resources[i]
 		dim as FBSYMBOL ptr api
@@ -884,7 +925,8 @@ private function hCErrPrepare( byval proc as FBSYMBOL ptr ) as integer
 		errorabiwritten = TRUE
 	end if
 	for i as integer = 0 to errorplan->capturecount - 1
-		var capture_type = hCErrType( errorplan->captures[i] )
+		'' Emit any type definitions needed before opening the capture struct.
+		hCErrType( errorplan->captures[i] )
 	next
 	hWriteLine( "struct " + hCErrStruct( ) + " {" )
 	hWriteLine( "struct FB_ERROR_FRAME frame;" )
@@ -907,7 +949,7 @@ end function
 
 function irhlcErrorOriginalProcObserved( byval proc as FBSYMBOL ptr ) as integer
 	if( errorplan = NULL ) then return FALSE
-	return errorplan->owner = proc and errorplan->observed
+	return errorplan->owner = proc andalso errorplan->observed
 end function
 
 private function hCErrSymbolText( byval sym as FBSYMBOL ptr ) as string
@@ -920,7 +962,7 @@ private function hCErrSymbolText( byval sym as FBSYMBOL ptr ) as string
 end function
 
 private function hCErrCallHandler( byval expr as EXPRNODE ptr ) as integer
-	if( errorplan = NULL or expr = NULL ) then return -1
+	if( errorplan = NULL orelse expr = NULL ) then return -1
 	if( expr->class = EXPRCLASS_SYM ) then
 		for i as integer = 0 to errorplan->handlercount - 1
 			'' Keep the frontend's original label expression intact. Replacing
@@ -988,7 +1030,7 @@ private sub hCErrOwnerLocals( )
 end sub
 
 private sub hCErrRecordOwnerPrologue()
-	if( errorplan = NULL or errorhelper ) then exit sub
+	if( errorplan = NULL orelse errorhelper ) then exit sub
 	assert(ctx.section = 3)
 	var body = @ctx.sections(ctx.section)
 	if( body->old ) then exit sub
@@ -999,7 +1041,7 @@ private sub hCErrRecordOwnerPrologue()
 end sub
 
 private sub hCErrMoveOwnerPrologue()
-	if( errorplan = NULL or errorhelper ) then exit sub
+	if( errorplan = NULL orelse errorhelper ) then exit sub
 	var bytes = errorplan->owner_prologue_bytes
 	if( bytes = 0 ) then exit sub
 	var source_section = errorplan->owner_prologue_section
@@ -1050,12 +1092,12 @@ private sub hCErrObserveSelection( byval index as integer, byval level as intege
 	'' Report the selected three-argument ABI with the original source context.
 	var identity = fbSemanticModelCallAbiBegin(api, "c", FALSE, TRUE, FB_DATATYPE_LONG, NULL, "", "", level, 0)
 	if( identity = 0 ) then exit sub
-	dim as string components(0 to 2)
-	components(0) = "&fb_error_capture->frame"
-	components(1) = "&" + hGetCId(errorplan->handlers[index].callback)
-	components(2) = "&fb_error_capture->previous"
+	dim as string components(0 to ...) = { _
+		"&fb_error_capture->frame", _
+		"&" + hGetCId(errorplan->handlers[index].callback), _
+		"&fb_error_capture->previous" }
 	var param = symbGetProcHeadParam(api)
-	for component as integer = 0 to 2
+	for component as integer = lbound(components) to ubound(components)
 		assert(param <> NULL)
 		var selected_dtype = symbGetType(param)
 		var selected_subtype = symbGetSubtype(param)
@@ -1118,7 +1160,7 @@ private sub hCErrSelect( byval index as integer, byval vr as IRVREG ptr, byval l
 end sub
 
 private sub hCErrLeave( )
-	if( errorplan = NULL or errorhelper ) then exit sub
+	if( errorplan = NULL orelse errorhelper ) then exit sub
 	'' Normal source cleanup has already run. Retire the registration before
 	'' releasing its heap storage, including exits before registration.
 	hWriteLine( "if (fb_error_capture->active) {" )
@@ -1279,31 +1321,32 @@ private sub hCErrEmitHelpers( )
 	if( errorplan = NULL ) then exit sub
 	errorhelper = TRUE
 	for i as integer = 0 to errorplan->handlercount - 1
-		var h = @errorplan->handlers[i]
+		dim byref h as C_ERROR_HANDLER = errorplan->handlers[i]
 		'' Source access flags belong to the entire owner, including its other
 		'' callbacks. Retain labels through this callback's own typed edges.
 		dim as THASH label_uses
 		'' Fixed buckets; chains admit any number of referenced labels.
-		hashInit(@label_uses, 32, TRUE)
-		hCErrLabelReference(h->label, NULL, @label_uses)
-		var statement = h->clones
+		const LABEL_BUCKETS = 32
+		hashInit(@label_uses, LABEL_BUCKETS, TRUE)
+		hCErrLabelReference(h.label, NULL, @label_uses)
+		var statement = h.clones
 		while( statement <> NULL )
 			if( hCErrResume(statement) = 0 ) then hCErrLabelTree(statement, NULL, @label_uses)
 			statement = statement->next
 		wend
 		'' A callback is a private graph node, not an output-wide root.
 		'' Keep its body and callees only through a live owning procedure.
-		hCLeafBegin(h->callback)
+		hCLeafBegin(h.callback)
 		irhlEmitProcBegin( )
 		sectionBegin( )
 		ctx.computedgotoaddress = FALSE
 		ctx.computedgotoentry = FALSE
 		ctx.computedgotodispatch = FALSE
 		ctx.computedgotoopaque = FALSE
-		hCResumeBegin(h->clones)
-		ctx.procentrylabel = h->label
+		hCResumeBegin(h.clones)
+		ctx.procentrylabel = h.label
 		ctx.procentrybytes = 0
-		hWriteLine( "static int32 " + hGetCId(h->callback) + "(void *fb_error_opaque)" )
+		hWriteLine( "static int32 " + hGetCId(h.callback) + "(void *fb_error_opaque)" )
 		hWriteLine( "{" )
 		hCResumeDeclarationStart()
 		sectionIndent( )
@@ -1313,17 +1356,17 @@ private sub hCErrEmitHelpers( )
 		'' The child buffers executable statements while exprSTORE appends
 		'' their temporary declarations to this function's header section.
 		errordeclsection = ctx.section
-		hCGosubBegin(errorplan->owner, h->clones)
+		hCGosubBegin(errorplan->owner, h.clones)
 		sectionBegin( )
-		hWriteLine( "goto " + hGetCId(h->label) + ";" )
-		while( h->clones <> NULL )
-			var n = h->clones
-			h->clones = n->next
+		hWriteLine( "goto " + hGetCId(h.label) + ";" )
+		while( h.clones <> NULL )
+			var n = h.clones
+			h.clones = n->next
 			var action = hCErrResume( n )
 			var recovery_target = iif(n->class = AST_NODECLASS_LABEL, hCErrRecoveryTarget(n->sym), 0)
 			if( n->class = AST_NODECLASS_LABEL andalso n->sym = errorplan->cleanup_label ) then
 				'' This hidden boundary falls through inside the callback. Its
-			'' named entry belongs only to the original owner checkpoint.
+				'' named entry belongs only to the original owner checkpoint.
 				hWriteLine( "if (fb_ErrorFrameSetTarget(&fb_error_capture->frame, fb_error_target_cleanup) != 0) fb_End(" + str(FB_RTERROR_ILLEGALRESUME) + ");" )
 				hWriteLine( "return fb_error_action_transfer;" )
 				astDelTree( n )
@@ -1485,13 +1528,13 @@ end sub
 private sub hCErrDestroy( )
 	if( errorplan = NULL ) then exit sub
 	for i as integer = 0 to errorplan->handlercount - 1
-		var h = @errorplan->handlers[i]
-		while( h->clones <> NULL )
-			var n = h->clones
-			h->clones = n->next
+		dim byref h as C_ERROR_HANDLER = errorplan->handlers[i]
+		while( h.clones <> NULL )
+			var n = h.clones
+			h.clones = n->next
 			astDelTree( n )
 		wend
-		deallocate h->live
+		deallocate h.live
 	next
 	hCErrDropRecoveries(errorplan->recoveries)
 	deallocate errorplan->recovery_ids

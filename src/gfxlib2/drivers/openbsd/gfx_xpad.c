@@ -130,11 +130,11 @@ FBCALL int fb_GfxGetXPad(int id, ssize_t *buttons,
 											   &a1, &a2, &a3, &a4,
 											   &a5, &a6, &a7, &a8,
 											   &joystick_dpad);
-	if (!connected)
+	if (connected != XPAD_STATUS_CONNECTED)
 	{
 		FB_GRAPHICS_UNLOCK( );
 		fb_ErrorSetNum(FB_RTERROR_OK);
-		return XPAD_STATUS_MISSING;
+		return connected;
 	}
 
 	lt = openbsd_xpad_trigger(a5);

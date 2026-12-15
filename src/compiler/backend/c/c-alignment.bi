@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - C storage alignment
 '' File: backend/c/c-alignment.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Prove address alignment before emitting typed scalar access.
 '' Responsibilities: Distinguish stored values from storage addresses and retain
 ''     unknown low bits through casts, members, array indices and arithmetic.
@@ -11,6 +12,10 @@ declare function hExprConstOffsetMod _
 private function hCStorageOffsetMod _
 	( byval n as EXPRNODE ptr, byval align as integer ) as integer
 
+	'' The modulus is the requested storage alignment. Invalid requests
+	'' and incomplete expression trees cannot prove a usable offset.
+	if( n = NULL ) then return -1
+	if( align <= 0 ) then return -1
 	select case as const( n->class )
 	case EXPRCLASS_SYM
 		var sym = n->sym
@@ -25,6 +30,7 @@ private function hCStorageOffsetMod _
 		if( typeCalcNaturalAlign(symbGetFullType(sym), symbGetSubtype(sym)) >= align ) then return 0
 
 	case EXPRCLASS_MEMBER
+		if( (n->l = NULL) orelse (n->r = NULL) ) then return -1
 		dim as integer origin_mod
 		if( typeIsPtr(n->l->dtype) ) then
 			origin_mod = hExprConstOffsetMod(n->l, align)
@@ -57,6 +63,8 @@ private function hExprConstOffsetMod _
 
 	'' -1 means unknown, not zero. In particular, a pointer variable's stored
 	'' value does not inherit the alignment of the variable's own storage.
+	if( n = NULL ) then return -1
+	if( align <= 0 ) then return -1
 	select case as const( n->class )
 	case EXPRCLASS_IMM
 		if( typeGetClass(n->dtype) = FB_DATACLASS_INTEGER ) then
@@ -64,6 +72,7 @@ private function hExprConstOffsetMod _
 		end if
 
 	case EXPRCLASS_SYM
+		if( n->sym = NULL ) then return -1
 		if( symbIsCArray(n->sym) ) then return hCStorageOffsetMod(n, align)
 
 	case EXPRCLASS_ARRAYADDR
@@ -85,7 +94,7 @@ private function hExprConstOffsetMod _
 		case AST_OP_MUL, AST_OP_AND
 			'' A known multiple/mask can prove zero low bits despite an unknown
 			'' other operand. Natural scalar alignments are powers of two.
-			if( left_mod = 0 or right_mod = 0 ) then return 0
+			if( left_mod = 0 orelse right_mod = 0 ) then return 0
 		case AST_OP_SHL
 			dim as longint amount
 			if( hCArrayIndexImmediate(n->r, amount) ) then
@@ -94,7 +103,7 @@ private function hExprConstOffsetMod _
 				end if
 			end if
 		end select
-		if( left_mod < 0 or right_mod < 0 ) then return -1
+		if( left_mod < 0 orelse right_mod < 0 ) then return -1
 		select case as const( n->op )
 		case AST_OP_ADD
 			return hNormalizeOffsetMod(left_mod + right_mod, align)

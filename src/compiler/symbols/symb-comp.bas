@@ -27,7 +27,8 @@
 #include once "tooling/semantic-object-model.bi"
 #include once "tooling/semantic-object-operations.bi"
 
-declare function symbGetCompCopyCtor( byval sym as FBSYMBOL ptr ) as FBSYMBOL ptr
+'' The first two slots hold the ABI offset and the RTTI pointer.
+const VTABLE_HEADER_SLOTS = 2
 
 type FB_SYMBNEST
 	sym             as FBSYMBOL ptr
@@ -41,7 +42,8 @@ sub symbCompInit( )
 		symb.globOpOvlTb(i).head = NULL
 	next
 
-	stackNew( @symb.neststk, 16, len( FB_SYMBNEST ), FALSE )
+	const INITIAL_NESTING_CAPACITY = 16
+	stackNew( @symb.neststk, INITIAL_NESTING_CAPACITY, len( FB_SYMBNEST ), FALSE )
 end sub
 
 sub symbCompEnd( )
@@ -49,6 +51,10 @@ sub symbCompEnd( )
 end sub
 
 sub symbUdtAllocExt( byval udt as FBSYMBOL ptr )
+	if( udt = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	assert( symbIsStruct( udt ) )
 	if( udt->udt.ext = NULL ) then
 		udt->udt.ext = xcallocate( sizeof( FB_STRUCTEXT ) )
@@ -111,7 +117,7 @@ private function hDeclareProc _
 	function = proc
 end function
 
-private sub hSetMinimumVtableSize( byval udt as FBSYMBOL ptr )
+private sub hSetMinimumVtableSize( byref ext as FB_STRUCTEXT )
 	'' vtables always have at least 2 elements (following GCC):
 	''    index 0: a NULL pointer
 	''    index 1: the pointer to this type's RTTI table
@@ -121,8 +127,8 @@ private sub hSetMinimumVtableSize( byval udt as FBSYMBOL ptr )
 	'' to support RTTI. In that case it will only have the first two
 	'' elements (null and rtti pointers).
 
-	if( udt->udt.ext->vtableelements = 0 ) then
-		udt->udt.ext->vtableelements = 2
+	if( ext.vtableelements = 0 ) then
+		ext.vtableelements = VTABLE_HEADER_SLOTS
 	end if
 end sub
 
@@ -240,7 +246,12 @@ private sub hBuildVtable( byval udt as FBSYMBOL ptr )
 	''    2. and following: procptrs corresponding to virtual methods
 	''                      in the order they were parsed.
 
-	assert( udt->udt.ext->vtableelements >= 2 )
+	if( (udt = NULL) orelse (udt->udt.ext = NULL) orelse (udt->udt.base = NULL) orelse _
+	    (udt->udt.base->subtype = NULL) orelse (udt->udt.base->subtype->udt.ext = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	assert( udt->udt.ext->vtableelements >= VTABLE_HEADER_SLOTS )
 
 	'' static shared UDT.vtable(0 to elements-1) as any ptr
 	'' (real identifier given later during mangling)
@@ -249,8 +260,12 @@ private sub hBuildVtable( byval udt as FBSYMBOL ptr )
 	vtable = symbAddVar( NULL, NULL, typeAddrOf( FB_DATATYPE_VOID ), NULL, 0, 1, dTB(), _
 	                     FB_SYMBATTRIB_CONST or FB_SYMBATTRIB_STATIC or FB_SYMBATTRIB_SHARED or FB_SYMBATTRIB_INTERNAL, _
 	                     FB_SYMBOPT_PRESERVECASE )
-	vtable->stats or= FB_SYMBSTATS_VTABLE
 	symbNestEnd( TRUE )
+	if( vtable = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	vtable->stats or= FB_SYMBSTATS_VTABLE
 
 	'' Find information about the base UDT's vtable:
 	''    the number of elements,
@@ -276,7 +291,7 @@ private sub hBuildVtable( byval udt as FBSYMBOL ptr )
 		basevtableelements = udt->udt.base->subtype->udt.ext->vtableelements
 	end if
 	'' Any virtuals (more than the default 2 elements)?
-	if( basevtableelements > 2 ) then
+	if( basevtableelements > VTABLE_HEADER_SLOTS ) then
 		assert( symbIsVar( udt->udt.base->subtype->udt.ext->vtable ) )
 		basevtableinitree = udt->udt.base->subtype->udt.ext->vtable->var_.initree
 	else
@@ -300,10 +315,10 @@ private sub hBuildVtable( byval udt as FBSYMBOL ptr )
 	if( basevtableinitree ) then
 		'' Copy the typeini assigns from the base vtable's initializer,
 		'' except the first 2 (they are set above already)
-		astTypeIniCopyElements( initree, basevtableinitree, 2 )
-		assert( basevtableelements > 2 )
-		semantic_copied_elements = basevtableelements - 2
-		i += (basevtableelements - 2)
+		astTypeIniCopyElements( initree, basevtableinitree, VTABLE_HEADER_SLOTS )
+		assert( basevtableelements > VTABLE_HEADER_SLOTS )
+		semantic_copied_elements = basevtableelements - VTABLE_HEADER_SLOTS
+		i += (basevtableelements - VTABLE_HEADER_SLOTS)
 	end if
 
 	'' Fill new vtable entries with NULLs first, to be safe, and also to
@@ -403,30 +418,39 @@ private function hArrayDescPtr _
 	function = descexpr
 end function
 
+'' Queries must not allocate the optional extension of a plain UDT.
+private function hGetUdtExt( byval sym as FBSYMBOL ptr ) as FB_STRUCTEXT ptr
+	if( sym = NULL ) then return NULL
+	if( symbIsStruct( sym ) = FALSE ) then return NULL
+	return sym->udt.ext
+end function
+
 '' Generated assignment normally uses the member's LET operator. A member
 '' with a copy constructor and destructor can own resources even if it
 '' has no LET. Replace that member through its lifetime operations.
 private function hAssignMember _
 	( _
-		byval fld as FBSYMBOL ptr, _
+		byref fld as FBSYMBOL, _
 		byval lhs as ASTNODE ptr, _
 		byval rhs as ASTNODE ptr, _
 		byval source_is_const as integer _
 	) as ASTNODE ptr
 
-	if( symbIsRef( fld ) or (astGetDataType( lhs ) <> FB_DATATYPE_STRUCT) ) then
+	if( (lhs = NULL) orelse (rhs = NULL) ) then return NULL
+	if( symbIsRef( @fld ) or (astGetDataType( lhs ) <> FB_DATATYPE_STRUCT) ) then
 		return astNewASSIGN( lhs, rhs )
 	end if
 
 	var subtype = astGetSubtype( lhs )
-	var dtor = symbGetCompDtor1( subtype )
-	if( dtor = NULL orelse symbCompHasCopyLetOps( subtype ) ) then
+	var ext = hGetUdtExt( subtype )
+	if( (ext = NULL) orelse (ext->dtor1 = NULL) orelse symbCompHasCopyLetOps( subtype ) ) then
 		return astNewASSIGN( lhs, rhs )
 	end if
 
-	var ctor = subtype->udt.ext->copyctorconst
+	var dtor = ext->dtor1
+	var ctor = ext->copyctorconst
 	if( ctor = NULL andalso source_is_const = FALSE ) then
-		ctor = subtype->udt.ext->copyctor
+		ctor = ext->copyctor
 	end if
 	'' Generated members are built even if they're never used. Use the
 	'' lifetime operations only where the containing type may call them.
@@ -445,24 +469,31 @@ private function hAssignMember _
 	return astNewLINK( tree, astNewLABEL( done ), AST_LINK_RETURN_NONE )
 end function
 
+'' The generated LET has one pair of operands. Array elements may need
+'' a mutable view of the source even when the parameter is const.
+type LETOPERANDS
+	this_     as FBSYMBOL ptr
+	rhs       as FBSYMBOL ptr
+	is_const  as integer
+end type
+
 '' Copying over a dynamic array, needed for the automatically-generated implicit
 '' LET overloads for UDTs containing dynamic array fields.
 private sub hAssignDynamicArray _
 	( _
-		byval fld as FBSYMBOL ptr, _
-		byval this_ as FBSYMBOL ptr, _
-		byval rhs as FBSYMBOL ptr _
+		byref fld as FBSYMBOL, _
+		byref args as LETOPERANDS _
 	)
 
-	dim as integer dtype = any
+	dim as integer dtype = fld.typ
+	dim as FBSYMBOL ptr subtype = fld.subtype
 	dim as FBSYMBOL ptr dst = any, src = any, limit = any
 	dim as FBSYMBOL ptr looplabel = any, exitlabel = any
 
 	'' 1. REDIM dest to same size as source (will call dtors/ctors as needed)
-	dtype = fld->typ
-	astAdd( rtlArrayRedimTo( astBuildVarField( this_, fld ), _
-	                         astBuildVarField( rhs  , fld ), _
-	                         dtype, fld->subtype ) )
+	astAdd( rtlArrayRedimTo( astBuildVarField( args.this_, @fld ), _
+	                         astBuildVarField( args.rhs, @fld ), _
+	                         dtype, subtype ) )
 
 	'' 2. Loop over all elements (if any) and copy them over 1 by 1, using
 	''    astNewASSIGN(), that will call let overloads as needed, and handle
@@ -470,28 +501,30 @@ private sub hAssignDynamicArray _
 	dtype = typeAddrOf( dtype )
 	looplabel = symbAddLabel( NULL )
 	exitlabel = symbAddLabel( NULL )
-	dst = symbAddTempVar( dtype, fld->subtype )
-	src = symbAddTempVar( dtype, fld->subtype )
-	limit = symbAddTempVar( dtype, fld->subtype )
+	dst = symbAddTempVar( dtype, subtype )
+	src = symbAddTempVar( dtype, subtype )
+	limit = symbAddTempVar( dtype, subtype )
 
 	'' dst   = this.arraydesc.ptr
 	'' src   = rhs.arraydesc.ptr
 	'' limit = src + rhs.arraydesc.size
-	astAdd( astBuildVarAssign( dst, astBuildDerefAddrOf( astBuildVarField( this_, fld ), symb.fbarray_ptr, dtype, fld->subtype ), AST_OPOPT_ISINI ) )
+	astAdd( astBuildVarAssign( dst, astBuildDerefAddrOf( astBuildVarField( args.this_, @fld ), _
+			symb.fbarray_ptr, dtype, subtype ), AST_OPOPT_ISINI ) )
 
 	'' Keep REDIMTO's allocation error, but do not access missing storage
 	'' when runtime error checking is disabled or execution has resumed.
 	astAdd( astBuildBranch( astNewBOP( AST_OP_EQ, astNewVAR( dst ), _
-		astNewCONSTi( 0, dtype, fld->subtype ) ), exitlabel, TRUE ) )
+		astNewCONSTi( 0, dtype, subtype ) ), exitlabel, TRUE ) )
 
-	astAdd( astBuildVarAssign( src, astBuildDerefAddrOf( astBuildVarField( rhs  , fld ), symb.fbarray_ptr, dtype, fld->subtype ), AST_OPOPT_ISINI ) )
+	astAdd( astBuildVarAssign( src, astBuildDerefAddrOf( astBuildVarField( args.rhs, @fld ), _
+			symb.fbarray_ptr, dtype, subtype ), AST_OPOPT_ISINI ) )
 	astAdd( astBuildBranch( astNewBOP( AST_OP_EQ, astNewVAR( src ), _
-		astNewCONSTi( 0, dtype, fld->subtype ) ), exitlabel, TRUE ) )
+		astNewCONSTi( 0, dtype, subtype ) ), exitlabel, TRUE ) )
 	astAdd( astBuildVarAssign( _
 		limit, _
 		astNewBOP( AST_OP_ADD, _
 			astNewVAR( src ), _
-			astBuildDerefAddrOf( astBuildVarField( rhs, fld ), symb.fbarray_size, FB_DATATYPE_UINT, NULL ) ), _
+			astBuildDerefAddrOf( astBuildVarField( args.rhs, @fld ), symb.fbarray_size, FB_DATATYPE_UINT, NULL ) ), _
 		AST_OPOPT_ISINI ) )
 
 	'' looplabel:
@@ -501,7 +534,7 @@ private sub hAssignDynamicArray _
 	astAdd( astBuildBranch( astNewBOP( AST_OP_GE, astNewVAR( src ), astNewVAR( limit ) ), exitlabel, TRUE ) )
 
 	'' *dst = *src
-	astAdd( hAssignMember( fld, astBuildVarDeref( dst ), astBuildVarDeref( src ), typeIsConst( symbGetFullType( rhs ) ) ) )
+	astAdd( hAssignMember( fld, astBuildVarDeref( dst ), astBuildVarDeref( src ), args.is_const ) )
 
 	'' dst += 1  (astBuildVarInc() does pointer arithmetic)
 	'' src += 1
@@ -519,29 +552,25 @@ end sub
 '':::::
 private sub hAssignList _
 	( _
-		byval fld as FBSYMBOL ptr, _
-		byval this_ as FBSYMBOL ptr, _
-		byval rhs as FBSYMBOL ptr _
-	) static
+		byref fld as FBSYMBOL, _
+		byref args as LETOPERANDS _
+	)
 
-	dim as FBSYMBOL ptr cnt, label, dst, src, subtype
-	dim as integer srcdtype, const_source
-
-	subtype = symbGetSubtype( fld )
+	dim as FBSYMBOL ptr cnt, label, dst, src
+	dim as FBSYMBOL ptr subtype = fld.subtype
 
 	cnt = symbAddTempVar( FB_DATATYPE_INTEGER )
 	label = symbAddLabel( NULL )
-	dst = symbAddTempVar( typeAddrOf( typeUnsetIsConst( symbGetFullType( fld ) ) ), subtype )
+	dst = symbAddTempVar( typeAddrOf( typeUnsetIsConst( fld.typ ) ), subtype )
 	'' Ordinary copies read the source elements. A mutable LET overload
 	'' needs the existing mutable view so overload selection stays unchanged.
-	srcdtype = symbGetFullType( fld )
-	const_source = typeIsConst( symbGetFullType( rhs ) )
+	dim as integer srcdtype = fld.typ
+	dim as integer const_source = args.is_const
 	if( typeGetDtAndPtrOnly( srcdtype ) = FB_DATATYPE_STRUCT ) then
-		if( subtype->udt.ext <> NULL ) then
-			if( subtype->udt.ext->copyletop <> NULL ) then
-				const_source = FALSE
-				srcdtype = typeUnsetIsConst( srcdtype )
-			end if
+		var ext = hGetUdtExt( subtype )
+		if( (ext <> NULL) andalso (ext->copyletop <> NULL) ) then
+			const_source = FALSE
+			srcdtype = typeUnsetIsConst( srcdtype )
 		end if
 	end if
 	if( const_source ) then srcdtype = typeSetIsConst( srcdtype )
@@ -549,9 +578,9 @@ private sub hAssignList _
 	src = symbAddTempVar( typeAddrOf( srcdtype ), subtype )
 
 	'' dst = @this.arrayfield(0)
-	astAdd( astBuildVarAssign( dst, astNewADDROF( astBuildVarField( this_, fld ) ), AST_OPOPT_ISINI ) )
+	astAdd( astBuildVarAssign( dst, astNewADDROF( astBuildVarField( args.this_, @fld ) ), AST_OPOPT_ISINI ) )
 	'' src = @rhs.arrayfield(0)
-	astAdd( astBuildVarAssign( src, astNewADDROF( astBuildVarField( rhs, fld ) ), AST_OPOPT_ISINI ) )
+	astAdd( astBuildVarAssign( src, astNewADDROF( astBuildVarField( args.rhs, @fld ) ), AST_OPOPT_ISINI ) )
 
 	'' for cnt = 0 to symbGetArrayElements( dst )-1
 	astAdd( astBuildForBegin( NULL, cnt, label, 0 ) )
@@ -565,27 +594,26 @@ private sub hAssignList _
 	astAdd( astBuildVarInc( src, 1 ) )
 
 	'' next
-	astAdd( astBuildForEnd( NULL, cnt, label, astNewCONSTi( symbGetArrayElements( fld ) ) ) )
+	astAdd( astBuildForEnd( NULL, cnt, label, astNewCONSTi( symbGetArrayElements( @fld ) ) ) )
 
 end sub
 
 '':::::
 private function hCopyUnionFields _
 	( _
-		byval this_ as FBSYMBOL ptr, _
-		byval rhs as FBSYMBOL ptr, _
-		byval base_fld as FBSYMBOL ptr _
+		byref base_fld as FBSYMBOL, _
+		byref args as LETOPERANDS _
 	) as FBSYMBOL ptr
 
 	dim as FBSYMBOL ptr fld = any
 	dim as longint bytes = any, lgt = any, base_ofs = any
 
-	dim as longint semantic_operation = fbSemanticModelObjectOperationBegin("generated-union-copy", symbGetSubtype(this_), base_fld)
+	dim as longint semantic_operation = fbSemanticModelObjectOperationBegin("generated-union-copy", symbGetSubtype(args.this_), @base_fld)
 
 	'' merge all union fields
-	fld = base_fld
+	fld = @base_fld
 	bytes = 0
-	base_ofs = symbGetOfs( base_fld )
+	base_ofs = symbGetOfs( @base_fld )
 
 	do
 		fbSemanticModelObjectOperationSymbolChoice("union-member", fld)
@@ -601,8 +629,8 @@ private function hCopyUnionFields _
 	'' copy all them at once
 	fbSemanticModelObjectOperationNumberChoice("union-bytes", bytes)
 	dim as ASTNODE ptr semantic_tree = astAdd( astNewMEM( AST_OP_MEMMOVE, _
-				astBuildVarField( this_, base_fld ), _
-				astBuildVarField( rhs, base_fld ), _
+				astBuildVarField( args.this_, @base_fld ), _
+				astBuildVarField( args.rhs, @base_fld ), _
 				bytes ) )
 
 	fbSemanticModelObjectOperationEnd(semantic_operation, semantic_tree, iif(semantic_tree = NULL, "empty", "built"))
@@ -615,14 +643,16 @@ private sub hAddLetOpBody _
 		byval letproc as FBSYMBOL ptr _
 	)
 
-	dim as FBSYMBOL ptr fld = any, this_ = any, rhs = any
+	dim as FBSYMBOL ptr fld = any
+	dim as LETOPERANDS args
 	dim as integer do_copy = any
 
 	dim as longint semantic_operation = fbSemanticModelObjectOperationBegin("generated-member-body", udt, letproc, letproc)
 	hProcBegin( udt, letproc )
 
-	this_ = symbGetParamVar( symbGetProcHeadParam( letproc ) )
-	rhs = symbGetParamVar( symbGetProcTailParam( letproc ) )
+	args.this_ = symbGetParamVar( symbGetProcHeadParam( letproc ) )
+	args.rhs = symbGetParamVar( symbGetProcTailParam( letproc ) )
+	args.is_const = typeIsConst( symbGetFullType( args.rhs ) )
 
 	''
 	'' Copy each field
@@ -650,7 +680,7 @@ private sub hAddLetOpBody _
 		if( do_copy ) then
 			'' part of an union?
 			if( symbGetIsUnionField( fld ) ) then
-				fld = hCopyUnionFields( this_, rhs, fld )
+				fld = hCopyUnionFields( *fld, args )
 				continue while
 			end if
 
@@ -658,16 +688,16 @@ private sub hAddLetOpBody _
 			'' Dynamic array field?
 			if( symbIsDynamic( fld ) ) then
 				fbSemanticModelObjectOperationChoice("copy-route", "dynamic-array")
-				hAssignDynamicArray( fld, this_, rhs )
+				hAssignDynamicArray( *fld, args )
 			else
 				if( symbGetArrayDimensions( fld ) = 0 ) then
 					fbSemanticModelObjectOperationChoice("copy-route", "scalar")
 					'' this.field = rhs.field
-					astAdd( hAssignMember( fld, astBuildVarField( this_, fld ), astBuildVarField( rhs, fld ), _
-					                       typeIsConst( symbGetFullType( rhs ) ) ) )
+					astAdd( hAssignMember( *fld, astBuildVarField( args.this_, fld ), _
+					                       astBuildVarField( args.rhs, fld ), args.is_const ) )
 				else
 					fbSemanticModelObjectOperationChoice("copy-route", "fixed-array")
-					hAssignList( fld, this_, rhs )
+					hAssignList( *fld, args )
 				end if
 			end if
 			fbSemanticModelObjectOperationEnd(semantic_field, NULL, "complete")
@@ -693,6 +723,11 @@ sub symbUdtDeclareDefaultMembers _
 		byval udt as FBSYMBOL ptr, _
 		byval mode as FB_FUNCMODE _
 	)
+
+	if( udt = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	dim as integer missing_base_defctor = any
 
@@ -916,6 +951,11 @@ sub symbUdtImplementDefaultMembers _
 		byval udt as FBSYMBOL ptr _
 	)
 
+	if( udt = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+
 	''
 	'' Add vtable and rtti global variables
 	''
@@ -934,7 +974,7 @@ sub symbUdtImplementDefaultMembers _
 	''
 	if( symbGetHasRTTI( udt ) ) then
 		symbUdtAllocExt( udt )
-		hSetMinimumVtableSize( udt )
+		hSetMinimumVtableSize( *udt->udt.ext )
 
 		'' only if it isn't FB's own Object base super class
 		'' (for which the rtlib already contains these declarations)
@@ -953,34 +993,28 @@ end sub
 '' getters/setters
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
-private function hHasByrefSelfParam _
-	( _
-		byval proc as FBSYMBOL ptr, _
-		byval dtype as integer, _
-		byval subtype as FBSYMBOL ptr _
-	) as integer
+'' Resolve a copy parameter once. A forward reference is compatible only
+'' when its name matches the containing type and its qualifiers are intact.
+private function hByrefSelfType( byval proc as FBSYMBOL ptr, byval owner as FBSYMBOL ptr ) as integer
+	if( (proc = NULL) orelse (owner = NULL) ) then return FB_DATATYPE_INVALID
+	dim as FBSYMBOL ptr param = symbGetProcTailParam( proc )
+	if( param = NULL ) then return FB_DATATYPE_INVALID
+	if( symbGetParamMode( param ) <> FB_PARAMMODE_BYREF ) then return FB_DATATYPE_INVALID
 
-	dim as FBSYMBOL ptr param = any
-
-	function = FALSE
-	param = symbGetProcTailParam( proc )
-
-	if( symbGetParamMode( param ) <> FB_PARAMMODE_BYREF ) then
-		exit function
+	dim as integer dtype = param->typ
+	dim as FBSYMBOL ptr subtype = param->subtype
+	if( typeGetDtOnly( dtype ) = FB_DATATYPE_FWDREF ) then
+		if( subtype = NULL ) then return FB_DATATYPE_INVALID
+		if( subtype->class <> FB_SYMBCLASS_FWDREF ) then return FB_DATATYPE_INVALID
+		if( subtype->hash.index <> owner->hash.index ) then return FB_DATATYPE_INVALID
+		if( (subtype->hash.item = NULL) orelse (owner->hash.item = NULL) ) then return FB_DATATYPE_INVALID
+		if( (subtype->hash.item->name = NULL) orelse (owner->hash.item->name = NULL) ) then return FB_DATATYPE_INVALID
+		if( *subtype->hash.item->name <> *owner->hash.item->name ) then return FB_DATATYPE_INVALID
+		dtype = typeJoinDtOnly( dtype, FB_DATATYPE_STRUCT )
+	elseif( subtype <> owner ) then
+		return FB_DATATYPE_INVALID
 	end if
-
-	'' Accept compatible forward references when both parameters use the same name.
-	'' CONST parameters still have to match.
-	if( param->typ = typeJoin( dtype, FB_DATATYPE_FWDREF ) ) then
-		assert( param->subtype->class = FB_SYMBCLASS_FWDREF )
-		if( param->subtype->hash.index = subtype->hash.index ) then
-			if( *param->subtype->hash.item->name = *subtype->hash.item->name ) then
-				return TRUE
-			end if
-		end if
-	end if
-
-	function = (param->typ = dtype) and (param->subtype = subtype)
+	return dtype
 end function
 
 '' Check whether UDT doesn't have either of dtor/copy ctor/virtual methods
@@ -989,13 +1023,16 @@ end function
 '' this function to check whether there is a copyctor and whether a temp copy
 '' to be passed byref must be used or not)
 function symbCompIsTrivial( byval sym as FBSYMBOL ptr ) as integer
+	if( sym = NULL ) then return FALSE
 	assert( symbIsStruct( sym ) )
-	function = ((symbGetCompCopyCtor( sym ) = NULL) and _
-	            (symbGetCompDtor1( sym ) = NULL) and _
-	            (not symbGetHasRTTI( sym )))
+	if( symbGetHasRTTI( sym ) ) then return FALSE
+	dim as FB_STRUCTEXT ptr ext = sym->udt.ext
+	if( ext = NULL ) then return TRUE
+	return (ext->copyctorconst = NULL) andalso (ext->copyctor = NULL) andalso (ext->dtor1 = NULL)
 end function
 
 sub symbSetCompCtorHead( byval sym as FBSYMBOL ptr, byval proc as FBSYMBOL ptr )
+	if( (sym = NULL) orelse (proc = NULL) ) then exit sub
 	if( symbIsStruct( sym ) ) then
 		assert( symbIsConstructor( proc ) )
 
@@ -1008,40 +1045,31 @@ sub symbSetCompCtorHead( byval sym as FBSYMBOL ptr, byval proc as FBSYMBOL ptr )
 end sub
 
 sub symbCheckCompCtor( byval sym as FBSYMBOL ptr, byval proc as FBSYMBOL ptr )
-	if( symbIsStruct( sym ) ) then
-		select case( symbGetProcParams( proc ) )
-		'' default?
-		case 1
-			'' only the THIS param  - it's a default ctor
-			'' (this takes precedence over other ctors with all optional params)
-			sym->udt.ext->defctor = proc
-
-		'' copy?
-		case 2
-			'' 2 params - it could be a copy ctor
-			if( sym->udt.ext->copyctor = NULL ) then
-				if( hHasByrefSelfParam( proc, FB_DATATYPE_STRUCT, sym ) ) then
-					sym->udt.ext->copyctor = proc
-				end if
-			end if
-
-			if( sym->udt.ext->copyctorconst = NULL ) then
-				if( hHasByrefSelfParam( proc, typeSetIsConst( FB_DATATYPE_STRUCT ), sym ) ) then
-					sym->udt.ext->copyctorconst = proc
-				end if
-			end if
+	if( (sym = NULL) orelse (proc = NULL) ) then exit sub
+	if( symbIsStruct( sym ) = FALSE ) then exit sub
+	symbUdtAllocExt( sym )
+	dim byref ext as FB_STRUCTEXT = *sym->udt.ext
+	dim as integer params = symbGetProcParams( proc )
+	select case params
+	case 1
+		'' A ctor with only THIS takes precedence over optional overloads.
+		ext.defctor = proc
+	case 2
+		select case hByrefSelfType( proc, sym )
+		case FB_DATATYPE_STRUCT
+			if( ext.copyctor = NULL ) then ext.copyctor = proc
+		case typeSetIsConst( FB_DATATYPE_STRUCT )
+			if( ext.copyctorconst = NULL ) then ext.copyctorconst = proc
 		end select
+	end select
 
-		'' all params optional? then it can be used as default ctor
-		if( sym->udt.ext->defctor = NULL ) then
-			if( symbGetProcOptParams( proc ) = symbGetProcParams( proc ) - 1 ) then
-				sym->udt.ext->defctor = proc
-			end if
-		end if
+	if( (ext.defctor = NULL) andalso (symbGetProcOptParams( proc ) = params - 1) ) then
+		ext.defctor = proc
 	end if
 end sub
 
 sub symbSetCompDtor1( byval sym as FBSYMBOL ptr, byval proc as FBSYMBOL ptr )
+	if( (sym = NULL) orelse (proc = NULL) ) then exit sub
 	if( symbIsStruct( sym ) ) then
 		assert( symbIsDestructor1( proc ) )
 		symbUdtAllocExt( sym )
@@ -1053,6 +1081,7 @@ sub symbSetCompDtor1( byval sym as FBSYMBOL ptr, byval proc as FBSYMBOL ptr )
 end sub
 
 sub symbSetCompDtor0( byval sym as FBSYMBOL ptr, byval proc as FBSYMBOL ptr )
+	if( (sym = NULL) orelse (proc = NULL) ) then exit sub
 	if( symbIsStruct( sym ) ) then
 		assert( symbIsDestructor0( proc ) )
 		symbUdtAllocExt( sym )
@@ -1064,108 +1093,59 @@ sub symbSetCompDtor0( byval sym as FBSYMBOL ptr, byval proc as FBSYMBOL ptr )
 end sub
 
 function symbGetCompCtorHead( byval sym as FBSYMBOL ptr ) as FBSYMBOL ptr
-	if( sym ) then
-		if( symbIsStruct( sym ) ) then
-			if( sym->udt.ext ) then
-				function = sym->udt.ext->ctorhead
-			end if
-		end if
-	end if
+	dim as FB_STRUCTEXT ptr ext = hGetUdtExt( sym )
+	if( ext = NULL ) then return NULL
+	return ext->ctorhead
 end function
 
 function symbGetCompDefCtor( byval sym as FBSYMBOL ptr ) as FBSYMBOL ptr
-	if( sym ) then
-		if( symbIsStruct( sym ) ) then
-			if( sym->udt.ext ) then
-				function = sym->udt.ext->defctor
-			end if
-		end if
-	end if
-end function
-
-private function symbGetCompCopyCtor( byval sym as FBSYMBOL ptr ) as FBSYMBOL ptr
-	assert( symbIsStruct( sym ) )
-	if( sym->udt.ext ) then
-		'' Either form makes a value copy non-trivial.
-		if( sym->udt.ext->copyctorconst <> NULL ) then
-			return sym->udt.ext->copyctorconst
-		end if
-		function = sym->udt.ext->copyctor
-	end if
+	dim as FB_STRUCTEXT ptr ext = hGetUdtExt( sym )
+	if( ext = NULL ) then return NULL
+	return ext->defctor
 end function
 
 function symbGetCompDtor1( byval sym as FBSYMBOL ptr ) as FBSYMBOL ptr
-	if( sym ) then
-		if( symbIsStruct( sym ) ) then
-			if( sym->udt.ext ) then
-				function = sym->udt.ext->dtor1
-			end if
-		end if
-	end if
+	dim as FB_STRUCTEXT ptr ext = hGetUdtExt( sym )
+	if( ext = NULL ) then return NULL
+	return ext->dtor1
 end function
 
 function symbGetCompDtor0( byval sym as FBSYMBOL ptr ) as FBSYMBOL ptr
-	if( sym ) then
-		if( symbIsStruct( sym ) ) then
-			if( sym->udt.ext ) then
-				function = sym->udt.ext->dtor0
-			end if
-		end if
-	end if
+	dim as FB_STRUCTEXT ptr ext = hGetUdtExt( sym )
+	if( ext = NULL ) then return NULL
+	return ext->dtor0
 end function
 
 sub symbCheckCompLetOp( byval sym as FBSYMBOL ptr, byval proc as FBSYMBOL ptr )
-	if( symbIsStruct( sym ) ) then
-		if( hHasByrefSelfParam( proc, FB_DATATYPE_STRUCT, sym ) ) then
-			symbUdtAllocExt( sym )
-			sym->udt.ext->copyletop = proc
-		end if
-
-		if( hHasByrefSelfParam( proc, typeSetIsConst( FB_DATATYPE_STRUCT ), sym ) ) then
-			symbUdtAllocExt( sym )
-			sym->udt.ext->copyletopconst = proc
-		end if
-	end if
+	if( sym = NULL ) then exit sub
+	if( symbIsStruct( sym ) = FALSE ) then exit sub
+	select case hByrefSelfType( proc, sym )
+	case FB_DATATYPE_STRUCT
+		symbUdtAllocExt( sym )
+		sym->udt.ext->copyletop = proc
+	case typeSetIsConst( FB_DATATYPE_STRUCT )
+		symbUdtAllocExt( sym )
+		sym->udt.ext->copyletopconst = proc
+	end select
 end sub
 
 function symbCompHasCopyLetOps( byval udt as FBSYMBOL ptr ) as integer
-	assert( symbIsStruct( udt ) )
-	if( udt->udt.ext ) then
-		function = (udt->udt.ext->copyletop <> NULL) or _
-		           (udt->udt.ext->copyletopconst <> NULL)
-	end if
+	dim as FB_STRUCTEXT ptr ext = hGetUdtExt( udt )
+	if( ext = NULL ) then return FALSE
+	return (ext->copyletop <> NULL) orelse (ext->copyletopconst <> NULL)
 end function
 
-'':::::
 function symbGetCompOpOvlHead _
 	( _
 		byval sym as FBSYMBOL ptr, _
 		byval op as AST_OP _
 	) as FBSYMBOL ptr
 
-	'' self?
-	if( astGetOpIsSelf( op ) ) then
-		select case symbGetClass( sym )
-		case FB_SYMBCLASS_STRUCT
-			if( sym->udt.ext = NULL ) then
-				return NULL
-			end if
-
-			function = symbGetUDTOpOvlTb(sym)(op - AST_OP_SELFBASE)
-
-		case FB_SYMBCLASS_ENUM
-			function = NULL
-
-		case FB_SYMBCLASS_CLASS
-			'' ...
-
-		end select
-
-	'' not self..
-	else
-		function = symb.globOpOvlTb(op).head
-	end if
-
+	'' Global overloads have no owning UDT.
+	if( astGetOpIsSelf( op ) = FALSE ) then return symb.globOpOvlTb(op).head
+	dim as FB_STRUCTEXT ptr ext = hGetUdtExt( sym )
+	if( ext = NULL ) then return NULL
+	return ext->opovlTb(op - AST_OP_SELFBASE)
 end function
 
 '':::::
@@ -1175,10 +1155,12 @@ sub symbSetCompOpOvlHead _
 		byval proc as FBSYMBOL ptr _
 	)
 
+	if( proc = NULL ) then exit sub
 	dim as AST_OP op = symbGetProcOpOvl( proc )
 
 	'' self?
 	if( astGetOpIsSelf( op ) ) then
+		if( sym = NULL ) then exit sub
 		if( symbIsStruct( sym ) ) then
 			symbUdtAllocExt( sym )
 			symbGetUDTOpOvlTb(sym)(op - AST_OP_SELFBASE) = proc
@@ -1197,36 +1179,34 @@ end sub
 
 '' Returns vtable index for new virtual method
 function symbCompAddVirtual( byval udt as FBSYMBOL ptr ) as integer
+	if( udt = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return INVALID
+	end if
 	'' Virtuals require the vptr, i.e. the UDT must extend OBJECT
 	assert( symbGetHasRTTI( udt ) )
 
 	symbUdtAllocExt( udt )
 
-	hSetMinimumVtableSize( udt )
+	hSetMinimumVtableSize( *udt->udt.ext )
 
 	function = udt->udt.ext->vtableelements
 	udt->udt.ext->vtableelements += 1
 end function
 
 function symbCompGetAbstractCount( byval udt as FBSYMBOL ptr ) as integer
-	assert( symbIsStruct( udt ) )
-	if( udt->udt.ext ) then
-		function = udt->udt.ext->abstractcount
-	end if
+	dim as FB_STRUCTEXT ptr ext = hGetUdtExt( udt )
+	if( ext = NULL ) then return 0
+	return ext->abstractcount
 end function
 
 function OptimizePureAbstractTypes( byval udt as FBSYMBOL ptr ) as integer
-	assert( symbIsStruct( udt ) )
-	if env.clopt.optabstract then' Whether optimization is enabled?
-		if( udt->udt.ext ) then
-			dim as Integer abstractcount = udt->udt.ext->abstractcount
-			if abstractcount>0 andalso abstractcount+2 = udt->udt.ext->vtableelements then
-				' Only supports optimizing purely abstract types.
-				return TRUE
-			end if
-		end if
-	end if
-	return FALSE
+	if( env.clopt.optabstract = FALSE ) then return FALSE
+	dim as FB_STRUCTEXT ptr ext = hGetUdtExt( udt )
+	if( ext = NULL ) then return FALSE
+	'' Every slot after the ABI header must be abstract.
+	return (ext->abstractcount > 0) andalso _
+	       (ext->vtableelements - VTABLE_HEADER_SLOTS = ext->abstractcount)
 end function
 
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
@@ -1250,67 +1230,71 @@ end function
 end sub'/
 
 '':::::
-private sub hInsertNested _
-	( _
-		byval sym as FBSYMBOL ptr, _
-		byval lasttb as FBHASHTB ptr, _
-		byval base_ns as FBSYMBOL ptr _
-	)
+private function hNamespaceExt( byval ns as FBSYMBOL ptr ) as FBNAMESPC_EXT ptr
+	if( ns = NULL ) then return NULL
+	if( symbGetCompExt( ns ) = NULL ) then
+		symbGetCompExt( ns ) = symbCompAllocExt( )
+	end if
+	return symbGetCompExt( ns )
+end function
 
-	dim as FBHASHTB ptr hashtb = any
+'' A nested namespace takes precedence over any USING that exposes
+'' the same names. Restore its import list entry on leaving the scope.
+private sub hInsertNested( byref ns as FBSYMBOL, byval childtb as FBHASHTB ptr )
+	var ext = hNamespaceExt( @ns )
+	if( ext = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
-	'' add all parents to hash list, but the base one
+	ext->cnt += 1
+	if( ext->cnt <> 1 ) then symbHashListRemoveNamespace( @ns )
 
-	dim as FBSYMBOL ptr ns = symbGetNamespace( sym )
-	do until( ns = base_ns )
-		hashtb = @symbGetCompHashTb( ns )
-
-		if( symbGetCompExt( ns ) = NULL ) then
-			symbGetCompExt( ns ) = symbCompAllocExt( )
-		end if
-
-		symbGetCompExt( ns )->cnt += 1
-		if( symbGetCompExt( ns )->cnt <> 1 ) then
-			'' remove from import hash tb list
-			symbHashListRemoveNamespace( ns )
-		end if
-
-		'' add to nested hash tb list
-		'' (in reverse other, child ns must be the tail, parents follow)
-		symbHashListAddBefore( lasttb, hashtb )
-
-		lasttb = hashtb
-
-		ns = symbGetNamespace( ns )
-	loop
-
+	if( childtb = NULL ) then
+		symbHashListAdd( @symbGetCompHashTb( @ns ) )
+	else
+		symbHashListAddBefore( childtb, @symbGetCompHashTb( @ns ) )
+	end if
 end sub
 
-'':::::
-private sub hRemoveNested _
+private sub hRemoveNested( byref ns as FBSYMBOL )
+	var ext = symbGetCompExt( @ns )
+	if( (ext = NULL) orelse (ext->cnt <= 0) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+
+	ext->cnt -= 1
+	symbHashListDel( @symbGetCompHashTb( @ns ) )
+	if( ext->cnt <> 0 ) then
+		symbHashListInsertNamespace( @ns, symbGetCompSymbTb( @ns ).head )
+	end if
+end sub
+
+'' An out-of-line method may need several enclosing namespaces.
+'' Insert each parent before its child, stopping at the namespace
+'' which was already active when the method was entered.
+private sub hNestParents _
 	( _
-		byval sym as FBSYMBOL ptr, _
+		byval child as FBSYMBOL ptr, _
+		byval adding as integer, _
 		byval base_ns as FBSYMBOL ptr _
 	)
+	do while( child <> NULL )
+		if( symbGetHashtb( child ) = NULL ) then exit do
+		var ns = symbGetNamespace( child )
+		if( ns = base_ns ) then exit sub
+		if( ns = NULL ) then exit do
 
-	'' remove all parents from the hash list, but the base one
-
-	dim as FBSYMBOL ptr ns = symbGetNamespace( sym )
-	do until( ns = base_ns )
-		symbGetCompExt( ns )->cnt -= 1
-
-		'' remove from nested hash tb list
-		symbHashListDel( @symbGetCompHashTb( ns ) )
-
-		if( symbGetCompExt( ns )->cnt <> 0 ) then
-			'' add to import hash tb list
-			symbHashListInsertNamespace( ns, _
-				symbGetCompSymbTb( ns ).head )
+		if( adding ) then
+			hInsertNested( *ns, @symbGetCompHashTb( child ) )
+		else
+			hRemoveNested( *ns )
 		end if
-
-		ns = symbGetNamespace( ns )
+		child = ns
 	loop
 
+	errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 end sub
 
 '':::::
@@ -1319,7 +1303,7 @@ private sub hInsertImported _
 		byval sym as FBSYMBOL ptr _
 	)
 
-	if( symbGetCompExt( sym ) = NULL ) then
+	if( (sym = NULL) orelse (symbGetCompExt( sym ) = NULL) ) then
 		exit sub
 	end if
 
@@ -1347,7 +1331,7 @@ private sub hRemoveImported _
 		byval sym as FBSYMBOL ptr _
 	)
 
-	if( symbGetCompExt( sym ) = NULL ) then
+	if( (sym = NULL) orelse (symbGetCompExt( sym ) = NULL) ) then
 		exit sub
 	end if
 
@@ -1375,11 +1359,20 @@ sub symbNestBegin _
 		byval insert_chain as integer _
 	)
 
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+
 	dim as FB_SYMBNEST ptr n = any
 	dim as FBHASHTB ptr hashtb = any
 	dim as FBSYMBOLTB ptr symbtb = any
 
 	n = stackPush( @symb.neststk )
+	if( n = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	n->sym = sym
 	n->symtb = symbGetCurrentSymTb( )
@@ -1401,22 +1394,8 @@ sub symbNestBegin _
 
 		symbSetCurrentHashTb( hashtb )
 
-		if( symbGetCompExt( sym ) = NULL ) then
-			symbGetCompExt( sym ) = symbCompAllocExt( )
-		end if
-
-		symbGetCompExt( sym )->cnt += 1
-		if( symbGetCompExt( sym )->cnt <> 1 ) then
-			'' remove from import hash tb list
-			symbHashListRemoveNamespace( sym )
-		end if
-
-		'' add to the nested hash tb list
-		symbHashListAdd( hashtb )
-
-		if( insert_chain ) then
-			hInsertNested( sym, hashtb, n->ns )
-		end if
+		hInsertNested( *sym, NULL )
+		if( insert_chain ) then hNestParents( sym, TRUE, n->ns )
 
 		'' add all USING's
 		hInsertImported( sym )
@@ -1435,6 +1414,10 @@ sub symbNestEnd _
 	dim as FBSYMBOL ptr sym = any
 
 	n = stackGetTOS( @symb.neststk )
+	if( n = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	sym = n->sym
 
@@ -1450,20 +1433,8 @@ sub symbNestEnd _
 		'' removed all USING's
 		hRemoveImported( sym )
 
-		if( remove_chain ) then
-			hRemoveNested( sym, n->ns )
-		end if
-
-		symbGetCompExt( sym )->cnt -= 1
-
-		'' remove from nested hash tb list
-		symbHashListDel( hashtb )
-
-		if( symbGetCompExt( sym )->cnt <> 0 ) then
-			'' add to import hash tb list
-			symbHashListInsertNamespace( sym, _
-				symbGetCompSymbTb( sym ).head )
-		end if
+		if( remove_chain ) then hNestParents( sym, FALSE, n->ns )
+		hRemoveNested( *sym )
 
 		symbSetCurrentHashTb( n->hashtb )
 
@@ -1479,106 +1450,87 @@ end sub
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
 '':::::
-sub symbCompAddToImportList _
-	( _
-		byval imp_ as FBSYMBOL ptr _
-	)
+'' A USING record links two namespaces. Its import links belong to the
+'' destination and its export links to the source. During teardown the
+'' source may already have been detached, so removals never allocate.
+sub symbCompAddToImportList( byval imp_ as FBSYMBOL ptr )
+	if( imp_ = NULL ) then exit sub
+	dim as FBNAMESPC_EXT ptr ext = hNamespaceExt( symbGetExportNamespc( imp_ ) )
+	if( ext = NULL ) then exit sub
 
-	dim as FBSYMBOL ptr ns = symbGetExportNamespc( imp_ )
-
-	if( symbGetCompExt( ns ) = NULL ) then
-		symbGetCompExt( ns ) = symbCompAllocExt( )
-	end if
-
-	if( symbGetCompExt( ns )->implist.tail <> NULL ) then
-		symbGetCompExt( ns )->implist.tail->nsimp.imp_next = imp_
+	dim byref links as FBSYMLIST = ext->implist
+	if( links.tail <> NULL ) then
+		links.tail->nsimp.imp_next = imp_
 	else
-		symbGetCompExt( ns )->implist.head = imp_
+		links.head = imp_
 	end if
-
-	imp_->nsimp.imp_prev = symbGetCompExt( ns )->implist.tail
+	imp_->nsimp.imp_prev = links.tail
 	imp_->nsimp.imp_next = NULL
-
-	symbGetCompExt( ns )->implist.tail = imp_
-
+	links.tail = imp_
 end sub
 
-'':::::
-sub symbCompDelFromImportList _
-	( _
-		byval imp_ as FBSYMBOL ptr _
-	)
-
+sub symbCompDelFromImportList( byval imp_ as FBSYMBOL ptr )
+	if( imp_ = NULL ) then exit sub
 	dim as FBSYMBOL ptr ns = symbGetExportNamespc( imp_ )
+	if( (ns = NULL) orelse (symbGetCompExt( ns ) = NULL) ) then exit sub
 
-	if( imp_->nsimp.imp_prev = NULL ) then
-		symbGetCompExt( ns )->implist.head = imp_->nsimp.imp_next
+	dim byref links as FBSYMLIST = symbGetCompExt( ns )->implist
+	dim as FBSYMBOL ptr previous = imp_->nsimp.imp_prev
+	dim as FBSYMBOL ptr following = imp_->nsimp.imp_next
+	if( previous = NULL ) then
+		links.head = following
 	else
-		imp_->nsimp.imp_prev->nsimp.imp_next = imp_->nsimp.imp_next
+		previous->nsimp.imp_next = following
 	end if
-
-	if( imp_->nsimp.imp_next = NULL ) then
-		symbGetCompExt( ns )->implist.tail = imp_->nsimp.imp_prev
+	if( following = NULL ) then
+		links.tail = previous
 	else
-		imp_->nsimp.imp_next->nsimp.imp_prev = imp_->nsimp.imp_prev
+		following->nsimp.imp_prev = previous
 	end if
-
 end sub
 
-'':::::
-sub symbCompAddToExportList _
-	( _
-		byval imp_ as FBSYMBOL ptr _
-	)
+sub symbCompAddToExportList( byval imp_ as FBSYMBOL ptr )
+	if( imp_ = NULL ) then exit sub
+	dim as FBNAMESPC_EXT ptr ext = hNamespaceExt( symbGetImportNamespc( imp_ ) )
+	if( ext = NULL ) then exit sub
 
-	dim as FBSYMBOL ptr ns = symbGetImportNamespc( imp_ )
-
-	if( symbGetCompExt( ns ) = NULL ) then
-		symbGetCompExt( ns ) = symbCompAllocExt( )
-	end if
-
-	if( symbGetCompExt( ns )->explist.tail <> NULL ) then
-		symbGetCompExt( ns )->explist.tail->nsimp.exp_next = imp_
+	dim byref links as FBSYMLIST = ext->explist
+	if( links.tail <> NULL ) then
+		links.tail->nsimp.exp_next = imp_
 	else
-		symbGetCompExt( ns )->explist.head = imp_
+		links.head = imp_
 	end if
-
-	imp_->nsimp.exp_prev = symbGetCompExt( ns )->explist.tail
+	imp_->nsimp.exp_prev = links.tail
 	imp_->nsimp.exp_next = NULL
-
-	symbGetCompExt( ns )->explist.tail = imp_
-
+	links.tail = imp_
 end sub
 
-'':::::
-sub symbCompDelFromExportList _
-	( _
-		byval imp_ as FBSYMBOL ptr _
-	)
-
+sub symbCompDelFromExportList( byval imp_ as FBSYMBOL ptr )
+	if( imp_ = NULL ) then exit sub
 	dim as FBSYMBOL ptr ns = symbGetImportNamespc( imp_ )
+	if( (ns = NULL) orelse (symbGetCompExt( ns ) = NULL) ) then exit sub
 
-	if( imp_->nsimp.exp_prev = NULL ) then
-		symbGetCompExt( ns )->explist.head = imp_->nsimp.exp_next
+	dim byref links as FBSYMLIST = symbGetCompExt( ns )->explist
+	dim as FBSYMBOL ptr previous = imp_->nsimp.exp_prev
+	dim as FBSYMBOL ptr following = imp_->nsimp.exp_next
+	if( previous = NULL ) then
+		links.head = following
 	else
-		imp_->nsimp.exp_prev->nsimp.exp_next = imp_->nsimp.exp_next
+		previous->nsimp.exp_next = following
 	end if
-
-	if( imp_->nsimp.exp_next = NULL ) then
-		symbGetCompExt( ns )->explist.tail = imp_->nsimp.exp_prev
+	if( following = NULL ) then
+		links.tail = previous
 	else
-		imp_->nsimp.exp_next->nsimp.exp_prev = imp_->nsimp.exp_prev
+		following->nsimp.exp_prev = previous
 	end if
-
 end sub
 
-'':::::
 sub symbCompDelImportList _
 	( _
 		byval sym as FBSYMBOL ptr _
 	)
 
-	if( symbGetCompExt( sym ) = NULL ) then
+	if( (sym = NULL) orelse (symbGetCompExt( sym ) = NULL) ) then
 		exit sub
 	end if
 

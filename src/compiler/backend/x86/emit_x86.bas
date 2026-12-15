@@ -146,149 +146,66 @@ function hIsRegFree _
 	'' assume it will be trashed
 	EMIT_REGSETUSED( dclass, reg )
 
-	function = REG_ISFREE( emit.curnode->regFreeTB(dclass), reg )
+	return REG_ISFREE( emit.curnode->regFreeTB(dclass), reg )
 
 end function
 
-'' This will always find a reg that is not used by the given vreg,
-'' because a single vreg can only use 2 regs at most (longints),
-'' and x86 has more regs than that.
-'' Free regs are preferred; however, if all regs are used, the returned reg
-'' won't be free.
+'' An address can use an index register in place of the value
+'' register. A LONGINT may also occupy a second register.
+private sub hOperandRegisters( byref vreg as const IRVREG, byref reg as integer, byref high as integer )
+	reg = INVALID
+	high = INVALID
+	select case vreg.typ
+	case IR_VREGTYPE_REG
+		reg = vreg.reg
+	case IR_VREGTYPE_IDX, IR_VREGTYPE_PTR
+		if( (vreg.vidx <> NULL) andalso (vreg.vidx->typ = IR_VREGTYPE_REG) ) then
+			reg = vreg.vidx->reg
+		end if
+	end select
+	if( (vreg.vaux <> NULL) andalso (vreg.vaux->typ = IR_VREGTYPE_REG) ) then
+		high = vreg.vaux->reg
+	end if
+end sub
+
 function hFindRegNotInVreg _
 	( _
 		byval vreg as IRVREG ptr, _
-		byval noSIDI as integer = FALSE _
+		byval noSIDI as integer _
 	) as integer
 
-	dim as integer r = any, reg = any, reg2 = any, regs = any
+	if( vreg = NULL ) then return INVALID
+	dim as integer reg, high
+	hOperandRegisters( *vreg, reg, high )
 
-	function = INVALID '' shouldn't ever happen, getMaxRegs() should be > 0
-
-	reg = INVALID
-
-	select case vreg->typ
-	case IR_VREGTYPE_REG
-		reg = vreg->reg
-	case IR_VREGTYPE_IDX, IR_VREGTYPE_PTR
-		if( vreg->vidx <> NULL ) then
-			if( vreg->vidx->typ = IR_VREGTYPE_REG ) then
-				reg = vreg->vidx->reg
-			end if
-		end if
-	end select
-
-	'' longint..
-	reg2 = INVALID
-	if( vreg->vaux <> NULL ) then
-		if( vreg->vaux->typ = IR_VREGTYPE_REG ) then
-			reg2 = vreg->vaux->reg
-		end if
-	end if
-
-	regs = emit.regTB(FB_DATACLASS_INTEGER)->getMaxRegs( emit.regTB(FB_DATACLASS_INTEGER) )
-
-	if( reg2 = INVALID ) then
-		if( noSIDI = FALSE ) then
-			for r as integer = regs-1 to 0 step -1
-				if( r <> reg ) then
-					function = r
-					if( hIsRegFree( FB_DATACLASS_INTEGER, r ) ) then
-						exit for
-					end if
-				end if
-			next
-		'' SI/DI as byte..
-		else
-			for r as integer = regs-1 to 0 step -1
-				if( r <> reg ) then
-					if( r <> EMIT_REG_ESI ) then
-						if( r <> EMIT_REG_EDI ) then
-							function = r
-							if( hIsRegFree( FB_DATACLASS_INTEGER, r ) ) then
-								exit for
-							end if
-						end if
-					end if
-				end if
-			next
-		end if
-	'' longints..
-	else
-		if( noSIDI = FALSE ) then
-			for r as integer = regs-1 to 0 step -1
-				if( (r <> reg) and (r <> reg2) ) then
-					function = r
-					if( hIsRegFree( FB_DATACLASS_INTEGER, r ) ) then
-						exit for
-					end if
-				end if
-			next
-		'' SI/DI as byte..
-		else
-			for r = regs-1 to 0 step -1
-				if( (r <> reg) and (r <> reg2) ) then
-					if( r <> EMIT_REG_ESI ) then
-						if( r <> EMIT_REG_EDI ) then
-							function = r
-							if( hIsRegFree( FB_DATACLASS_INTEGER, r ) ) then
-								exit for
-							end if
-						end if
-					end if
-				end if
-			next
-		end if
-	end if
-
+	'' Prefer a free register, otherwise let the caller save the last
+	'' eligible one. hIsRegFree also records usage, so only probe candidates.
+	var fallback = INVALID
+	var regs = emit.regTB(FB_DATACLASS_INTEGER)
+	for r as integer = regs->getMaxRegs( *regs ) - 1 to 0 step -1
+		if( (r = reg) orelse (r = high) ) then continue for
+		'' 32-bit x86 cannot address the low byte of ESI or EDI.
+		if( noSIDI andalso ((r = EMIT_REG_ESI) orelse (r = EMIT_REG_EDI)) ) then continue for
+		if( hIsRegFree( FB_DATACLASS_INTEGER, r ) ) then return r
+		fallback = r
+	next
+	return fallback
 end function
 
 '' Returns a free reg or INVALID if there are no free regs
 function hFindFreeReg( byval dclass as integer ) as integer
-	function = INVALID
-
-	var maxregs = emit.regTB(dclass)->getMaxRegs( emit.regTB(dclass) )
-	for r as integer = maxregs - 1 to 0 step -1
-		if( hIsRegFree( dclass, r ) ) then
-			return r
-		end if
+	var regs = emit.regTB(dclass)
+	for r as integer = regs->getMaxRegs( *regs ) - 1 to 0 step -1
+		if( hIsRegFree( dclass, r ) ) then return r
 	next
+	return INVALID
 end function
 
-'':::::
-function hIsRegInVreg _
-	( _
-		byval vreg as IRVREG ptr, _
-		byval reg as integer _
-	) as integer static
-
-	function = FALSE
-
-	select case vreg->typ
-	case IR_VREGTYPE_REG
-		if( vreg->reg = reg ) then
-			return TRUE
-		end if
-
-	case IR_VREGTYPE_IDX, IR_VREGTYPE_PTR
-		if( vreg->vidx <> NULL ) then
-			if( vreg->vidx->typ = IR_VREGTYPE_REG ) then
-				if( vreg->vidx->reg = reg ) then
-					return TRUE
-				end if
-			end if
-		end if
-	end select
-
-	'' longints..
-	if( vreg->vaux <> NULL ) then
-		if( vreg->vaux->typ = IR_VREGTYPE_REG ) then
-			if( vreg->vaux->reg = reg ) then
-				return TRUE
-			end if
-		end if
-	end if
-
+function hIsRegInVreg( byval vreg as IRVREG ptr, byval reg as integer ) as integer
+	if( (vreg = NULL) orelse (reg = INVALID) ) then return FALSE
+	dim as integer low, high
+	hOperandRegisters( *vreg, low, high )
+	return (reg = low) orelse (reg = high)
 end function
 
 '':::::
@@ -320,88 +237,83 @@ private function hGetIdxName _
 	dim as integer addone, mult
 	dim as zstring ptr rname
 
+	if( vreg = NULL ) then return NULL
 	sym = vreg->sym
 	vi  = vreg->vidx
 
 	if( sym = NULL ) then
-		'' no var or index?
-		if( vi = NULL ) then
-			return NULL
-		end if
-
+		if( vi = NULL ) then return NULL
 		iname = ""
-
 	else
 		iname = *symbGetMangledName( sym )
-		if( vi <> NULL ) then
-			iname += "+"
-		end if
+		if( vi = NULL ) then return @iname
+		iname += "+"
 	end if
 
 	rname = hGetRegName( vi->dtype, vi->reg )
-
 	iname += *rname
+	mult = vreg->mult
+	''
+	'' For x86 ASM, a multiplier/scaling factor can be given right
+	'' as part of the address/indexing expression. It can be a power
+	'' of two in the range 1..8, i.e. one of {1, 2, 4, 8}.
+	'' For example, we can optimize
+	''    imul eax, 4                     ; multiply index by array element size
+	''    mov dword ptr [ebp+eax], 0      ; store 0 into array element
+	'' to
+	''    mov dword ptr [ebp+eax*4], 0
+	''
+	'' Furthermore, we can support the multipliers 3, 5, 9 by
+	'' emitting x*2+x, x*4+x, x*8+x respectively (addone = TRUE).
+	'' This is only possible if the base offset is a constant (i.e.
+	'' a global symbol), for example:
+	''    [GLOBAL+eax*2+eax]
+	'' But if it's a register then it's not possible:
+	''    [ebp+eax*2+eax]    = illegal syntax
+	''
+	'' 6 and 7 cannot be supported, because this is illegal syntax:
+	''    [GLOBAL+eax*4+eax+eax]
+	''    [GLOBAL+eax*4+eax+eax+eax]
+	''
+	'' The GNU assembler does not only allow
+	''    [basereg + displacement + offsetreg*multiplier]
+	'' in various orders, but can also evaluate inline constant math
+	'' expressions, for example:
+	''    [basereg + offsetreg*multiplier + 10 + 10 + 10 + 10]
+	''  = [basereg + offsetreg*multiplier + 40]
+	'' This is also allowed:
+	''    [GLOBAL+eax*4+eax+10]
+	''  = [eax+eax*4+GLOBAL+10]
+	'' (in case we do addone and the vreg also has an offset)
 
-	if( vi <> NULL ) then
-		mult = vreg->mult
-		''
-		'' For x86 ASM, a multiplier/scaling factor can be given right
-		'' as part of the address/indexing expression. It can be a power
-		'' of two in the range 1..8, i.e. one of {1, 2, 4, 8}.
-		'' For example, we can optimize
-		''    imul eax, 4                     ; multiply index by array element size
-		''    mov dword ptr [ebp+eax], 0      ; store 0 into array element
-		'' to
-		''    mov dword ptr [ebp+eax*4], 0
-		''
-		'' Furthermore, we can support the multipliers 3, 5, 9 by
-		'' emitting x*2+x, x*4+x, x*8+x respectively (addone = TRUE).
-		'' This is only possible if the base offset is a constant (i.e.
-		'' a global symbol), for example:
-		''    [GLOBAL+eax*2+eax]
-		'' But if it's a register then it's not possible:
-		''    [ebp+eax*2+eax]    = illegal syntax
-		''
-		'' 6 and 7 cannot be supported, because this is illegal syntax:
-		''    [GLOBAL+eax*4+eax+eax]
-		''    [GLOBAL+eax*4+eax+eax+eax]
-		''
-		'' The GNU assembler does not only allow
-		''    [basereg + displacement + offsetreg*multiplier]
-		'' in various orders, but can also evaluate inline constant math
-		'' expressions, for example:
-		''    [basereg + offsetreg*multiplier + 10 + 10 + 10 + 10]
-		''  = [basereg + offsetreg*multiplier + 40]
-		'' This is also allowed:
-		''    [GLOBAL+eax*4+eax+10]
-		''  = [eax+eax*4+GLOBAL+10]
-		'' (in case we do addone and the vreg also has an offset)
+	const X86_LEA_MULTIPLIER_MAX = 9
+	const X86_LEA_UNSUPPORTED_MULTIPLIER_FIRST = 6
+	const X86_LEA_UNSUPPORTED_MULTIPLIER_LAST = 7
+	if( (mult < 1) orelse (mult > X86_LEA_MULTIPLIER_MAX) orelse _
+	    ((mult >= X86_LEA_UNSUPPORTED_MULTIPLIER_FIRST) andalso _
+	     (mult <= X86_LEA_UNSUPPORTED_MULTIPLIER_LAST)) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, "invalid x86 index scale" )
+		return NULL
+	end if
 
-		assert( (mult >= 1) and (mult <= 9) )
-		const X86_LEA_UNSUPPORTED_MULTIPLIER_FIRST = 6
-		const X86_LEA_UNSUPPORTED_MULTIPLIER_LAST = 7
-		assert( (mult <> X86_LEA_UNSUPPORTED_MULTIPLIER_FIRST) and _
-		        (mult <> X86_LEA_UNSUPPORTED_MULTIPLIER_LAST) )
+	if( mult > 1 ) then
+		addone = FALSE
+		select case mult
+		case 3, 5, X86_LEA_MULTIPLIER_MAX
+			mult -= 1
+			addone = TRUE
+		end select
 
-		if( mult > 1 ) then
-			addone = FALSE
-			select case mult
-			case 3, 5, 9
-				mult -= 1
-				addone = TRUE
-			end select
+		iname += "*"
+		iname += str( mult )
 
-			iname += "*"
-			iname += str( mult )
-
-			if( addone ) then
-				iname += "+"
-				iname += *rname
-			end if
+		if( addone ) then
+			iname += "+"
+			iname += *rname
 		end if
 	end if
 
-	function = @iname
+	return @iname
 
 end function
 
@@ -410,10 +322,10 @@ sub hPrepOperand _
 	( _
 		byval vreg as IRVREG ptr, _
 		byref operand as string, _
-		byval dtype as FB_DATATYPE = FB_DATATYPE_INVALID, _
-		byval ofs as integer = 0, _
-		byval isaux as integer = FALSE, _
-		byval addprefix as integer = TRUE _
+		byval dtype as FB_DATATYPE, _
+		byval ofs as integer, _
+		byval isaux as integer, _
+		byval addprefix as integer _
 	) static
 
 	if( vreg = NULL ) then
@@ -438,7 +350,7 @@ sub hPrepOperand _
 		end if
 		operand += "gs:" + *symbGetMangledName( vreg->sym ) + "@NTPOFF"
 		ofs += vreg->ofs
-		if( isaux ) then ofs += 4
+		if( isaux ) then ofs += X86_DWORD_BYTES
 		if( ofs > 0 ) then
 			operand += "+" + str( ofs )
 		elseif( ofs < 0 ) then
@@ -507,7 +419,7 @@ sub hPrepOperand _
 		'' offset
 		ofs += vreg->ofs
 		if( isaux ) then
-			ofs += 4
+			ofs += X86_DWORD_BYTES
 		end if
 
 		if( ofs > 0 ) then
@@ -829,23 +741,22 @@ private sub hEndRegTB
 end sub
 
 private function hGetGlobalTypeAlign( byval dtype as integer ) as integer
+	'' Align 128-bit objects to two target qwords, independent of the host ABI.
 	if( typeIsInteger128Scalar( dtype ) ) then
-		function = 16
+		return X86_QWORD_BYTES * 2
 	elseif( dtype = FB_DATATYPE_DOUBLE ) then
-		function = 8
+		return X86_QWORD_BYTES
 	else
-		function = 4
+		return X86_DWORD_BYTES
 	end if
 end function
 
 private function hGetGlobalVarAlign( byval sym as FBSYMBOL ptr ) as integer
-	if( symbIsRef( sym ) ) then
-		function = 4
-	else
-		dim as integer align = hGetGlobalTypeAlign( symbGetType( sym ) )
-		if( sym->var_.align > align ) then align = sym->var_.align
-		function = align
-	end if
+	if( sym = NULL ) then return 0
+	if( symbIsRef( sym ) ) then return X86_DWORD_BYTES
+	dim as integer align = hGetGlobalTypeAlign( symbGetType( sym ) )
+	if( sym->var_.align > align ) then align = sym->var_.align
+	return align
 end function
 
 '':::::
@@ -905,6 +816,10 @@ private sub hEmitVarConst _
 		byval s as FBSYMBOL ptr _
 	) static
 
+	if( s = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as string stext, stype, ostr
 	dim as integer dtype
 
@@ -1005,6 +920,10 @@ private sub hDeclVariable _
 	) static
 
 	'' literal?
+	if( s = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	if( symbGetIsLiteral( s ) ) then
 		select case symbGetType( s )
 		'' string? check if ever referenced
@@ -1054,24 +973,30 @@ private sub hClearLocals _
 	( _
 		byval bytestoclear as integer, _
 		byval baseoffset as integer _
-	) static
+	)
 
+	'' Small clears cost fewer instructions as straight-line stores.
+	const MAX_INLINE_QWORDS = 7
+	const MAX_INLINE_DWORDS = 6
 	dim as integer i
 	dim as string lname
 
-	if( bytestoclear = 0 ) then
-		exit sub
-	end if
+	'' The stack allocator supplies whole dwords, counted down from EBP.
+	if( bytestoclear <= 0 ) then exit sub
+	assert( (bytestoclear mod X86_DWORD_BYTES) = 0 )
 
 	if( env.clopt.cputype >= FB_CPUTYPE_686 ) then
-		if( cunsg(bytestoclear) \ 8 > 7 ) then
+		var qwords = bytestoclear \ X86_QWORD_BYTES
+		if( qwords > MAX_INLINE_QWORDS ) then
 
 			if( EMIT_REGISUSED( FB_DATACLASS_INTEGER, EMIT_REG_EDI ) = FALSE ) then
 				hPUSH( "edi" )
 			end if
 
-			outp( "lea edi, [ebp-" & baseoffset + bytestoclear & "]" )
-			outp( "mov ecx," & cunsg(bytestoclear) \ 8 )
+			'' MOVQ advances towards EBP. Leave the odd dword just below
+			'' the run of qwords, as in the unrolled sequence below.
+			outp( "lea edi, [ebp-" & baseoffset + qwords * X86_QWORD_BYTES & "]" )
+			outp( "mov ecx," & qwords )
 			outp( "pxor mm0, mm0" )
 			lname = *symbUniqueLabel( )
 			hLABEL( lname )
@@ -1085,30 +1010,31 @@ private sub hClearLocals _
 				hPOP( "edi" )
 			end if
 
-		elseif( cunsg(bytestoclear) \ 8 > 0 ) then
+		elseif( qwords > 0 ) then
 			outp( "pxor mm0, mm0" )
-			for i = cunsg(bytestoclear) \ 8 to 1 step -1
-				outp( "movq [ebp-" & ( i*8 ) & "], mm0" )
+			for i = qwords to 1 step -1
+				outp( "movq [ebp-" & baseoffset + i * X86_QWORD_BYTES & "], mm0" )
 			next
 			outp( "emms" )
 
 		end if
 
-		if( bytestoclear and 4 ) then
+		if( bytestoclear and X86_DWORD_BYTES ) then
 			outp( "mov dword ptr [ebp-" & baseoffset + bytestoclear & "], 0" )
 		end if
 
 		exit sub
 	end if
 
-	if( cunsg(bytestoclear) \ 4 > 6 ) then
+	var dwords = bytestoclear \ X86_DWORD_BYTES
+	if( dwords > MAX_INLINE_DWORDS ) then
 
 		if( EMIT_REGISUSED( FB_DATACLASS_INTEGER, EMIT_REG_EDI ) = FALSE ) then
 			hPUSH( "edi" )
 		end if
 
 		outp( "lea edi, [ebp-" & baseoffset + bytestoclear & "]" )
-		outp( "mov ecx," & cunsg(bytestoclear) \ 4 )
+		outp( "mov ecx," & dwords )
 		outp( "xor eax, eax" )
 		outp( "rep stosd" )
 
@@ -1117,8 +1043,8 @@ private sub hClearLocals _
 		end if
 
 	else
-		for i = cunsg(bytestoclear) \ 4 to 1 step -1
-			 outp( "mov dword ptr [ebp-" & baseoffset + ( i*4 ) & "], 0" )
+		for i = dwords to 1 step -1
+			 outp( "mov dword ptr [ebp-" & baseoffset + i * X86_DWORD_BYTES & "], 0" )
 		next
 	end if
 
@@ -1132,8 +1058,7 @@ private function hFrameBytesToAlloc _
 	) as integer static
 
 	dim as integer bytestoalloc, bytespushed = any
-	const STACK_DWORD_BYTES = 4
-	const STACK_DWORD_ALIGN_MASK = STACK_DWORD_BYTES - 1
+	const STACK_DWORD_ALIGN_MASK = X86_DWORD_BYTES - 1
 	const STACK_ALIGNMENT_BYTES = 16
 	const STACK_ALIGNMENT_MASK = STACK_ALIGNMENT_BYTES - 1
 
@@ -1146,13 +1071,13 @@ private function hFrameBytesToAlloc _
 		'EMIT_ARGSTART includes eip and ebp pushed to stack
 		bytespushed = EMIT_ARGSTART
 		if( EMIT_REGISUSED( FB_DATACLASS_INTEGER, EMIT_REG_EDI ) ) then
-		bytespushed += STACK_DWORD_BYTES
+		bytespushed += X86_DWORD_BYTES
 		end if
 		if( EMIT_REGISUSED( FB_DATACLASS_INTEGER, EMIT_REG_ESI ) ) then
-		bytespushed += STACK_DWORD_BYTES
+		bytespushed += X86_DWORD_BYTES
 		end if
 		if( EMIT_REGISUSED( FB_DATACLASS_INTEGER, EMIT_REG_EBX ) ) then
-		bytespushed += STACK_DWORD_BYTES
+		bytespushed += X86_DWORD_BYTES
 		end if
 
 		'' Ensure total size of locals + preserved registers (inc. eip) + padding is aligned.
@@ -1271,7 +1196,7 @@ private sub hCreateFrame _
 			if( bytestoalloc > 0 ) then
 				const WIN32_STACK_PAGE_BYTES = 4096
 
-				if( (env.clopt.target = FB_COMPTARGET_WIN32) and _
+				if( (env.clopt.target = FB_COMPTARGET_WIN32) andalso _
 				    (bytestoalloc >= WIN32_STACK_PAGE_BYTES) ) then
 					'' Windows commits stack pages on demand through a guard page.
 					'' Probe large frames before moving esp across that guard page.
@@ -1406,13 +1331,13 @@ private sub _emitJMPTB _
 
 	ASSERT_PROC_DECL( EMIT_JTBCB )
 
-	dim as string deflabelname, tb
+	if( (tbsym = NULL) orelse (deflabel = NULL) orelse (labelcount <= 0) orelse _
+	    (values1 = NULL) orelse (labels1 = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
-	deflabelname = *symbGetMangledName( deflabel )
-
-	assert( labelcount > 0 )
-
-	tb = *symbGetMangledName( tbsym )
+	dim as string tb = *symbGetMangledName( tbsym )
 
 	''
 	'' Emit entries for each value from 0 to span.
@@ -1432,12 +1357,10 @@ private sub _emitJMPTB _
 	outEx( tb + ":" + NEWLINE )
 
 	var i = 0
-	var value = 0
+	dim as ulongint value = 0
 	do
-		assert( i < labelcount )
-
 		dim as FBSYMBOL ptr label
-		if( value = values1[i] ) then
+		if( (i < labelcount) andalso (value = values1[i]) ) then
 			label = labels1[i]
 			i += 1
 		else
@@ -1485,6 +1408,7 @@ private sub _emitCALLPTR _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BRCCB )
+	EMIT_REQUIRE_OPERAND( svreg )
 
 	dim src as string
 	dim ostr as string
@@ -1517,7 +1441,7 @@ private sub _emitSTORECLONGDOUBLEST0 _
 
 	ASSERT_PROC_DECL( EMIT_STKCB )
 	dim as string pointer_value
-	dim as integer storage_size = 12
+	dim as integer storage_size = X86_QWORD_BYTES + X86_DWORD_BYTES
 
 	if( resultptr = NULL ) then
 		outp( "fstp st(0)" )
@@ -1545,13 +1469,13 @@ private sub _emitSTORECLONGDOUBLEST0 _
 	end select
 
 	'' x87 stores ten value bytes. Zero CLongDouble's target padding before storing.
-	for byte_offset as integer = 8 to storage_size - 1 step 4
-		if( byte_offset + 4 <= storage_size ) then
+	for byte_offset as integer = X86_QWORD_BYTES to storage_size - 1 step X86_DWORD_BYTES
+		if( byte_offset + X86_DWORD_BYTES <= storage_size ) then
 			outp( "mov dword ptr [eax+" + str( byte_offset ) + "], 0" )
 		end if
 	next
 
-	if( storage_size = 8 ) then
+	if( storage_size = X86_QWORD_BYTES ) then
 		outp( "fstp qword ptr [eax]" )
 	else
 		outp( "fstp tbyte ptr [eax]" )
@@ -1662,6 +1586,7 @@ private sub _emitRET _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( vreg )
 
 	dim ostr as string
 
@@ -1773,6 +1698,7 @@ private sub _emitSTORI2L _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERAND( svreg )
 
 	dim as string dst1, dst2, src1, ext, ostr
 	dim sdsize as integer
@@ -1798,7 +1724,7 @@ private sub _emitSTORI2L _
 	end if
 
 	''
-	if( sdsize < 4 ) then
+	if( sdsize < X86_DWORD_BYTES ) then
 		ext = *hGetRegName( FB_DATATYPE_INTEGER, svreg->reg )
 
 		if( typeIsSigned( svreg->dtype ) ) then
@@ -1844,6 +1770,7 @@ private sub _emitSTORF2L _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst
 	dim as string ostr
@@ -1867,6 +1794,7 @@ private sub _emitSTORI2I _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst, src
 	dim as integer ddsize, sdsize
@@ -1880,12 +1808,12 @@ private sub _emitSTORI2I _
 
 	if( ddsize = 1 ) then
 		if( svreg->typ = IR_VREGTYPE_IMM ) then
-			ddsize = 4
+			ddsize = X86_DWORD_BYTES
 		end if
 	end if
 
 	'' dst size = src size
-	if( (svreg->typ = IR_VREGTYPE_IMM) or (ddsize = sdsize) ) then
+	if( (svreg->typ = IR_VREGTYPE_IMM) orelse (ddsize = sdsize) ) then
 		ostr = "mov " + dst + COMMA + src
 		outp ostr
 	'' sizes are different..
@@ -1974,6 +1902,7 @@ private sub _emitSTORF2I _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst, src
 	dim as integer ddsize
@@ -2033,7 +1962,7 @@ private sub _emitSTORF2I _
 		'' unsigned.. try a bigger type
 		else
 			'' uint?
-			if( ddsize = 4 ) then
+			if( ddsize = X86_DWORD_BYTES ) then
 				outp "sub esp, 8"
 				outp "fistp qword ptr [esp]"
 				hPOP dst
@@ -2053,50 +1982,45 @@ private sub _emitSTORF2I _
 end sub
 
 '':::::
-private sub _emitSTORL2F _
-	( _
-		byval dvreg as IRVREG ptr, _
-		byval svreg as IRVREG ptr _
-	) static
-
-	ASSERT_PROC_DECL( EMIT_BOPCB )
+'' Convert a LONGINT to x87. Only a store pops the result to memory.
+private sub hEmitL2F( byref dvreg as IRVREG, byref svreg as IRVREG, byval storeResult as integer )
 
 	dim as string dst, src, aux
 	dim as string ostr
 
-	hPrepOperand( dvreg, dst )
-	hPrepOperand( svreg, src )
+	hPrepOperand( @dvreg, dst )
+	hPrepOperand( @svreg, src )
 
-	if( (svreg->typ = IR_VREGTYPE_REG) or (svreg->typ = IR_VREGTYPE_IMM) ) then
+	if( (svreg.typ = IR_VREGTYPE_REG) or (svreg.typ = IR_VREGTYPE_IMM) ) then
 
 		'' signed?
-		if( typeIsSigned( svreg->dtype ) ) then
+		if( typeIsSigned( svreg.dtype ) ) then
 
-			hPrepOperand64( svreg, src, aux )
+			hPrepOperand64( @svreg, src, aux )
 
 			hPUSH( aux )
 			hPUSH( src )
 
-			ostr = "fild " + dtypeTB(svreg->dtype).mname + " [esp]"
+			ostr = "fild " + dtypeTB(svreg.dtype).mname + " [esp]"
 			outp ostr
 
 			outp "add esp, 8"
 
 		'' unsigned..
 		else
-			hPrepOperand64( svreg, src, aux )
+			hPrepOperand64( @svreg, src, aux )
 			hPUSH aux
 			hPUSH src
 			outp "fild qword ptr [esp]"
 			outp "add esp, 8"
-			hULONG2DBL( svreg )
+			hULONG2DBL( @svreg )
 
 		end if
 
 	'' not a reg or imm
 	else
 		'' signed?
-		if( typeIsSigned( svreg->dtype ) ) then
+		if( typeIsSigned( svreg.dtype ) ) then
 			ostr = "fild " + src
 			outp ostr
 
@@ -2104,40 +2028,44 @@ private sub _emitSTORL2F _
 		else
 			ostr = "fild " + src
 			outp ostr
-			hULONG2DBL( svreg )
+			hULONG2DBL( @svreg )
 
 		end if
 	end if
 
-	ostr = "fstp " + dst
-	outp ostr
+	if( storeResult ) then outp "fstp " + dst
 
 end sub
 
-'':::::
-private sub _emitSTORI2F _
+private sub _emitSTORL2F _
 	( _
 		byval dvreg as IRVREG ptr, _
 		byval svreg as IRVREG ptr _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	hEmitL2F( *dvreg, *svreg, TRUE )
+end sub
+
+'':::::
+'' Convert a integer to x87. Only a store pops the result to memory.
+private sub hEmitI2F( byref dvreg as IRVREG, byref svreg as IRVREG, byval storeResult as integer )
 
 	dim as string dst, src
 	dim as integer sdsize
 	dim as string ostr
 
-	hPrepOperand( dvreg, dst )
-	hPrepOperand( svreg, src )
+	hPrepOperand( @dvreg, dst )
+	hPrepOperand( @svreg, src )
 
-	sdsize = typeGetSize( svreg->dtype )
+	sdsize = typeGetSize( svreg.dtype )
 
-	'' byte source? damn..
-	if( sdsize = 1 ) then
+	'' x87 has no byte-sized FILD operand. Extend before loading.
+	if( sdsize = sizeof( byte ) ) then
 		dim as string aux
 		dim as integer reg, isfree
 
-		reg = hFindRegNotInVreg( svreg )
+		reg = hFindRegNotInVreg( @svreg )
 
 		aux = *hGetRegName( FB_DATATYPE_INTEGER, reg )
 
@@ -2147,7 +2075,7 @@ private sub _emitSTORI2F _
 			hPUSH aux
 		end if
 
-		if( typeIsSigned( svreg->dtype ) ) then
+		if( typeIsSigned( svreg.dtype ) ) then
 			ostr = "movsx "
 		else
 			ostr = "movzx "
@@ -2163,26 +2091,25 @@ private sub _emitSTORI2F _
 			hPOP aux
 		end if
 
-		ostr = "fstp " + dst
-		outp ostr
+		if( storeResult ) then outp "fstp " + dst
 
 		exit sub
 	end if
 
 	''
-	if( (svreg->typ = IR_VREGTYPE_REG) or (svreg->typ = IR_VREGTYPE_IMM) ) then
+	if( (svreg.typ = IR_VREGTYPE_REG) or (svreg.typ = IR_VREGTYPE_IMM) ) then
 
 		'' signed?
-		if( typeIsSigned( svreg->dtype ) ) then
+		if( typeIsSigned( svreg.dtype ) ) then
 
 			'' not an integer? make it
-			if( (svreg->typ = IR_VREGTYPE_REG) and (sdsize < 4) ) then
-				src = *hGetRegName( FB_DATATYPE_INTEGER, svreg->reg )
+			if( (svreg.typ = IR_VREGTYPE_REG) andalso (sdsize < X86_DWORD_BYTES) ) then
+				src = *hGetRegName( FB_DATATYPE_INTEGER, svreg.reg )
 			end if
 
 			hPUSH src
 
-			ostr = "fild " + dtypeTB(svreg->dtype).mname + " [esp]"
+			ostr = "fild " + dtypeTB(svreg.dtype).mname + " [esp]"
 			outp ostr
 
 			outp "add esp, 4"
@@ -2191,7 +2118,7 @@ private sub _emitSTORI2F _
 		else
 
 			'' uint..
-			if( sdsize = 4 ) then
+			if( sdsize = X86_DWORD_BYTES ) then
 				hPUSH "0"
 				hPUSH src
 				outp "fild qword ptr [esp]"
@@ -2199,14 +2126,14 @@ private sub _emitSTORI2F _
 
 			'' ushort..
 			else
-				if( svreg->typ <> IR_VREGTYPE_IMM ) then
+				if( svreg.typ <> IR_VREGTYPE_IMM ) then
 					hPUSH "0"
 				end if
 
 				hPUSH src
 				outp "fild dword ptr [esp]"
 
-				if( svreg->typ <> IR_VREGTYPE_IMM ) then
+				if( svreg.typ <> IR_VREGTYPE_IMM ) then
 					outp "add esp, 6"
 				else
 					outp "add esp, 4"
@@ -2219,14 +2146,14 @@ private sub _emitSTORI2F _
 	else
 
 		'' signed?
-		if( typeIsSigned( svreg->dtype ) ) then
+		if( typeIsSigned( svreg.dtype ) ) then
 			ostr = "fild " + src
 			outp ostr
 
 		'' unsigned, try a bigger type..
 		else
 			'' uint..
-			if( sdsize = 4 ) then
+			if( sdsize = X86_DWORD_BYTES ) then
 				hPUSH "0"
 				hPUSH src
 				outp "fild qword ptr [esp]"
@@ -2243,9 +2170,18 @@ private sub _emitSTORI2F _
 		end if
 	end if
 
-	ostr = "fstp " + dst
-	outp ostr
+	if( storeResult ) then outp "fstp " + dst
 
+end sub
+
+private sub _emitSTORI2F _
+	( _
+		byval dvreg as IRVREG ptr, _
+		byval svreg as IRVREG ptr _
+	) static
+
+	ASSERT_PROC_DECL( EMIT_BOPCB )
+	hEmitI2F( *dvreg, *svreg, TRUE )
 end sub
 
 '':::::
@@ -2256,6 +2192,7 @@ private sub _emitSTORF2F _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst, src
 	dim as integer ddsize, sdsize
@@ -2280,12 +2217,12 @@ private sub _emitSTORF2F _
 			ostr = "push " + src
 			outp ostr
 
-			if( sdsize > 4 ) then
-				hPrepOperand( svreg, src, FB_DATATYPE_INTEGER, 4 )
+			if( sdsize > X86_DWORD_BYTES ) then
+				hPrepOperand( svreg, src, FB_DATATYPE_INTEGER, X86_DWORD_BYTES )
 				ostr = "push " + src
 				outp ostr
 
-				hPrepOperand( dvreg, dst, FB_DATATYPE_INTEGER, 4 )
+				hPrepOperand( dvreg, dst, FB_DATATYPE_INTEGER, X86_DWORD_BYTES )
 				ostr = "pop " + dst
 				outp ostr
 			end if
@@ -2341,6 +2278,7 @@ private sub _emitLOADI2L _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERAND( svreg )
 
 	dim as string dst1, dst2, src1
 	dim as integer sdsize
@@ -2369,7 +2307,7 @@ private sub _emitLOADI2L _
 	''
 	if( typeIsSigned( svreg->dtype ) ) then
 
-		if( sdsize < 4 ) then
+		if( sdsize < X86_DWORD_BYTES ) then
 			ostr = "movsx " + dst1 + COMMA + src1
 			outp ostr
 		else
@@ -2383,7 +2321,7 @@ private sub _emitLOADI2L _
 
 	else
 
-		if( sdsize < 4 ) then
+		if( sdsize < X86_DWORD_BYTES ) then
 			ostr = "movzx " + dst1 + COMMA + src1
 			outp ostr
 		else
@@ -2404,6 +2342,7 @@ private sub _emitLOADF2L _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst, src, aux
 	dim as string ostr
@@ -2494,6 +2433,7 @@ private sub _emitLOADI2I _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst, src
 	dim as integer ddsize, sdsize
@@ -2507,12 +2447,12 @@ private sub _emitLOADI2I _
 
 	if( ddsize = 1 ) then
 		if( svreg->typ = IR_VREGTYPE_IMM ) then
-			ddsize = 4
+			ddsize = X86_DWORD_BYTES
 		end if
 	end if
 
 	'' dst size = src size
-	if( (svreg->typ = IR_VREGTYPE_IMM) or (ddsize = sdsize) ) then
+	if( (svreg->typ = IR_VREGTYPE_IMM) orelse (ddsize = sdsize) ) then
 		ostr = "mov " + dst + COMMA + src
 		outp ostr
 	else
@@ -2586,6 +2526,7 @@ private sub _emitLOADF2I _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst, src
 	dim as integer ddsize
@@ -2651,7 +2592,7 @@ private sub _emitLOADF2I _
 			outp ostr
 
 			'' not an integer? make it
-			if( ddsize < 4 ) then
+			if( ddsize < X86_DWORD_BYTES ) then
 				dst = *hGetRegName( FB_DATATYPE_INTEGER, dvreg->reg )
 			end if
 
@@ -2661,7 +2602,7 @@ private sub _emitLOADF2I _
 		else
 
 			'' uint?
-			if( ddsize = 4 ) then
+			if( ddsize = X86_DWORD_BYTES ) then
 				outp "sub esp, 8"
 				outp "fistp qword ptr [esp]"
 				hPOP dst
@@ -2689,58 +2630,7 @@ private sub _emitLOADL2F _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
-
-	dim as string dst, src, aux
-	dim as string ostr
-
-	hPrepOperand( dvreg, dst )
-	hPrepOperand( svreg, src )
-
-	if( (svreg->typ = IR_VREGTYPE_REG) or (svreg->typ = IR_VREGTYPE_IMM) ) then
-
-		'' signed?
-		if( typeIsSigned( svreg->dtype ) ) then
-
-			hPrepOperand64( svreg, src, aux )
-
-			hPUSH( aux )
-			hPUSH( src )
-
-			ostr = "fild " + dtypeTB(svreg->dtype).mname + " [esp]"
-			outp ostr
-
-			outp "add esp, 8"
-
-		'' unsigned, try a bigger type..
-		else
-
-			hPrepOperand64( svreg, src, aux )
-			hPUSH aux
-			hPUSH src
-			outp "fild qword ptr [esp]"
-			outp "add esp, 8"
-			hULONG2DBL( svreg )
-
-		end if
-
-	'' not a reg or imm
-	else
-
-		'' signed?
-		if( typeIsSigned( svreg->dtype ) ) then
-			ostr = "fild " + src
-			outp ostr
-
-		'' unsigned, try a bigger type..
-		else
-			ostr = "fild " + src
-			outp ostr
-			hULONG2DBL( svreg )
-
-		end if
-
-	end if
-
+	hEmitL2F( *dvreg, *svreg, FALSE )
 end sub
 
 '':::::
@@ -2751,124 +2641,7 @@ private sub _emitLOADI2F _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
-
-	dim as string dst, src
-	dim as integer sdsize
-	dim as string ostr
-
-	hPrepOperand( dvreg, dst )
-	hPrepOperand( svreg, src )
-
-	sdsize = typeGetSize( svreg->dtype )
-
-	'' byte source? damn..
-	if( sdsize = 1 ) then
-		dim as string aux
-		dim as integer isfree, reg
-
-		reg = hFindRegNotInVreg( svreg )
-
-		aux = *hGetRegName( FB_DATATYPE_INTEGER, reg )
-
-		isfree = hIsRegFree( FB_DATACLASS_INTEGER, reg )
-
-		if( isfree = FALSE ) then
-			hPUSH aux
-		end if
-
-		if( typeIsSigned( svreg->dtype ) ) then
-			ostr = "movsx " + aux + COMMA + src
-			outp ostr
-		else
-			ostr = "movzx " + aux + COMMA + src
-			outp ostr
-		end if
-
-		hPUSH aux
-		outp "fild dword ptr [esp]"
-		outp "add esp, 4"
-
-		if( isfree = FALSE ) then
-			hPOP aux
-		end if
-
-		exit sub
-	end if
-
-	''
-	if( (svreg->typ = IR_VREGTYPE_REG) or (svreg->typ = IR_VREGTYPE_IMM) ) then
-
-		'' signed?
-		if( typeIsSigned( svreg->dtype ) ) then
-
-			'' not an integer? make it
-			if( (svreg->typ = IR_VREGTYPE_REG) and (sdsize < 4) ) then
-				src = *hGetRegName( FB_DATATYPE_INTEGER, svreg->reg )
-			end if
-
-			hPUSH src
-
-			ostr = "fild " + dtypeTB(svreg->dtype).mname + " [esp]"
-			outp ostr
-
-			outp "add esp, 4"
-
-		'' unsigned, try a bigger type..
-		else
-
-			'' uint?
-			if( sdsize = 4 ) then
-				hPUSH "0"
-				hPUSH src
-				outp "fild qword ptr [esp]"
-				outp "add esp, 8"
-
-			'' ushort..
-			else
-				if( svreg->typ <> IR_VREGTYPE_IMM ) then
-					hPUSH "0"
-				end if
-
-				hPUSH src
-				outp "fild dword ptr [esp]"
-
-				if( svreg->typ <> IR_VREGTYPE_IMM ) then
-					outp "add esp, 6"
-				else
-					outp "add esp, 4"
-				end if
-			end if
-
-		end if
-
-	'' not a reg or imm
-	else
-
-		'' signed?
-		if( typeIsSigned( svreg->dtype ) ) then
-			ostr = "fild " + src
-			outp ostr
-
-		'' unsigned, try a bigger type..
-		else
-			'' uint..
-			if( sdsize = 4 ) then
-				hPUSH "0"
-				hPUSH src
-				outp "fild qword ptr [esp]"
-				outp "add esp, 8"
-
-			'' ushort..
-			else
-				hPUSH "0"
-				hPUSH src
-				outp "fild dword ptr [esp]"
-				outp "add esp, 6"
-			end if
-		end if
-
-	end if
-
+	hEmitI2F( *dvreg, *svreg, FALSE )
 end sub
 
 '':::::
@@ -2924,6 +2697,7 @@ private sub _emitMOVI _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst, src, ostr
 
@@ -2986,6 +2760,7 @@ private sub _emitADDI _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERAND( svreg )
 
 	dim dst as string, src as string
 	dim doinc as integer, dodec as integer
@@ -3026,6 +2801,7 @@ private sub _emitADDF _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERAND( svreg )
 
 	dim src as string
 	dim ostr as string
@@ -3080,6 +2856,7 @@ private sub _emitSUBI _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERAND( svreg )
 
 	dim dst as string, src as string
 	dim doinc as integer, dodec as integer
@@ -3120,6 +2897,7 @@ private sub _emitSUBF _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERAND( svreg )
 
 	dim src as string
 	dim doinc as integer, dodec as integer
@@ -3151,6 +2929,7 @@ private sub _emitMULL _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim dst1 as string, dst2 as string, src1 as string, src2 as string
 	dim iseaxfree as integer, isedxfree as integer
@@ -3267,6 +3046,7 @@ private sub _emitMULI _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim reg as integer, isfree as integer, rname as string
 	dim ostr as string
@@ -3310,6 +3090,7 @@ private sub _emitMULF _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERAND( svreg )
 
 	dim src as string
 	dim ostr as string
@@ -3340,6 +3121,7 @@ private sub _emitDIVF _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERAND( svreg )
 
 	dim src as string
 	dim ostr as string
@@ -3363,13 +3145,8 @@ private sub _emitDIVF _
 end sub
 
 '':::::
-private sub _emitDIVI _
-	( _
-		byval dvreg as IRVREG ptr, _
-		byval svreg as IRVREG ptr _
-	) static
-
-	ASSERT_PROC_DECL( EMIT_BOPCB )
+'' Division and modulus require the same fixed registers and spills.
+private sub hEmitIntegerDivision( byref dvreg as IRVREG, byref svreg as IRVREG, byval remainder as integer )
 
 	dim as string dst, src
 	dim as integer ecxtrashed
@@ -3379,10 +3156,10 @@ private sub _emitDIVI _
 	dim as string eax, ecx, edx
 	dim as string ostr
 
-	hPrepOperand( dvreg, dst )
-	hPrepOperand( svreg, src )
+	hPrepOperand( @dvreg, dst )
+	hPrepOperand( @svreg, src )
 
-	if( typeGetSize( dvreg->dtype ) = 4 ) then
+	if( typeGetSize( dvreg.dtype ) = X86_DWORD_BYTES ) then
 		eax = "eax"
 		ecx = "ecx"
 		edx = "edx"
@@ -3398,18 +3175,18 @@ private sub _emitDIVI _
 	ecxfree = hIsRegFree( FB_DATACLASS_INTEGER, EMIT_REG_ECX )
 	edxfree = hIsRegFree( FB_DATACLASS_INTEGER, EMIT_REG_EDX )
 
-	eaxinsource = hIsRegInVreg( svreg, EMIT_REG_EAX )
-	edxinsource = hIsRegInVreg( svreg, EMIT_REG_EDX )
-	eaxindest = hIsRegInVreg( dvreg, EMIT_REG_EAX )
-	edxindest = hIsRegInVreg( dvreg, EMIT_REG_EDX )
-	ecxindest = hIsRegInVreg( dvreg, EMIT_REG_ECX )
+	eaxinsource = hIsRegInVreg( @svreg, EMIT_REG_EAX )
+	edxinsource = hIsRegInVreg( @svreg, EMIT_REG_EDX )
+	eaxindest = hIsRegInVreg( @dvreg, EMIT_REG_EAX )
+	edxindest = hIsRegInVreg( @dvreg, EMIT_REG_EDX )
+	ecxindest = hIsRegInVreg( @dvreg, EMIT_REG_ECX )
 
-	if( (eaxinsource) or (edxinsource) or (svreg->typ = IR_VREGTYPE_IMM) ) then
+	if( (eaxinsource) or (edxinsource) or (svreg.typ = IR_VREGTYPE_IMM) ) then
 		ecxtrashed = TRUE
 		if( ecxindest ) then
 			hPUSH( "ecx" )
-			if( dvreg->typ <> IR_VREGTYPE_REG ) then
-				hPrepOperand( dvreg, ostr, FB_DATATYPE_INTEGER )
+			if( dvreg.typ <> IR_VREGTYPE_REG ) then
+				hPrepOperand( @dvreg, ostr, FB_DATATYPE_INTEGER )
 				hPUSH( ostr )
 			end if
 		elseif( ecxfree = FALSE ) then
@@ -3434,22 +3211,22 @@ private sub _emitDIVI _
 		end if
 
 	else
-		if( dvreg->typ <> IR_VREGTYPE_REG ) then
+		if( dvreg.typ <> IR_VREGTYPE_REG ) then
 			hPUSH "eax"
 			hMOV eax, dst
 		end if
 	end if
 
 	if( edxindest ) then
-		if( dvreg->typ <> IR_VREGTYPE_REG ) then
+		if( dvreg.typ <> IR_VREGTYPE_REG ) then
 			hPUSH "edx"
 		end if
 	elseif( edxfree = FALSE ) then
 		hPUSH "edx"
 	end if
 
-	if( typeIsSigned( dvreg->dtype ) ) then
-		if( typeGetSize( dvreg->dtype ) = 4 ) then
+	if( typeIsSigned( dvreg.dtype ) ) then
+		if( typeGetSize( dvreg.dtype ) = X86_DWORD_BYTES ) then
 			outp "cdq"
 		else
 			outp "cwd"
@@ -3466,8 +3243,12 @@ private sub _emitDIVI _
 		outp ostr
 	end if
 
+	'' DIV and IDIV leave the quotient in AX/EAX and the remainder
+	'' in DX/EDX. Select the result before restoring the saved registers.
+	if( remainder ) then hMOV eax, edx
+
 	if( edxindest ) then
-		if( dvreg->typ <> IR_VREGTYPE_REG ) then
+		if( dvreg.typ <> IR_VREGTYPE_REG ) then
 			hPOP "edx"
 		end if
 	elseif( edxfree = FALSE ) then
@@ -3476,7 +3257,7 @@ private sub _emitDIVI _
 
 	if( eaxindest = FALSE ) then
 		if( ecxindest and ecxtrashed ) then
-			if( dvreg->typ <> IR_VREGTYPE_REG ) then
+			if( dvreg.typ <> IR_VREGTYPE_REG ) then
 				if( eaxfree = FALSE ) then
 					hPOP "ecx"                  '' ecx= tos (eax)
 					outp "xchg ecx, [esp]"      '' tos= ecx; ecx= dst
@@ -3493,8 +3274,8 @@ private sub _emitDIVI _
 		end if
 
 	else
-		if( dvreg->typ <> IR_VREGTYPE_REG ) then
-			if( (ecxfree = FALSE) and (ecxtrashed = FALSE) ) then
+		if( dvreg.typ <> IR_VREGTYPE_REG ) then
+			if( (ecxfree = FALSE) andalso (ecxtrashed = FALSE) ) then
 				outp "xchg ecx, [esp]"          '' tos= ecx; ecx= dst
 				outp "xchg ecx, eax"            '' ecx= res; eax= dst
 			else
@@ -3504,18 +3285,28 @@ private sub _emitDIVI _
 
 			hMOV dst, ecx                   '' [eax+...] = ecx
 
-			if( (ecxfree = FALSE) and (ecxtrashed = FALSE) ) then
+			if( (ecxfree = FALSE) andalso (ecxtrashed = FALSE) ) then
 				hPOP "ecx"
 			end if
 		end if
 	end if
 
 	if( ecxtrashed ) then
-		if( (ecxfree = FALSE) and (ecxindest = FALSE) ) then
+		if( (ecxfree = FALSE) andalso (ecxindest = FALSE) ) then
 			hPOP "ecx"
 		end if
 	end if
 
+end sub
+
+private sub _emitDIVI _
+	( _
+		byval dvreg as IRVREG ptr, _
+		byval svreg as IRVREG ptr _
+	) static
+
+	ASSERT_PROC_DECL( EMIT_BOPCB )
+	hEmitIntegerDivision( *dvreg, *svreg, FALSE )
 end sub
 
 '':::::
@@ -3526,154 +3317,7 @@ private sub _emitMODI _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
-
-	dim as string dst, src
-	dim as integer ecxtrashed
-	dim as integer eaxfree, ecxfree, edxfree
-	dim as integer eaxindest, ecxindest, edxindest
-	dim as integer eaxinsource, edxinsource
-	dim as string eax, ecx, edx
-	dim as string ostr
-
-	hPrepOperand( dvreg, dst )
-	hPrepOperand( svreg, src )
-
-	if( typeGetSize( dvreg->dtype ) = 4 ) then
-		eax = "eax"
-		ecx = "ecx"
-		edx = "edx"
-	else
-		eax = "ax"
-		ecx = "cx"
-		edx = "dx"
-	end if
-
-	ecxtrashed = FALSE
-
-	eaxfree = hIsRegFree( FB_DATACLASS_INTEGER, EMIT_REG_EAX )
-	ecxfree = hIsRegFree( FB_DATACLASS_INTEGER, EMIT_REG_ECX )
-	edxfree = hIsRegFree( FB_DATACLASS_INTEGER, EMIT_REG_EDX )
-
-	eaxinsource = hIsRegInVreg( svreg, EMIT_REG_EAX )
-	edxinsource = hIsRegInVreg( svreg, EMIT_REG_EDX )
-	eaxindest = hIsRegInVreg( dvreg, EMIT_REG_EAX )
-	edxindest = hIsRegInVreg( dvreg, EMIT_REG_EDX )
-	ecxindest = hIsRegInVreg( dvreg, EMIT_REG_ECX )
-
-	if( (eaxinsource) or (edxinsource) or (svreg->typ = IR_VREGTYPE_IMM) ) then
-		ecxtrashed = TRUE
-		if( ecxindest ) then
-			hPUSH( "ecx" )
-			if( dvreg->typ <> IR_VREGTYPE_REG ) then
-				hPrepOperand( dvreg, ostr, FB_DATATYPE_INTEGER )
-				hPUSH( ostr )
-			end if
-		elseif( ecxfree = FALSE ) then
-			hPUSH( "ecx" )
-		end if
-		hMOV( ecx, src )
-		src = ecx
-	end if
-
-	if( eaxindest = FALSE ) then
-		if( (ecxindest) and (ecxtrashed) ) then
-			if( eaxfree = FALSE ) then
-				outp "xchg eax, [esp]"
-			else
-				hPOP "eax"
-			end if
-		else
-			if( eaxfree = FALSE ) then
-				hPUSH "eax"
-			end if
-			hMOV eax, dst
-		end if
-
-	else
-		if( dvreg->typ <> IR_VREGTYPE_REG ) then
-			hPUSH "eax"
-			hMOV eax, dst
-		end if
-	end if
-
-	if( edxindest ) then
-		if( dvreg->typ <> IR_VREGTYPE_REG ) then
-			hPUSH "edx"
-		end if
-	elseif( edxfree = FALSE ) then
-		hPUSH "edx"
-	end if
-
-	if( typeIsSigned( dvreg->dtype ) ) then
-		if( typeGetSize( dvreg->dtype ) = 4 ) then
-			outp "cdq"
-		else
-			outp "cwd"
-		end if
-
-		ostr = "idiv " + src
-		outp ostr
-
-	else
-		ostr = "xor " + edx + ", " + edx
-		outp ostr
-
-		ostr = "div " + src
-		outp ostr
-	end if
-
-	hMOV eax, edx
-
-	if( edxindest ) then
-		if( dvreg->typ <> IR_VREGTYPE_REG ) then
-			hPOP "edx"
-		end if
-	elseif( edxfree = FALSE ) then
-		hPOP "edx"
-	end if
-
-	if( eaxindest = FALSE ) then
-		if( ecxindest and ecxtrashed ) then
-			if( dvreg->typ <> IR_VREGTYPE_REG ) then
-				if( eaxfree = FALSE ) then
-					hPOP "ecx"                  '' ecx= tos (eax)
-					outp "xchg ecx, [esp]"      '' tos= ecx; ecx= dst
-				else
-					hPOP "ecx"                  '' ecx= tos (ecx)
-				end if
-			end if
-		end if
-
-		hMOV dst, eax
-
-		if( eaxfree = FALSE ) then
-			hPOP "eax"
-		end if
-
-	else
-		if( dvreg->typ <> IR_VREGTYPE_REG ) then
-			if( (ecxfree = FALSE) and (ecxtrashed = FALSE) ) then
-				outp "xchg ecx, [esp]"          '' tos= ecx; ecx= dst
-				outp "xchg ecx, eax"            '' ecx= res; eax= dst
-			else
-				hMOV "ecx", "eax"           '' ecx= eax
-				hPOP "eax"                  '' restore eax
-			end if
-
-			hMOV dst, ecx                   '' [eax+...] = ecx
-
-			if( (ecxfree = FALSE) and (ecxtrashed = FALSE) ) then
-				hPOP "ecx"
-			end if
-		end if
-	end if
-
-	if( ecxtrashed ) then
-		if( (ecxfree = FALSE) and (ecxindest = FALSE) ) then
-			hPOP "ecx"
-		end if
-	end if
-
+	hEmitIntegerDivision( *dvreg, *svreg, TRUE )
 end sub
 
 '':::::
@@ -3691,10 +3335,17 @@ private sub hShiftLImmediate _
 		byref mnemonic64 as string _
 	) static
 
+	'' The shift is split between the two registers holding a 64-bit value.
+	const HALF_BITS = 32
+	const FULL_BITS = HALF_BITS * 2
+	if( (dvreg = NULL) orelse (svreg = NULL) orelse (av = NULL) orelse (bv = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as integer tmpreg, tmpisfree
 	dim as string tmpregname
 
-	if( svreg->value.i >= 64 ) then
+	if( svreg->value.i >= FULL_BITS ) then
 		'' zero both result halves
 		if( bv->typ = IR_VREGTYPE_REG ) then
 			outp "xor " + b + ", " + b
@@ -3707,7 +3358,7 @@ private sub hShiftLImmediate _
 		else
 			outp "mov " + a + ", 0"
 		end if
-	elseif( svreg->value.i >= 32 ) then
+	elseif( svreg->value.i >= HALF_BITS ) then
 		tmpisfree = TRUE
 		if( (bv->typ = IR_VREGTYPE_REG) or (av->typ = IR_VREGTYPE_REG) ) then
 			'' a or b is a reg
@@ -3737,8 +3388,8 @@ private sub hShiftLImmediate _
 			outp "mov " + b + ", 0"
 		end if
 
-		if( svreg->value.i > 32 ) then
-			src = str( svreg->value.i - 32 )
+		if( svreg->value.i > HALF_BITS ) then
+			src = str( svreg->value.i - HALF_BITS )
 			outp mnemonic32 + a + ", " + src
 		end if
 
@@ -3790,6 +3441,7 @@ private sub hSHIFTL _
 		byval svreg as IRVREG ptr _
 	) static
 
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 	dim as string dst1, dst2, src, label, mnemonic32, mnemonic64
 	dim as string a, b
 	dim as IRVREG ptr av, bv
@@ -3850,7 +3502,7 @@ private sub hSHIFTL _
 
 		if( (svreg->typ <> IR_VREGTYPE_REG) or (svreg->reg <> EMIT_REG_ECX) ) then
 			'' handle src < dword
-			if( typeGetSize( svreg->dtype ) <> 4 ) then
+			if( typeGetSize( svreg->dtype ) <> X86_DWORD_BYTES ) then
 				'' if it's not a reg, the right size was already set at the hPrepOperand() above
 				if( svreg->typ = IR_VREGTYPE_REG ) then
 					src = *hGetRegName( FB_DATATYPE_INTEGER, svreg->reg )
@@ -3891,9 +3543,9 @@ private sub hSHIFTL _
 		'' load dst2 to edx
 		if( edxindest ) then
 			if( dvreg->typ <> IR_VREGTYPE_REG ) then
-				outp "xchg edx, [esp+" + str( ofs+4 ) + "]"
+				outp "xchg edx, [esp+" + str( ofs + X86_DWORD_BYTES ) + "]"
 			else
-				outp "mov edx, [esp+" + str( ofs+4 ) + "]"
+				outp "mov edx, [esp+" + str( ofs + X86_DWORD_BYTES ) + "]"
 			end if
 		else
 			if( isedxfree = FALSE ) then
@@ -3976,6 +3628,7 @@ private sub hSHIFTI _
 		byval svreg as IRVREG ptr _
 	) static
 
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 	dim eaxpreserved as integer, ecxpreserved as integer
 	dim eaxfree as integer, ecxfree as integer
 	dim reg as integer
@@ -4031,7 +3684,7 @@ private sub hSHIFTI _
 			end if
 
 		'' ecx not free?
-		elseif( (reg <> EMIT_REG_ECX) and (ecxfree = FALSE) ) then
+		elseif( (reg <> EMIT_REG_ECX) andalso (ecxfree = FALSE) ) then
 			ecxpreserved = TRUE
 			hPUSH "ecx"
 		end if
@@ -4308,6 +3961,7 @@ private sub _emitEQVI _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim dst as string, src as string
 	dim ostr as string
@@ -4364,6 +4018,7 @@ private sub _emitIMPI _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim dst as string, src as string
 	dim ostr as string
@@ -4391,6 +4046,7 @@ private sub _emitATN2 _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERAND( svreg )
 
 	dim src as string
 	dim ostr as string
@@ -4415,6 +4071,7 @@ private sub _emitPOW _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERAND( svreg )
 
 	dim src as string
 	dim ostr as string
@@ -4695,6 +4352,10 @@ private sub hCMPF_emit_setcc _
 		byref rname8hi as string _
 	)
 
+	if( recipe = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as string ostr
 
 	if( recipe->parity_false ) then
@@ -4725,6 +4386,10 @@ sub hCMPF_jxx _
 		byref lname as string _
 	) static
 
+	if( recipe = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as string ostr, isnanlabel
 
 	if( recipe->parity_false ) then
@@ -4750,6 +4415,10 @@ sub hCMPF_set _
 		byref lname as string _
 	) static
 
+	if( (rvreg = NULL) orelse (recipe = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as string rname, rname8, rname8hi, ostr, isnanlabel
 	dim as integer isedxfree, use_aux_reg
 
@@ -4952,6 +4621,10 @@ private sub hCMPF _
 		byval recipe as CMPF_RECIPE ptr _
 	) static
 
+	if( (dvreg = NULL) orelse (svreg = NULL) orelse (recipe = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as string dst, src, ostr, lname
 	dim as integer iseaxfree
 
@@ -5521,6 +5194,7 @@ private sub _emitNOTI _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim dst as string
 	dim ostr as string
@@ -5591,6 +5265,7 @@ private sub _emitABSI _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim dst as string
 	dim reg as integer, isfree as integer, rname as string, bits as integer
@@ -6059,6 +5734,7 @@ end sub
 private sub _emitCONVFD2FS( byval dvreg as IRVREG ptr )
 
 	ASSERT_PROC_DECL( EMIT_UOPCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	assert( dvreg->typ = IR_VREGTYPE_REG )
 	assert( dvreg->regFamily = IR_REG_FPU_STACK )
@@ -6097,6 +5773,7 @@ end sub
 private sub _emitSTACKALIGN( byval vreg as IRVREG ptr, byval unused as integer )
 
 	ASSERT_PROC_DECL( EMIT_STKCB )
+	EMIT_REQUIRE_OPERAND( vreg )
 
 	if( vreg->value.i > 0 ) then
 		outp( "sub esp, " + str( vreg->value.i ) )
@@ -6130,6 +5807,7 @@ end sub
 private sub _emitPUSHI( byval svreg as IRVREG ptr, byval unused as integer )
 
 	ASSERT_PROC_DECL( EMIT_STKCB )
+	EMIT_REQUIRE_OPERAND( svreg )
 
 	dim as string src, tmp32
 	dim as integer sdsize = any, tmpreg = any, istmpfree = any
@@ -6143,7 +5821,7 @@ private sub _emitPUSHI( byval svreg as IRVREG ptr, byval unused as integer )
 
 	select case( svreg->typ )
 	case IR_VREGTYPE_REG
-		if( sdsize < 4 ) then
+		if( sdsize < X86_DWORD_BYTES ) then
 			'' Use eax instead of al etc., this can pull in "random"
 			'' values from the unused part of the register,
 			'' but should be ok.
@@ -6155,7 +5833,7 @@ private sub _emitPUSHI( byval svreg as IRVREG ptr, byval unused as integer )
 		outp( "push " + src )
 
 	case else
-		if( sdsize < 4 ) then
+		if( sdsize < X86_DWORD_BYTES ) then
 			'' Load into 4-byte reg first - it's not safe to assume
 			'' we can just use DWORD PTR instead of BYTE PTR or
 			'' WORD PTR (possible buffer overrun).
@@ -6186,7 +5864,7 @@ private sub _emitPUSHI( byval svreg as IRVREG ptr, byval unused as integer )
 				hPOP( tmp32 )
 			end if
 		else
-			assert( sdsize = 4 )
+			assert( sdsize = X86_DWORD_BYTES )
 			outp( "push " + src )
 		end if
 	end select
@@ -6201,6 +5879,7 @@ private sub _emitPUSHF _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_STKCB )
+	EMIT_REQUIRE_OPERAND( svreg )
 
 	dim src as string, sdsize as integer
 	dim ostr as string
@@ -6238,8 +5917,6 @@ private sub _emitPUSHUDT( byval svreg as IRVREG ptr, byval sdsize as integer )
 
 	dim as string src, tmp32, tmp16
 	dim as integer ofs = any, tmpreg = any, istmpfree = any, remainder = any
-	const STACK_DWORD_BYTES = 4
-	const STACK_WORD_BYTES = 2
 	const BYTE_BITS = 8
 	const UDT_PUSH_THREE_BYTE_REMAINDER = 3
 	const UDT_PUSH_TWO_BYTE_REMAINDER = 2
@@ -6272,7 +5949,7 @@ private sub _emitPUSHUDT( byval svreg as IRVREG ptr, byval sdsize as integer )
 
 	'' Push remainder (last 1/2/3 bytes of the struct, located in memory
 	'' at src + length - N)
-	remainder = sdsize and (STACK_DWORD_BYTES - 1)
+	remainder = sdsize and (X86_DWORD_BYTES - 1)
 	if( remainder > 0 ) then
 		'' Load into 4-byte reg first - it's not safe to assume
 		'' we can just use DWORD PTR instead of BYTE PTR or
@@ -6307,7 +5984,7 @@ private sub _emitPUSHUDT( byval svreg as IRVREG ptr, byval sdsize as integer )
 
 			'' 2. shl
 			''        &h00330000 <- &h00000033 shl 16
-			outp( "shl " + tmp32 + ", " + str( STACK_WORD_BYTES * BYTE_BITS ) )
+			outp( "shl " + tmp32 + ", " + str( X86_WORD_BYTES * BYTE_BITS ) )
 
 			'' 3. load first two bytes into the lower 16 bits
 			''    of the register:
@@ -6331,7 +6008,7 @@ private sub _emitPUSHUDT( byval svreg as IRVREG ptr, byval sdsize as integer )
 			'' mov tmp, word ptr [src + length - 2]
 			'' (zero-extending, because e.g. &hFFFF should become
 			'' &h0000FFFF, and not &hFFFFFFFF)
-			ofs = sdsize - STACK_WORD_BYTES
+			ofs = sdsize - X86_WORD_BYTES
 			hPrepOperand( svreg, src, FB_DATATYPE_SHORT, ofs, FALSE, FALSE )
 			if( irIsREG( svreg ) ) then
 				outp( "movzx " + tmp32 + ", " + src )
@@ -6365,11 +6042,11 @@ private sub _emitPUSHUDT( byval svreg as IRVREG ptr, byval sdsize as integer )
 
 	'' Push whole dwords, backwards (from high address to low address,
 	'' since the stack grows downwards)
-	ofs = sdsize - STACK_DWORD_BYTES
+	ofs = sdsize - X86_DWORD_BYTES
 	while( ofs >= 0 )
 		hPrepOperand( svreg, src, FB_DATATYPE_INTEGER, ofs )
 		outp( "push " + src )
-		ofs -= STACK_DWORD_BYTES
+		ofs -= X86_DWORD_BYTES
 	wend
 
 end sub
@@ -6404,6 +6081,7 @@ private sub _emitPOPI _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_STKCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst, ostr
 	dim as integer dsize
@@ -6416,7 +6094,7 @@ private sub _emitPOPI _
 		'' gosub quirk: return-to-label needs to pop return address from the stack
 		'' see ast-gosub.bas::astGosubAddReturn() - (jeffm)
 
-		if( dvreg->value.i = 4 ) then
+		if( dvreg->value.i = X86_DWORD_BYTES ) then
 			if( hIsRegFree( FB_DATACLASS_INTEGER, EMIT_REG_EAX ) ) then
 				hPOP "eax"
 			else
@@ -6427,7 +6105,7 @@ private sub _emitPOPI _
 			outp ostr
 		end if
 
-	elseif( dsize = 4 ) then
+	elseif( dsize = X86_DWORD_BYTES ) then
 		'' POP 4 bytes directly, no need for intermediate code
 		ostr = "pop " + dst
 		outp ostr
@@ -6490,6 +6168,7 @@ private sub _emitPOPF _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_STKCB )
+	EMIT_REQUIRE_OPERAND( dvreg )
 
 	dim as string dst, ostr
 	dim as integer dsize
@@ -6544,6 +6223,7 @@ private sub _emitADDROF _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst, src
 	dim as string ostr
@@ -6600,13 +6280,12 @@ private sub hMemMoveRep _
 		byval bytes as integer _
 	) static
 
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 	dim as string dst, src
 	dim as string ostr
 	dim as integer ecxfree, edifree, esifree
 	dim as integer ediinsrc, ecxinsrc
-	const DWORD_BYTES = 4
-	const WORD_BYTES = 2
-	const DWORD_REMAINDER_MASK = DWORD_BYTES - 1
+	const DWORD_REMAINDER_MASK = X86_DWORD_BYTES - 1
 
 	hPrepOperand( dvreg, dst )
 	hPrepOperand( svreg, src )
@@ -6667,28 +6346,28 @@ private sub hMemMoveRep _
 		end if
 	end if
 
-	if( bytes > DWORD_BYTES ) then
-		ostr = "mov ecx, " + str( cunsg(bytes) \ DWORD_BYTES )
+	if( bytes > X86_DWORD_BYTES ) then
+		ostr = "mov ecx, " + str( cunsg(bytes) \ X86_DWORD_BYTES )
 		outp ostr
 		outp "rep movsd"
 
-	elseif( bytes = DWORD_BYTES ) then
+	elseif( bytes = X86_DWORD_BYTES ) then
 		outp "mov ecx, [esi]"
 		outp "mov [edi], ecx"
 		if( (bytes and DWORD_REMAINDER_MASK) > 0 ) then
-			outp "add esi, " + str( DWORD_BYTES )
-			outp "add edi, " + str( DWORD_BYTES )
+			outp "add esi, " + str( X86_DWORD_BYTES )
+			outp "add edi, " + str( X86_DWORD_BYTES )
 		end if
 	end if
 
 	bytes and= DWORD_REMAINDER_MASK
 	if( bytes > 0 ) then
-		if( bytes >= WORD_BYTES ) then
+		if( bytes >= X86_WORD_BYTES ) then
 			outp "mov cx, [esi]"
 			outp "mov [edi], cx"
 			if( bytes = DWORD_REMAINDER_MASK ) then
-				outp "add esi, " + str( WORD_BYTES )
-				outp "add edi, " + str( WORD_BYTES )
+				outp "add esi, " + str( X86_WORD_BYTES )
+				outp "add edi, " + str( X86_WORD_BYTES )
 			end if
 		end if
 
@@ -6738,22 +6417,22 @@ private sub hMemMoveBlk _
 
 	ofs = 0
 	'' move dwords
-	for i = 1 to cunsg(bytes) \ 4
+	for i = 1 to bytes \ X86_DWORD_BYTES
 		hPrepOperand( svreg, src, FB_DATATYPE_INTEGER, ofs )
 		hMOV( aux, src )
 		hPrepOperand( dvreg, dst, FB_DATATYPE_INTEGER, ofs )
 		hMOV( dst, aux )
-		ofs += 4
+		ofs += X86_DWORD_BYTES
 	next
 
 	'' a word left?
-	if( (bytes and 2) <> 0 ) then
+	if( (bytes and X86_WORD_BYTES) <> 0 ) then
 		aux = *hGetRegName( FB_DATATYPE_SHORT, reg )
 		hPrepOperand( svreg, src, FB_DATATYPE_SHORT, ofs )
 		hMOV( aux, src )
 		hPrepOperand( dvreg, dst, FB_DATATYPE_SHORT, ofs )
 		hMOV( dst, aux )
-		ofs += 2
+		ofs += X86_WORD_BYTES
 	end if
 
 	'' a byte left?
@@ -6817,9 +6496,7 @@ private sub hMemFillRepIMM _
 	dim as string dst
 	dim as string ostr
 	dim as integer eaxfree, ecxfree, edifree
-	const DWORD_BYTES = 4
-	const WORD_BYTES = 2
-	const DWORD_REMAINDER_MASK = DWORD_BYTES - 1
+	const DWORD_REMAINDER_MASK as ulong = X86_DWORD_BYTES - 1
 
 	hPrepOperand( dvreg, dst )
 
@@ -6850,30 +6527,28 @@ private sub hMemFillRepIMM _
 		outp "xor eax, eax"
 	else
 		'' load eax with the fillchar in all 4 bytes
-		fillchar and= 255
-		fillchar or= (fillchar shl 8)
-		fillchar or= (fillchar shl 16)
+		'' Replicate the low byte in each target lane. Keeping the product
+		'' unsigned also covers fill bytes with the high bit set.
+		const REPEAT_BYTE as ulong = &h01010101
+		fillchar = clng( (culng(fillchar) and &hFFul) * REPEAT_BYTE )
 		outp "mov eax, " + str(fillchar)
 	end if
 
-	if( bytes > DWORD_BYTES ) then
-		ostr = "mov ecx, " + str( bytes \ DWORD_BYTES )
+	if( bytes > X86_DWORD_BYTES ) then
+		ostr = "mov ecx, " + str( bytes \ X86_DWORD_BYTES )
 		outp ostr
 		outp "rep stosd"
 
-	elseif( bytes = DWORD_BYTES ) then
+	elseif( bytes = X86_DWORD_BYTES ) then
 		outp "mov dword ptr [edi], eax"
-		if( (bytes and DWORD_REMAINDER_MASK) > 0 ) then
-			outp "add edi, " + str( DWORD_BYTES )
-		end if
 	end if
 
 	bytes and= DWORD_REMAINDER_MASK
 	if( bytes > 0 ) then
-		if( bytes >= WORD_BYTES ) then
+		if( bytes >= X86_WORD_BYTES ) then
 			outp "mov word ptr [edi], ax"
 			if( bytes = DWORD_REMAINDER_MASK ) then
-				outp "add edi, " + str( WORD_BYTES )
+				outp "add edi, " + str( X86_WORD_BYTES )
 			end if
 		end if
 
@@ -6905,34 +6580,28 @@ private sub hMemFillBlkIMM _
 	dim as string dst
 	dim as integer i, ofs
 	dim as long fill1, fill2, fill4
-	const BYTE_BYTES = 1
-	const WORD_BYTES = BYTE_BYTES * 2
-	const DWORD_BYTES = WORD_BYTES * 2
-	const BYTE_VALUE_MASK = &hFF
-	const BYTE_BITS = 8
-	const WORD_BITS = BYTE_BITS * WORD_BYTES
-
-	fill1 = fillchar and BYTE_VALUE_MASK
-	fill2 = (fill1 shl BYTE_BITS) or fill1
-	fill4  = (fill2 shl WORD_BITS) or fill2
+	const REPEAT_BYTE as ulong = &h01010101
+	fill1 = clng( culng(fillchar) and &hFFul )
+	fill4 = clng( culng(fill1) * REPEAT_BYTE )
+	fill2 = clng( culng(fill4) and &hFFFFul )
 
 	ofs = 0
 	'' move dwords
-	for i = BYTE_BYTES to bytes \ DWORD_BYTES
+	for i = 1 to bytes \ X86_DWORD_BYTES
 		hPrepOperand( dvreg, dst, FB_DATATYPE_INTEGER, ofs )
 		hMOV( dst, str(fill4) )
-		ofs += DWORD_BYTES
+		ofs += X86_DWORD_BYTES
 	next
 
 	'' a word left?
-	if( (bytes and WORD_BYTES) <> 0 ) then
+	if( (bytes and X86_WORD_BYTES) <> 0 ) then
 		hPrepOperand( dvreg, dst, FB_DATATYPE_SHORT, ofs )
 		hMOV( dst, str(fill2) )
-		ofs += WORD_BYTES
+		ofs += X86_WORD_BYTES
 	end if
 
 	'' a byte left?
-	if( (bytes and BYTE_BYTES) <> 0 ) then
+	if( (bytes and 1) <> 0 ) then
 		hPrepOperand( dvreg, dst, FB_DATATYPE_BYTE, ofs )
 		hMOV( dst, str(fill1) )
 	end if
@@ -6947,6 +6616,7 @@ private sub hMemFill _
 		byval fillchar as integer _
 	) static
 
+	EMIT_REQUIRE_OPERANDS( dvreg, bytes_vreg )
 	dim as string dst, bytes
 	dim as string ostr
 	dim as integer eaxfree, ecxfree, edifree
@@ -7038,11 +6708,14 @@ private sub _emitMEMFILL _
 
 	'' handle the assumption done at ast-node-mem::newMEM()
 	if( irIsIMM( svreg ) ) then
-		dim as ulong bytes = svreg->value.i
-		if( bytes > EMIT_MEMBLOCK_MAXLEN ) then
-			hMemFillRepIMM( dvreg, bytes, fillchar )
+		'' The x86 target passes a 32-bit byte count and uses only the low
+		'' byte of the fill value, even when the compiler host is 64-bit.
+		dim as ulong count = culng( svreg->value.i )
+		dim as long pattern = clng( fillchar )
+		if( count > EMIT_MEMBLOCK_MAXLEN ) then
+			hMemFillRepIMM( dvreg, count, pattern )
 		else
-			hMemFillBlkIMM( dvreg, bytes, fillchar )
+			hMemFillBlkIMM( dvreg, count, pattern )
 		end if
 
 	else
@@ -7170,6 +6843,7 @@ end sub
 private sub _emitLOADB2I( byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr )
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string src, dst
 
@@ -7213,6 +6887,7 @@ end sub
 private sub _emitLOADI2B( byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr )
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string src, dst, dst8
 	dim as integer ddsize = any
@@ -7223,7 +6898,7 @@ private sub _emitLOADI2B( byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr )
 	ddsize = typeGetSize( FB_DATATYPE_BOOLEAN )
 
 	assert( dvreg->dtype = FB_DATATYPE_BOOLEAN )
-	assert( (ddsize = 1) or (ddsize = 4) )
+	assert( (ddsize = 1) or (ddsize = X86_DWORD_BYTES) )
 
 	'' immediate?
 	if( irIsIMM( svreg ) ) then
@@ -7301,6 +6976,7 @@ end sub
 private sub _emitLOADF2B( byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr )
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	'' conversion from float to boolean is a bit of a weird thing
 	'' when it comes to NaN's.  Because NaN is not really a number
@@ -7386,37 +7062,37 @@ private sub _emitSTORF2B( byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr )
 
 end sub
 
-private sub _emitLOADB2F( byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr )
-
-	ASSERT_PROC_DECL( EMIT_BOPCB )
+'' Convert a BOOLEAN to x87. Only a store pops the result to memory.
+private sub hEmitB2F( byref dvreg as IRVREG, byref svreg as IRVREG, byval storeResult as integer )
 
 	dim as string src, dst
 	dim as integer sdsize = any
 
-	hPrepOperand( dvreg, dst )
-	hPrepOperand( svreg, src )
+	hPrepOperand( @dvreg, dst )
+	hPrepOperand( @svreg, src )
 
-	sdsize = typeGetSize( svreg->dtype )
+	sdsize = typeGetSize( svreg.dtype )
 
-	assert( svreg->dtype = FB_DATATYPE_BOOLEAN )
+	assert( svreg.dtype = FB_DATATYPE_BOOLEAN )
 
 	'' immediate?
-	if( irIsIMM( svreg ) ) then
-		if( svreg->value.i ) then
+	if( irIsIMM( @svreg ) ) then
+		if( svreg.value.i ) then
 			outp "fld1"
 			outp "fchs"
 		else
 			outp "fldz"
 		end if
+		if( storeResult ) then outp "fstp " + dst
 		exit sub
 	end if
 
-	'' byte source? damn..
-	if( sdsize = 1 ) then
+	'' x87 has no byte-sized FILD operand. Extend before loading.
+	if( sdsize = sizeof( byte ) ) then
 		dim as string aux
 		dim as integer isfree, reg
 
-		reg = hFindRegNotInVreg( svreg )
+		reg = hFindRegNotInVreg( @svreg )
 
 		aux = *hGetRegName( FB_DATATYPE_INTEGER, reg )
 
@@ -7438,67 +7114,22 @@ private sub _emitLOADB2F( byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr )
 	else
 		outp "fild " + src
 	end if
-	outp "fchs"
 
+	outp "fchs"
+	if( storeResult ) then outp "fstp " + dst
+
+end sub
+
+private sub _emitLOADB2F( byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr )
+
+	ASSERT_PROC_DECL( EMIT_BOPCB )
+	hEmitB2F( *dvreg, *svreg, FALSE )
 end sub
 
 private sub _emitSTORB2F( byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr )
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
-
-	dim as string src, dst
-	dim as integer sdsize = any
-
-	hPrepOperand( dvreg, dst )
-	hPrepOperand( svreg, src )
-
-	sdsize = typeGetSize( svreg->dtype )
-
-	assert( svreg->dtype = FB_DATATYPE_BOOLEAN )
-
-	'' immediate?
-	if( irIsIMM( svreg ) ) then
-		if( svreg->value.i ) then
-			outp "fld1"
-			outp "fchs"
-		else
-			outp "fldz"
-		end if
-		outp "fstp " + dst
-		exit sub
-	end if
-
-	'' byte source? damn..
-	if( sdsize = 1 ) then
-		dim as string aux
-		dim as integer isfree, reg
-
-		reg = hFindRegNotInVreg( svreg )
-
-		aux = *hGetRegName( FB_DATATYPE_INTEGER, reg )
-
-		isfree = hIsRegFree( FB_DATACLASS_INTEGER, reg )
-
-		if( isfree = FALSE ) then
-			hPUSH aux
-		end if
-
-		outp "movzx " + aux + COMMA + src
-
-		hPUSH aux
-		outp "fild dword ptr [esp]"
-		outp "add esp, 4"
-
-		if( isfree = FALSE ) then
-			hPOP aux
-		end if
-	else
-		outp "fild " + src
-	end if
-
-	outp "fchs"
-	outp "fstp " + dst
-
+	hEmitB2F( *dvreg, *svreg, TRUE )
 end sub
 
 
@@ -7510,6 +7141,7 @@ end sub
 private sub _emitLOADB2L( byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr )
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst1, dst2
 	hPrepOperand64( dvreg, dst1, dst2 )
@@ -7552,6 +7184,7 @@ end sub
 private sub _emitLOADL2B( byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr )
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	dim as string dst
 	dim as integer ddsize
@@ -7564,7 +7197,7 @@ private sub _emitLOADL2B( byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr )
 	ddsize = typeGetSize( FB_DATATYPE_BOOLEAN )
 
 	assert( dvreg->dtype = FB_DATATYPE_BOOLEAN )
-	assert( (ddsize = 1) or (ddsize = 4) )
+	assert( (ddsize = 1) or (ddsize = X86_DWORD_BYTES) )
 
 	'' immediate?
 	if( irIsIMM( svreg ) ) then
@@ -7673,7 +7306,7 @@ sub emitVARINIi( byval dtype as integer, byval value as longint )
 	s = *_getTypeString( dtype ) + " "
 
 	'' AST stores boolean true as -1, but we emit it as 1 for gcc compatibility
-	if( (dtype = FB_DATATYPE_BOOLEAN) and (value <> 0) ) then
+	if( (dtype = FB_DATATYPE_BOOLEAN) andalso (value <> 0) ) then
 		value = 1
 	end if
 
@@ -8023,7 +7656,7 @@ private function _open _
 	'' header
 	hWriteHeader( )
 
-	function = TRUE
+	return TRUE
 
 end function
 
@@ -8049,7 +7682,12 @@ private sub _close( )
 	''
 	edbgEmitFooter( )
 
-	''
+	'' Older ELF linkers can give the entire program an executable stack
+	'' if even one object omits this empty, non-executable section.
+	if( fbTargetSupportsELF( ) ) then
+		outEx( ".section .note.GNU-stack,"""",@progbits" + NEWLINE )
+	end if
+
 	if( close( #env.outf.num ) <> 0 ) then
 		emit.output_error = TRUE
 	end if
@@ -8155,15 +7793,15 @@ private function _getFreePreservedReg _
 	end if
 
 	'' try to reuse regs that are preserved between calls
-	if( emit.regTB(dclass)->isFree( emit.regTB(dclass), EMIT_REG_EBX ) ) then
+	if( emit.regTB(dclass)->isFree( *emit.regTB(dclass), EMIT_REG_EBX ) ) then
 		function = EMIT_REG_EBX
 
-	elseif( emit.regTB(dclass)->isFree( emit.regTB(dclass), EMIT_REG_ESI ) ) then
+	elseif( emit.regTB(dclass)->isFree( *emit.regTB(dclass), EMIT_REG_ESI ) ) then
 		if( typeGetSize( dtype ) <> 1 ) then
 			function = EMIT_REG_ESI
 		end if
 
-	elseif( emit.regTB(dclass)->isFree( emit.regTB(dclass), EMIT_REG_EDI ) ) then
+	elseif( emit.regTB(dclass)->isFree( *emit.regTB(dclass), EMIT_REG_EDI ) ) then
 		if( typeGetSize( dtype ) <> 1 ) then
 			function = EMIT_REG_EDI
 		end if
@@ -8177,6 +7815,10 @@ private sub _procBegin _
 		byval proc as FBSYMBOL ptr _
 	)
 
+	if( proc = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	proc->proc.ext->stk.localofs = EMIT_LOCSTART
 	proc->proc.ext->stk.localmax = EMIT_LOCSTART
 	proc->proc.ext->stk.argofs = EMIT_ARGSTART
@@ -8220,6 +7862,10 @@ private sub _procAllocLocal _
 		byval sym as FBSYMBOL ptr _
 	)
 
+	if( (proc = NULL) orelse (sym = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as integer ofs = any, lgt = any
 	const STACK_ALIGNMENT = 4
 	const STACK_ALIGNMENT_MASK = STACK_ALIGNMENT - 1
@@ -8271,6 +7917,10 @@ private sub _procAllocArg _
 		byval sym as FBSYMBOL ptr _
 	)
 
+	if( (proc = NULL) orelse (sym = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as integer lgt = any
 	dim as FBSYMBOL ptr param = any
 	const STACK_ALIGNMENT = 4
@@ -8408,6 +8058,10 @@ private sub _procFooter _
 		byval exitlabel as FBSYMBOL ptr _
 	)
 
+	if( proc = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as integer ispublic = any
 	dim as zstring ptr mangledname = symbGetMangledName( proc )
 	dim as FB_PROCEXT ptr procext = proc->proc.ext
@@ -8636,10 +8290,10 @@ private function _getSectionString _
 
 	end select
 
-	function = strptr( ostr )
 
 	emit.lastsection = section
 	emit.lastpriority = priority
+	return strptr( ostr )
 
 end function
 

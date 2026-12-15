@@ -51,8 +51,6 @@ function hCheckTypes _
 
 	dim as integer lmatch = any, rmatch = any, otherdtype = any
 
-	function = FALSE
-
 	'' Any pointers?
 	lmatch = typeIsPtr( ldtype )
 	rmatch = typeIsPtr( rdtype )
@@ -62,9 +60,9 @@ function hCheckTypes _
 		'' conversion to a common type like ANY PTR seems useless...
 
 		if( lmatch and rmatch ) then
-			if( (typeGetDtAndPtrOnly( ldtype ) <> typeGetDtAndPtrOnly( rdtype )) or _
+			if( (typeGetDtAndPtrOnly( ldtype ) <> typeGetDtAndPtrOnly( rdtype )) orelse _
 			    (lsubtype <> rsubtype) ) then
-				exit function
+				return FALSE
 			end if
 			dtype = ldtype
 			subtype = lsubtype
@@ -86,14 +84,14 @@ function hCheckTypes _
 			end if
 
 			if( typeGetClass( otherdtype ) <> FB_DATACLASS_INTEGER ) then
-				exit function
+				return FALSE
 			end if
 
 			'' no char/wchar though (they're also treated as
 			'' FB_DATACLASS_INTEGER), they are strings in iif().
 			select case( typeGetDtOnly( otherdtype ) )
 			case FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR
-				exit function
+				return FALSE
 			end select
 		end if
 
@@ -103,16 +101,16 @@ function hCheckTypes _
 	'' (Assuming no more pointers from here on)
 
 	'' Any strings?
-	lmatch = (typeIsDynamicString( typeGetDtOnly( ldtype ) )) or _
-	         (typeGetDtOnly( ldtype ) = FB_DATATYPE_FIXSTR) or _
+	lmatch = (typeIsDynamicString( typeGetDtOnly( ldtype ) )) orelse _
+	         (typeGetDtOnly( ldtype ) = FB_DATATYPE_FIXSTR) orelse _
 	         (typeGetDtOnly( ldtype ) = FB_DATATYPE_CHAR  )
-	rmatch = (typeIsDynamicString( typeGetDtOnly( rdtype ) )) or _
-	         (typeGetDtOnly( rdtype ) = FB_DATATYPE_FIXSTR) or _
+	rmatch = (typeIsDynamicString( typeGetDtOnly( rdtype ) )) orelse _
+	         (typeGetDtOnly( rdtype ) = FB_DATATYPE_FIXSTR) orelse _
 	         (typeGetDtOnly( rdtype ) = FB_DATATYPE_CHAR  )
-	if( lmatch or rmatch ) then
+	if( lmatch orelse rmatch ) then
 		'' If one is, both must be
 		if( lmatch <> rmatch ) then
-			exit function
+			return FALSE
 		end if
 		dtype = iif( (typeGet( ldtype ) = FB_DATATYPE_USTRING) or _
 		             (typeGet( rdtype ) = FB_DATATYPE_USTRING), _
@@ -127,7 +125,7 @@ function hCheckTypes _
 	if( lmatch or rmatch ) then
 		'' If one is, both must be
 		if( lmatch <> rmatch ) then
-			exit function
+			return FALSE
 		end if
 		dtype = FB_DATATYPE_WCHAR
 		subtype = NULL
@@ -140,12 +138,12 @@ function hCheckTypes _
 	if( lmatch or rmatch ) then
 		'' If one is, both must be
 		if( lmatch <> rmatch ) then
-			exit function
+			return FALSE
 		end if
 
 		'' And it must be the same UDT
 		if( lsubtype <> rsubtype ) then
-			exit function
+			return FALSE
 		end if
 
 		dtype = FB_DATATYPE_STRUCT
@@ -185,7 +183,7 @@ function hCheckTypes _
 
 	'' Use the "max" of both types, like BOPs
 	typeMax( ldtype, lsubtype, rdtype, rsubtype, dtype, subtype )
-	function = TRUE
+	return TRUE
 end function
 
 private sub hNormalizeIifStringUdt _
@@ -235,6 +233,10 @@ private function hFoldConstIif _
 		byref result as ASTNODE ptr _
 	) as integer
 
+	if( condexpr = NULL ) then
+		return FALSE
+	end if
+
 	if( astIsCONST( condexpr ) = FALSE ) then
 		return FALSE
 	end if
@@ -283,10 +285,8 @@ function astNewIIF _
 	dim as ulongint semantic_dtor_generation = ast.dtorlistgeneration
 	dim as longint semantic_true_flush = 0, semantic_false_flush = 0
 
-	function = NULL
-
 	if( condexpr = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' Constant conditions bypass IIF type checks and return the selected branch.
@@ -304,7 +304,7 @@ function astNewIIF _
 	if( hCheckTypes( truexpr->dtype, truexpr->subtype, _
 	                 falsexpr->dtype, falsexpr->subtype, _
 	                 dtype, subtype ) = FALSE ) then
-		exit function
+		return NULL
 	end if
 
 	'' Merge CONST bits
@@ -316,7 +316,7 @@ function astNewIIF _
 
 	condexpr = astBuildBranch( condexpr, falselabel, FALSE, TRUE )
 	if( condexpr = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	' Special treatment for fixed-len/zstrings, promote to real FBSTRING
@@ -413,8 +413,8 @@ function astNewIIF _
 
 			'' No defctor but it's needed?
 			if( symbHasDefCtor( temp ) = FALSE ) then
-				if( (is_true_ctorcall = FALSE) or (is_false_ctorcall = FALSE) ) then
-					exit function
+				if( (is_true_ctorcall = FALSE) orelse (is_false_ctorcall = FALSE) ) then
+					return NULL
 				end if
 			end if
 		end if
@@ -483,25 +483,45 @@ function astNewIIF _
 	n->iif.falselabel = falselabel
 	fbSemanticModelTemporaryConditional(temp, semantic_true_flush, semantic_false_flush)
 
-	function = n
+	return n
 end function
 
 '' -------------------------------------------------------------------------
 '' IIF lowering
 '' -------------------------------------------------------------------------
 
-function astLoadIIF( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadIIF( byref n as ASTNODE ) as IRVREG ptr
 	dim as ASTNODE ptr condexpr = any, truexpr = any, falsexpr = any
 	dim as FBSYMBOL ptr exitlabel = any
 
-	assert( n->r->class = AST_NODECLASS_LINK )
+	'' Check the packed branch links before accessing their child pointers.
+	if( n.r = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	if( n.r->class <> AST_NODECLASS_LINK ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	if( n.r->r = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
-	'' exect a link or temporary variable assignment
-	assert( (n->r->r->class = AST_NODECLASS_LINK) or (n->r->r->class = AST_NODECLASS_ASSIGN) )
+	'' Expect a link or temporary variable assignment.
+	if( (n.r->r->class <> AST_NODECLASS_LINK) and _
+		(n.r->r->class <> AST_NODECLASS_ASSIGN) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	if( n.r->l = NULL orelse n.r->r->l = NULL orelse n.r->r->r = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
-	condexpr = n->r->l
-	truexpr  = n->r->r->l
-	falsexpr = n->r->r->r
+	condexpr = n.r->l
+	truexpr  = n.r->r->l
+	falsexpr = n.r->r->r
 
 	if( ast.doemit ) then
 		'' IR can't handle inter-blocks and live vregs atm, so any
@@ -529,7 +549,7 @@ function astLoadIIF( byval n as ASTNODE ptr ) as IRVREG ptr
 
 	'' false expr
 	if( ast.doemit ) then
-		irEmitLABELNF( n->iif.falselabel )
+		irEmitLABELNF( n.iif.falselabel )
 	end if
 
 	if( ast.doemit ) then
@@ -548,11 +568,12 @@ function astLoadIIF( byval n as ASTNODE ptr ) as IRVREG ptr
 	end if
 
 	'' Return the VAR access on the temp var
-	function = astLoad( n->l )
-	astDelNode( n->l )
+	var loaded = astLoad( n.l )
+	astDelNode( n.l )
 
-	astDelNode( n->r->r )
-	astDelNode( n->r )
+	astDelNode( n.r->r )
+	astDelNode( n.r )
+	return loaded
 end function
 
 '' end of ast/nodes/ast-node-iif.bas

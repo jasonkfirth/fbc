@@ -2,6 +2,8 @@
 '' File: tooling/semantic-ir-flow.bas
 '' Purpose: Preserve outer IR dispatch as a conservative procedure control-flow graph.
 '' Responsibilities: Actual transfers, action membership, labels and bounded closure.
+'' Ownership: Block, edge and label storage belongs to the procedure being observed.
+''            The reachability walk releases its queue before returning.
 '' This file intentionally does NOT contain: code generation or invented indirect targets.
 
 #include once "tooling/semantic-private.bi"
@@ -32,6 +34,10 @@ private enum SEMANTIC_IR_EDGE_KIND
 	IR_EDGE_PROCEDURE_EXIT
 	IR_EDGE_RETURN_VALUE
 end enum
+
+'' -------------------------------------------------------------------------
+'' Procedure graph storage
+'' -------------------------------------------------------------------------
 
 private type SEMANTIC_IR_BLOCK
 	first_action as longint
@@ -122,12 +128,24 @@ private function hBackend( ) as string
 	end select
 end function
 
+'' -------------------------------------------------------------------------
+'' Label lookup and block construction
+'' -------------------------------------------------------------------------
+
+'' The label table uses linear probing and power-of-two capacities.
+#assert (IR_LABEL_SLOT_LIMIT and (IR_LABEL_SLOT_LIMIT - 1)) = 0
+#assert (FB_SEM_TABLE_INITIAL and (FB_SEM_TABLE_INITIAL - 1)) = 0
+private function hLabelSlot( byval identity as longint, byval capacity as integer ) as integer
+	const HASH_SHIFT = 13
+	return cint( (identity xor (identity shr HASH_SHIFT)) and (capacity - 1) )
+end function
+
 private function hGrowLabels( ) as integer
-	dim as integer capacity = iif(label_capacity = 0, 128, label_capacity * 2)
-	if( capacity > IR_LABEL_SLOT_LIMIT ) then
+	if( label_capacity >= IR_LABEL_SLOT_LIMIT ) then
 		fbSemanticModelFailAt("IR label table exceeds its bound")
 		return FALSE
 	end if
+	dim as integer capacity = fbSemanticModelNextCapacity( label_capacity, IR_LABEL_SLOT_LIMIT )
 	dim as SEMANTIC_IR_LABEL ptr storage = callocate(capacity, sizeof(SEMANTIC_IR_LABEL))
 	if( storage = NULL ) then
 		fbSemanticModelFailAt("IR label table allocation failed")
@@ -135,7 +153,7 @@ private function hGrowLabels( ) as integer
 	end if
 	for index as integer = 0 to label_capacity - 1
 		if( labels[index].identity = 0 ) then continue for
-		dim as integer slot = (labels[index].identity xor (labels[index].identity shr 13)) and (capacity - 1)
+		dim as integer slot = hLabelSlot( labels[index].identity, capacity )
 		while( storage[slot].identity <> 0 )
 			slot = (slot + 1) and (capacity - 1)
 		wend
@@ -153,7 +171,7 @@ private function hLabel( byval identity as longint, byval create as integer ) as
 		if( hGrowLabels( ) = FALSE ) then return NULL
 	end if
 	if( label_capacity = 0 ) then return NULL
-	dim as integer slot = (identity xor (identity shr 13)) and (label_capacity - 1)
+	dim as integer slot = hLabelSlot( identity, label_capacity )
 	for count as integer = 0 to label_capacity - 1
 		if( labels[slot].identity = identity ) then return @labels[slot]
 		if( labels[slot].identity = 0 ) then
@@ -170,13 +188,12 @@ private function hLabel( byval identity as longint, byval create as integer ) as
 end function
 
 private function hNewBlock( ) as longint
-	if( (block_count >= IR_FLOW_LIMIT) or (total_blocks >= IR_FLOW_LIMIT) ) then
+	if( (block_count >= IR_FLOW_LIMIT) orelse (total_blocks >= IR_FLOW_LIMIT) ) then
 		fbSemanticModelFailAt("IR block count exceeds its bound")
 		return 0
 	end if
 	if( block_count = block_capacity ) then
-		dim as integer capacity = iif(block_capacity = 0, 128, block_capacity * 2)
-		if( capacity > IR_FLOW_LIMIT ) then capacity = IR_FLOW_LIMIT
+		dim as integer capacity = fbSemanticModelNextCapacity( block_capacity, IR_FLOW_LIMIT )
 		dim as SEMANTIC_IR_BLOCK ptr storage = reallocate(blocks, capacity * sizeof(SEMANTIC_IR_BLOCK))
 		if( storage = NULL ) then
 			fbSemanticModelFailAt("IR block allocation failed")
@@ -198,13 +215,12 @@ end function
 
 private sub hEdge( byval source as longint, byval target as longint, byval label as longint, _
 	byval kind as SEMANTIC_IR_EDGE_KIND, byval guard as integer = 0 )
-	if( (source < 1) or (source > block_count) or (edge_count >= IR_FLOW_LIMIT) or (total_edges >= IR_FLOW_LIMIT) ) then
+	if( (source < 1) orelse (source > block_count) orelse (edge_count >= IR_FLOW_LIMIT) orelse (total_edges >= IR_FLOW_LIMIT) ) then
 		fbSemanticModelFailAt("IR edge owner or count exceeds its bound")
 		exit sub
 	end if
 	if( edge_count = edge_capacity ) then
-		dim as integer capacity = iif(edge_capacity = 0, 128, edge_capacity * 2)
-		if( capacity > IR_FLOW_LIMIT ) then capacity = IR_FLOW_LIMIT
+		dim as integer capacity = fbSemanticModelNextCapacity( edge_capacity, IR_FLOW_LIMIT )
 		dim as SEMANTIC_IR_EDGE ptr storage = reallocate(edges, capacity * sizeof(SEMANTIC_IR_EDGE))
 		if( storage = NULL ) then
 			fbSemanticModelFailAt("IR edge allocation failed")
@@ -239,7 +255,7 @@ private function hActionBlock( byval label_action as integer ) as longint
 	if( current_block = 0 ) then
 		current_block = hNewBlock( )
 		if( current_block = 0 ) then return 0
-		if( (previous_block <> 0) and (pending_continuation <> 0) ) then
+		if( (previous_block <> 0) andalso (pending_continuation <> 0) ) then
 			hEdge(previous_block, current_block, 0, pending_continuation)
 		end if
 		previous_block = 0
@@ -248,9 +264,13 @@ private function hActionBlock( byval label_action as integer ) as longint
 	return current_block
 end function
 
+'' -------------------------------------------------------------------------
+'' Dispatch observations
+'' -------------------------------------------------------------------------
+
 sub fbSemanticModelIRFlowBegin( byval proc as FBSYMBOL ptr, byval entry_label as FBSYMBOL ptr )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (current_graph <> 0) or (graph_count >= IR_FLOW_LIMIT) or (proc = NULL) ) then
+	if( (current_graph <> 0) orelse (graph_count >= IR_FLOW_LIMIT) orelse (proc = NULL) ) then
 		fbSemanticModelFailAt("IR procedure begins inside another graph or exceeds its bound")
 		exit sub
 	end if
@@ -272,8 +292,8 @@ end sub
 
 sub fbSemanticModelIRFlowAction( byref kind as const string, byval opcode as integer, _
 	byval label as FBSYMBOL ptr, byval callee as FBSYMBOL ptr, byref role as const string, byval argument as longint )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (current_graph = 0) ) then exit sub
-	if( (action_count >= IR_FLOW_LIMIT) or (total_actions >= IR_FLOW_LIMIT) ) then
+	if( (fbSemanticModelFullEnabled( ) = FALSE) orelse (current_graph = 0) ) then exit sub
+	if( (action_count >= IR_FLOW_LIMIT) orelse (total_actions >= IR_FLOW_LIMIT) ) then
 		fbSemanticModelFailAt("IR action count exceeds its bound")
 		exit sub
 	end if
@@ -294,14 +314,15 @@ sub fbSemanticModelIRFlowAction( byref kind as const string, byval opcode as int
 		if( label = NULL ) then fbSemanticModelFailAt("IR transfer lacks its actual label"): exit sub
 	end if
 	if( kind = "call" ) then
-		if( (callee = NULL) or ((opcode <> 0) and (opcode <> 1)) or (argument < 0) ) then
+		if( (callee = NULL) orelse ((opcode <> 0) andalso (opcode <> 1)) orelse (argument < 0) ) then
 			fbSemanticModelFailAt("IR call has invalid native target or argument data")
 			exit sub
 		end if
 	end if
 	dim as longint block = hActionBlock(kind = "label")
 	if( block = 0 ) then exit sub
-	dim as longint target = hSymbol(label), selected = hSymbol(callee)
+	dim as longint target = hSymbol(label)
+	dim as longint selected = hSymbol(callee)
 	dim as string policy = role
 	if( kind = "call" ) then
 		policy = "may-return"
@@ -377,8 +398,8 @@ end sub
 
 sub fbSemanticModelIRFlowTable( byval values as ulongint ptr, byval targets as FBSYMBOL ptr ptr, _
 	byval count as integer, byval fallback as FBSYMBOL ptr, byval bias as ulongint, byval span as ulongint )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (current_graph = 0) ) then exit sub
-	if( (count < 0) or (count > IR_FLOW_LIMIT) or (count > 0 and ((values = NULL) or (targets = NULL))) ) then
+	if( (fbSemanticModelFullEnabled( ) = FALSE) orelse (current_graph = 0) ) then exit sub
+	if( (count < 0) orelse (count > IR_FLOW_LIMIT) orelse (count > 0 andalso ((values = NULL) orelse (targets = NULL))) ) then
 		fbSemanticModelFailAt("IR jump table has invalid native bounds")
 		exit sub
 	end if
@@ -388,7 +409,7 @@ sub fbSemanticModelIRFlowTable( byval values as ulongint ptr, byval targets as F
 	hProperty("native-ir-table:" + fbSemanticModelNumber(current_graph) + ":" + fbSemanticModelNumber(action_count), _
 		ltrim(str(bias)) + TABCHAR + ltrim(str(span)))
 	for index as integer = 0 to count - 1
-		if( (case_count >= IR_FLOW_LIMIT) or (total_cases >= IR_FLOW_LIMIT) ) then
+		if( (case_count >= IR_FLOW_LIMIT) orelse (total_cases >= IR_FLOW_LIMIT) ) then
 			fbSemanticModelFailAt("IR jump table cases exceed their bound")
 			exit sub
 		end if
@@ -402,9 +423,9 @@ sub fbSemanticModelIRFlowTable( byval values as ulongint ptr, byval targets as F
 end sub
 
 sub fbSemanticModelIRFlowAddress( byval sym as FBSYMBOL ptr )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (current_graph = 0) or (sym = NULL) ) then exit sub
+	if( (fbSemanticModelFullEnabled( ) = FALSE) orelse (current_graph = 0) orelse (sym = NULL) ) then exit sub
 	if( sym->class <> FB_SYMBCLASS_LABEL ) then exit sub
-	if( (address_count >= IR_FLOW_LIMIT) or (total_addresses >= IR_FLOW_LIMIT) ) then
+	if( (address_count >= IR_FLOW_LIMIT) orelse (total_addresses >= IR_FLOW_LIMIT) ) then
 		fbSemanticModelFailAt("IR label address count exceeds its bound")
 		exit sub
 	end if
@@ -413,6 +434,10 @@ sub fbSemanticModelIRFlowAddress( byval sym as FBSYMBOL ptr )
 	hProperty("native-ir-address:" + fbSemanticModelNumber(current_graph) + ":" + fbSemanticModelNumber(address_count), _
 		fbSemanticModelNumber(hSymbol(sym)) + TABCHAR + fbSemanticModelNumber(fbSemanticModelCurrentLoad( )))
 end sub
+
+'' -------------------------------------------------------------------------
+'' Edge resolution and graph export
+'' -------------------------------------------------------------------------
 
 private function hEdgeName( byval kind as integer ) as string
 	select case kind
@@ -439,7 +464,7 @@ end function
 
 sub fbSemanticModelIRFlowEnd( byval proc as FBSYMBOL ptr, byval exit_label as FBSYMBOL ptr )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (current_graph = 0) or (proc = NULL) ) then fbSemanticModelFailAt("IR procedure ends without its graph"): exit sub
+	if( (current_graph = 0) orelse (proc = NULL) ) then fbSemanticModelFailAt("IR procedure ends without its graph"): exit sub
 	if( fbSemanticModelSymbolId(proc) <> current_proc ) then fbSemanticModelFailAt("IR procedure closes another graph"): exit sub
 	if( (exit_label = NULL) orElse (exit_label->class <> FB_SYMBCLASS_LABEL) ) then
 		fbSemanticModelFailAt("IR graph lacks its actual exit label")
@@ -447,7 +472,7 @@ sub fbSemanticModelIRFlowEnd( byval proc as FBSYMBOL ptr, byval exit_label as FB
 	end if
 	if( current_block <> 0 ) then
 		hEdge(current_block, 0, 0, IR_EDGE_PROCEDURE_EXIT)
-	elseif( (previous_block <> 0) and (pending_continuation <> 0) ) then
+	elseif( (previous_block <> 0) andalso (pending_continuation <> 0) ) then
 		hEdge(previous_block, 0, 0, IR_EDGE_PROCEDURE_EXIT, pending_continuation)
 	end if
 	for index as integer = 0 to edge_count - 1

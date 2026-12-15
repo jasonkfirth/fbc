@@ -2,6 +2,8 @@
 '' File: tooling/semantic-driver.bas
 '' Purpose: Retain the selected driver inputs with each committed source module.
 '' Responsibilities: Own snapshots, ordered input receipts, and library closure.
+'' Module state ownership: Driver reset deletes the input list and its copied filenames.
+''            Each module borrows the list during export.
 '' This file intentionally does NOT contain: argument parsing or link resolution.
 
 #include once "tooling/semantic-private.bi"
@@ -53,8 +55,8 @@ sub fbSemanticModelDriverBegin _
 	end if
 	'' The native driver uses -1 for generated resource and archive modules.
 	'' Preserve that sentinel; it is not a source input ordinal.
-	if( (len(source) = 0) or (ordinal < -1) or (ordinal = 0) or _
-	    ((ordinal = -1) and ((role = "main") or (role = "secondary"))) ) then
+	if( (len(source) = 0) orelse (ordinal < -1) orelse (ordinal = 0) orelse _
+	    ((ordinal = -1) andalso ((role = "main") orelse (role = "secondary"))) ) then
 		fbSemanticModelFailAt("invalid driver module identity")
 		exit sub
 	end if

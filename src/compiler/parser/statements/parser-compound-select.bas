@@ -102,9 +102,6 @@ sub cSelectStmtBegin( )
 	'' early by astScopeBegin() because that flushes the AST dtor list.
 	''
 	dim as ASTNODE ptr outerscopenode = astScopeBegin( )
-	if( outerscopenode = NULL ) then
-		errReport( FB_ERRMSG_RECLEVELTOODEEP )
-	end if
 
 	'' Expression
 	expr = cExpression( )
@@ -344,7 +341,7 @@ private function hFlushCaseExpr _
 
 	astAdd( expr )
 
-	function = TRUE
+	return TRUE
 end function
 
 '' SelectStmtNext  =  CASE (ELSE | (CaseExpression (',' CaseExpression)*)) .

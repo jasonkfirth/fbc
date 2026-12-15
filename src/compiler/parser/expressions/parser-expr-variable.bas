@@ -40,6 +40,7 @@ declare function fbSemanticModelMacroAccessBinding( ) as longint
 #include once "tooling/semantic-recovery.bi"
 
 declare sub fbSemanticModelExportCurrentExpressionPrefix(byval expr as ASTNODE ptr)
+declare sub fbSemanticModelExportCurrentDerefPrefix(byval expr as ASTNODE ptr, byval plain_member as integer)
 declare sub fbSemanticModelExportCurrentMemberPrefix _
     (byval expr as ASTNODE ptr, byval fld as FBSYMBOL ptr, _
      byval receiver_dtype as integer, byval receiver_subtype as FBSYMBOL ptr)
@@ -55,7 +56,7 @@ declare sub fbSemanticModelExportBinding _
 
 declare function cDynamicArrayIndex _
 	( _
-		byval sym as FBSYMBOL ptr, _
+		byref sym as FBSYMBOL, _
 		byval descexpr as ASTNODE ptr, _
 		semantic_indices() as longint, semantic_selected_indices() as longint, byref semantic_rank as integer _
 	) as ASTNODE ptr
@@ -112,7 +113,7 @@ end function
 '' descriptor.
 ''
 private function cFixedSizeArrayIndex _
-	( byval sym as FBSYMBOL ptr, semantic_indices() as longint, _
+	( byref sym as FBSYMBOL, semantic_indices() as longint, _
 	  semantic_selected_indices() as longint, byref semantic_rank as integer ) as ASTNODE ptr
 	dim as ASTNODE ptr expr = any, dimexpr = any
 	dim as integer dimension = any
@@ -124,16 +125,17 @@ private function cFixedSizeArrayIndex _
 		dimension += 1
 
 		'' Too many indices given?
-		if( dimension >= symbGetArrayDimensions( sym ) ) then
+		if( dimension >= symbGetArrayDimensions( @sym ) ) then
 			errReport( FB_ERRMSG_WRONGDIMENSIONS )
+			astDelTree( expr )
 			'' error recovery: fake an expr
 			return fbSemanticModelRecoveryNode( _
 				astNewCONSTi( 0 ), "replacement-constant", __FUNCTION__, _
 				"parser/expressions/parser-expr-variable.bas", __LINE__)
 		end if
 
-		lower = symbArrayLbound( sym, dimension )
-		upper = symbArrayUbound( sym, dimension )
+		lower = symbArrayLbound( @sym, dimension )
+		upper = symbArrayUbound( @sym, dimension )
 
 		'' Expression
 		dim as LEX_LOCATION semantic_index_start = lexGetCurrentLocation( )
@@ -155,7 +157,7 @@ private function cFixedSizeArrayIndex _
 
 		'' bounds checking
 		if( env.clopt.arrayboundchk ) then
-			dimexpr = astBuildBOUNDCHK( dimexpr, astNewCONSTi( lower ), astNewCONSTi( upper ), sym )
+			dimexpr = astBuildBOUNDCHK( dimexpr, astNewCONSTi( lower ), astNewCONSTi( upper ), @sym )
 			if( dimexpr = NULL ) then
 				errReport( FB_ERRMSG_ARRAYOUTOFBOUNDS )
 				'' error recovery: fake an expr
@@ -176,14 +178,14 @@ private function cFixedSizeArrayIndex _
 	loop while( hMatch( CHAR_COMMA ) )
 
 	'' Not enough indices given?
-	if( dimension < (symbGetArrayDimensions( sym ) - 1) ) then
+	if( dimension < (symbGetArrayDimensions( @sym ) - 1) ) then
 		errReport( FB_ERRMSG_WRONGDIMENSIONS )
 	end if
 
 	'' times length
-	expr = astNewBOP( AST_OP_MUL, expr, astNewCONSTi( symbGetSizeOf( sym ) ) )
+	expr = astNewBOP( AST_OP_MUL, expr, astNewCONSTi( symbGetSizeOf( @sym ) ) )
 
-	function = expr
+	return expr
 end function
 
 private function hBuildField _
@@ -218,7 +220,7 @@ end function
 private function hFieldAccess _
 	( _
 		byval varexpr as ASTNODE ptr, _
-		byval fld as FBSYMBOL ptr, _
+		byref fld as FBSYMBOL, _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr, _
 		byval check_array as integer _
@@ -233,19 +235,19 @@ private function hFieldAccess _
 	dim as longint semantic_array_nonphysical = lexGetNonphysicalTokenCount( )
 	dim as longint semantic_receiver = 0
 
-	offsetexpr = astNewCONSTi( symbGetOfs( fld ) )
+	offsetexpr = astNewCONSTi( symbGetOfs( @fld ) )
 
 	'' If it's an array, then either there must be an index that needs to
 	'' be parsed, or we must return NIDXARRAY.
-	if( symbGetArrayDimensions( fld ) <> 0 ) then
-		semantic_receiver = fbSemanticModelArrayReceiver(fld, varexpr)
+	if( symbGetArrayDimensions( @fld ) <> 0 ) then
+		semantic_receiver = fbSemanticModelArrayReceiver(@fld, varexpr)
 		'' No '('?
 		if( (lexGetToken( ) <> CHAR_LPRNT) or fbGetIdxInParensOnly( ) ) then
 			if( check_array ) then
 				errReport( FB_ERRMSG_EXPECTEDINDEX )
 			end if
-			varexpr = astNewNIDXARRAY( hBuildField( varexpr, offsetexpr, fld, dtype, subtype ) )
-			fbSemanticModelArrayStoragePrefix(varexpr, fld, semantic_receiver, semantic_array_start, semantic_array_nonphysical)
+			varexpr = astNewNIDXARRAY( hBuildField( varexpr, offsetexpr, @fld, dtype, subtype ) )
+			fbSemanticModelArrayStoragePrefix(varexpr, @fld, semantic_receiver, semantic_array_start, semantic_array_nonphysical)
 			return varexpr
 		end if
 
@@ -258,14 +260,20 @@ private function hFieldAccess _
 			'' ')'
 			lexSkipToken( )
 
-			varexpr = astNewNIDXARRAY( hBuildField( varexpr, offsetexpr, fld, dtype, subtype ) )
-			fbSemanticModelArrayStoragePrefix(varexpr, fld, semantic_receiver, semantic_array_start, semantic_array_nonphysical)
+			varexpr = astNewNIDXARRAY( hBuildField( varexpr, offsetexpr, @fld, dtype, subtype ) )
+			fbSemanticModelArrayStoragePrefix(varexpr, @fld, semantic_receiver, semantic_array_start, semantic_array_nonphysical)
 			return varexpr
 		end if
 
-		if( symbIsDynamic( fld ) ) then
+		if( symbIsDynamic( @fld ) ) then
 			'' Dynamic array field; access the descriptor field (same offset)
-			desc = symbGetArrayDescriptor( fld )
+			desc = symbGetArrayDescriptor( @fld )
+			if( desc = NULL ) then
+				errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+				astDelTree( offsetexpr )
+				astDelTree( varexpr )
+				return NULL
+			end if
 			varexpr = astNewBOP( AST_OP_ADD, varexpr, offsetexpr )
 			varexpr = astNewCONV( typeAddrOf( symbGetFullType( desc ) ), symbGetSubtype( desc ), varexpr, AST_CONVOPT_DONTCHKPTR or AST_CONVOPT_DONTWARNCONST )
 
@@ -287,10 +295,10 @@ private function hFieldAccess _
 		else
 			'' index + diff
 			indexexpr = cFixedSizeArrayIndex( fld, semantic_indices(), semantic_selected_indices(), semantic_rank )
-			indexexpr = astNewBOP( AST_OP_ADD, indexexpr, astNewCONSTi( symbGetArrayDiff( fld ) ) )
+			indexexpr = astNewBOP( AST_OP_ADD, indexexpr, astNewCONSTi( symbGetArrayDiff( @fld ) ) )
 			offsetexpr = astNewBOP( AST_OP_ADD, offsetexpr, indexexpr )
 
-			varexpr = hBuildField( varexpr, offsetexpr, fld, dtype, subtype )
+			varexpr = hBuildField( varexpr, offsetexpr, @fld, dtype, subtype )
 		end if
 
 		'' ')'
@@ -299,12 +307,12 @@ private function hFieldAccess _
 			'' error recovery: skip until next ')'
 			hSkipUntil( CHAR_RPRNT, TRUE )
 		end if
-		fbSemanticModelArraySubscripts(varexpr, fld, semantic_indices(), semantic_selected_indices(), semantic_rank, semantic_array_start, semantic_array_nonphysical, semantic_receiver)
+		fbSemanticModelArraySubscripts(varexpr, @fld, semantic_indices(), semantic_selected_indices(), semantic_rank, semantic_array_start, semantic_array_nonphysical, semantic_receiver)
 	else
-		varexpr = hBuildField( varexpr, offsetexpr, fld, dtype, subtype )
+		varexpr = hBuildField( varexpr, offsetexpr, @fld, dtype, subtype )
 	end if
 
-	function = varexpr
+	return varexpr
 end function
 
 '':::::
@@ -346,7 +354,7 @@ private function hMemberId( byval parent as FBSYMBOL ptr, byval allow_inner as i
 	end if
 
 	dim as FBSYMCHAIN ptr chain_ = symbLookupCompField( parent, lexGetText( ) )
-	if( chain_ = NULL ) then
+	if( (chain_ = NULL) orelse (chain_->sym = NULL) ) then
 		errReportUndef( FB_ERRMSG_ELEMENTNOTDEFINED, lexGetText( ) )
 		'' no error recovery: caller will take care
 		lexSkipToken( )
@@ -471,8 +479,9 @@ function cUdtMember _
 				varexpr = astNewADDROF( varexpr )
 			end if
 
-			varexpr = hFieldAccess( varexpr, fld, dtype, subtype, check_array )
-			if( varexpr <> NULL ) then varexpr->semantic_binding = semantic_binding
+			varexpr = hFieldAccess( varexpr, *fld, dtype, subtype, check_array )
+			if( varexpr = NULL ) then return NULL
+			varexpr->semantic_binding = semantic_binding
 			if( export_semantics ) then
 				fbSemanticModelExportCurrentMemberPrefix(varexpr, fld, semantic_receiver_dtype, semantic_receiver_subtype)
 			end if
@@ -530,7 +539,7 @@ function cUdtMember _
 		lexSkipToken( LEXCHECK_NOPERIOD or LEXCHECK_POST_SUFFIX )
 	loop
 
-	function = varexpr
+	return varexpr
 end function
 
 '':::::
@@ -542,7 +551,7 @@ sub cUdtTypeMember _
 		byref subtype as FBSYMBOL ptr, _
 		byref lgt as longint, _
 		byref is_fixlenstr as integer, _
-		byref ret_sym as FBSYMBOL ptr = NULL _
+		byref ret_sym as FBSYMBOL ptr _
 	)
 
 	'' UDT type followed by '.'?
@@ -662,7 +671,7 @@ private function hStrIndexing _
 	end if
 
 	'' make a pointer
-	function = astNewDEREF( varexpr, dtype, NULL )
+	return astNewDEREF( varexpr, dtype, NULL )
 
 end function
 
@@ -699,6 +708,7 @@ function cMemberDeref _
 	do
 		idxexpr = NULL
 		dim as longint semantic_pointer = 0, semantic_index = 0
+		dim as integer plain_member = FALSE
 		dim as LEX_LOCATION semantic_index_start = lexGetLastLocation( )
 		dim as longint semantic_index_nonphysical = lexGetNonphysicalTokenCount( )
 		dim as LEX_LOCATION semantic_index_value_start, semantic_index_value_end
@@ -742,6 +752,7 @@ function cMemberDeref _
 				'' UdtMember
 				varexpr = cUdtMember(dtype, subtype, varexpr, check_array, 0, _
 					derefcnt = 0)
+				plain_member = (derefcnt = 0)
 			else
 				'' check op overloading
 				if( symb.globOpOvlTb(AST_OP_FLDDEREF).head = NULL ) then
@@ -803,11 +814,11 @@ function cMemberDeref _
 
 		'' '['
 		case CHAR_LBRACKET
-			if( export_semantics and ((typeGetDtAndPtrOnly(dtype) = FB_DATATYPE_STRUCT) or typeIsPtr( dtype ) or _
-				(typeGetDtAndPtrOnly(dtype) = FB_DATATYPE_STRING) or _
-				(typeGetDtAndPtrOnly(dtype) = FB_DATATYPE_USTRING) or _
-				(typeGetDtAndPtrOnly(dtype) = FB_DATATYPE_FIXSTR) or _
-				(typeGetDtAndPtrOnly(dtype) = FB_DATATYPE_CHAR) or _
+			if( export_semantics andalso ((typeGetDtAndPtrOnly(dtype) = FB_DATATYPE_STRUCT) orelse typeIsPtr( dtype ) orelse _
+				(typeGetDtAndPtrOnly(dtype) = FB_DATATYPE_STRING) orelse _
+				(typeGetDtAndPtrOnly(dtype) = FB_DATATYPE_USTRING) orelse _
+				(typeGetDtAndPtrOnly(dtype) = FB_DATATYPE_FIXSTR) orelse _
+				(typeGetDtAndPtrOnly(dtype) = FB_DATATYPE_CHAR) orelse _
 				(typeGetDtAndPtrOnly(dtype) = FB_DATATYPE_WCHAR)) ) then
 				semantic_pointer = fbSemanticModelPointerIndexPrefix(varexpr, _
 					semantic_index_start, semantic_index_nonphysical)
@@ -1007,12 +1018,12 @@ function cMemberDeref _
 		end select
 
 		if( export_semantics ) then
-			if( (semantic_pointer > 0) and (semantic_index > 0) ) then
+			if( (semantic_pointer > 0) andalso (semantic_index > 0) ) then
 				fbSemanticModelPointerIndexPrefix(varexpr, semantic_index_start, semantic_index_nonphysical)
 				fbSemanticModelPointerIndex(varexpr, semantic_pointer, semantic_index)
 				fbSemanticModelIndexConversion(varexpr, "pointer", semantic_index, semantic_selected_index, 0, 1)
 			else
-				fbSemanticModelExportCurrentExpressionPrefix(varexpr)
+				fbSemanticModelExportCurrentDerefPrefix(varexpr, plain_member)
 			end if
 		end if
 	loop
@@ -1033,14 +1044,12 @@ function cFuncPtrOrMemberDeref _
 		byval checkarray as integer _
 	) as ASTNODE ptr
 
-	function = NULL
-
 	''
 	if( isfuncptr = FALSE ) then
 		'' MemberDeref?
 		expr =  cMemberDeref( dtype, subtype, expr, checkarray )
 		if( expr = NULL ) then
-			exit function
+			return NULL
 		end if
 
 		dtype = astGetDataType( expr )
@@ -1058,6 +1067,11 @@ function cFuncPtrOrMemberDeref _
 	if( isfuncptr = FALSE ) then
 		return expr
 	end if
+	if( subtype = NULL ) then
+		errReport( FB_ERRMSG_INCOMPLETETYPE )
+		astDelTree( expr )
+		return NULL
+	end if
 	fbSemanticModelSetAccess(expr, "callee")
 
 	'' null pointer checking
@@ -1069,7 +1083,7 @@ function cFuncPtrOrMemberDeref _
 	if( symbGetType( subtype ) <> FB_DATATYPE_VOID ) then
 		expr = cFunctionCall( NULL, subtype, expr )
 		if( expr = NULL ) then
-			exit function
+			return NULL
 		end if
 
 	'' sub..
@@ -1085,14 +1099,14 @@ function cFuncPtrOrMemberDeref _
 		end if
 	end if
 
-	function = expr
+	return expr
 
 end function
 
 '' DynamicArrayIndex = '(' Expression (',' Expression)* ')'
 private function cDynamicArrayIndex _
 	( _
-		byval sym as FBSYMBOL ptr, _
+		byref sym as FBSYMBOL, _
 		byval descexpr as ASTNODE ptr, _
 		semantic_indices() as longint, semantic_selected_indices() as longint, byref semantic_rank as integer _
 	) as ASTNODE ptr
@@ -1131,7 +1145,7 @@ private function cDynamicArrayIndex _
 		if( env.clopt.arrayboundchk ) then
 			dimexpr = astBuildBOUNDCHK( dimexpr, _
 			                            astBuildDerefAddrOf( astCloneTree( descexpr ), dimoffset + symb.fbarraydim_lbound, FB_DATATYPE_INTEGER, NULL ), _
-			                            astBuildDerefAddrOf( astCloneTree( descexpr ), dimoffset + symb.fbarraydim_ubound, FB_DATATYPE_INTEGER, NULL ), sym )
+			                            astBuildDerefAddrOf( astCloneTree( descexpr ), dimoffset + symb.fbarraydim_ubound, FB_DATATYPE_INTEGER, NULL ), @sym )
 			assert( dimexpr )
 		end if
 
@@ -1147,15 +1161,15 @@ private function cDynamicArrayIndex _
 	loop while( hMatch( CHAR_COMMA ) )
 
 	'' times length
-	expr = astNewBOP( AST_OP_MUL, expr, astNewCONSTi( symbGetSizeOf( sym ) ) )
+	expr = astNewBOP( AST_OP_MUL, expr, astNewCONSTi( symbGetSizeOf( @sym ) ) )
 
 	'' Dimensions Checking
 	if( env.clopt.arraydimschk ) then
 		'' mismatched dimensions on array fields should be caught at compile time
 		'' therefore, only perform the dimension check if array is not a field
-		if( symbIsField( sym ) = FALSE ) then
+		if( symbIsField( @sym ) = FALSE ) then
 			dimexpr = astNewCONSTI( dimension + 1 )
-			dimexpr = astBuildBOUNDCHK( dimexpr, NULL, NULL, sym )
+			dimexpr = astBuildBOUNDCHK( dimexpr, NULL, NULL, @sym )
 			expr = astNewLINK( dimexpr, expr, AST_LINK_RETURN_RIGHT )
 		end if
 	end if
@@ -1163,8 +1177,8 @@ private function cDynamicArrayIndex _
 	'' No longer needed, all places using it should have cloned
 	astDelTree( descexpr )
 
-	if( symbGetIsDynamic( sym ) ) then
-		symbCheckDynamicArrayDimensions( sym, dimension + 1 )
+	if( symbGetIsDynamic( @sym ) ) then
+		symbCheckDynamicArrayDimensions( @sym, dimension + 1 )
 	end if
 
 	function = expr
@@ -1246,24 +1260,24 @@ private function hVarAddUndecl _
 	function = s
 end function
 
-private function hMakeArrayIdx( byval sym as FBSYMBOL ptr ) as ASTNODE ptr
+private function hMakeArrayIdx( byref sym as FBSYMBOL ) as ASTNODE ptr
 	'' argument passed by descriptor?
-	if( symbIsParamVarByDesc( sym ) ) then
+	if( symbIsParamVarByDesc( @sym ) ) then
 		'' return descriptor->data
-		return astNewDEREF( astNewVAR( sym, 0, FB_DATATYPE_INTEGER ), _
+		return astNewDEREF( astNewVAR( @sym, 0, FB_DATATYPE_INTEGER ), _
 		                    FB_DATATYPE_INTEGER, NULL, symb.fbarray_data )
 	end if
 
 	'' dynamic array? (this will handle common's too)
-	if( symbIsDynamic( sym ) ) then
+	if( symbIsDynamic( @sym ) ) then
 		'' return descriptor.data
-		return astNewVAR( symbGetArrayDescriptor( sym ), _
+		return astNewVAR( symbGetArrayDescriptor( @sym ), _
 		                  symb.fbarray_data, FB_DATATYPE_INTEGER )
 	end if
 
 	'' static array, return lbound( array )
-	assert( symbGetArrayDimensions( sym ) > 0 )
-	function = astNewCONSTi( symbArrayLbound( sym, 0 ) )
+	assert( symbGetArrayDimensions( @sym ) > 0 )
+	return astNewCONSTi( symbArrayLbound( @sym, 0 ) )
 end function
 
 private function hRedimArrayIndexHasFieldSuffix( ) as integer
@@ -1277,6 +1291,7 @@ private function hRedimArrayIndexHasFieldSuffix( ) as integer
 		return FALSE
 	end if
 
+	dim as integer has_field = FALSE
 	dim as LEX_PROBE_CTX probe
 	lexProbeBegin( probe )
 
@@ -1293,7 +1308,7 @@ private function hRedimArrayIndexHasFieldSuffix( ) as integer
 			if( depth = 0 ) then
 				lexSkipToken( )
 				if( lexGetToken( LEXCHECK_NOPERIOD ) = CHAR_DOT ) then
-					function = TRUE
+					has_field = TRUE
 				end if
 				exit do
 			end if
@@ -1307,6 +1322,7 @@ private function hRedimArrayIndexHasFieldSuffix( ) as integer
 	'' This was only a probe.  The actual expression parser must see the
 	'' original current token and source position.
 	lexProbeEnd( probe )
+	return has_field
 end function
 
 '':::::
@@ -1325,8 +1341,10 @@ function cVariableEx overload _
 	dim as longint semantic_selected_indices(0 to FB_MAXARRAYDIMS - 1)
 	dim as integer semantic_rank = 0
 
-	function = NULL
-
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 	assert( symbIsVar( sym ) )
 	dim as LEX_LOCATION semantic_site = lexGetCurrentLocation( )
 	dim as longint semantic_array_nonphysical = lexGetNonphysicalTokenCount( )
@@ -1389,13 +1407,13 @@ function cVariableEx overload _
 						descexpr = astNewVAR( symbGetArrayDescriptor( sym ) )
 					end if
 
-					idxexpr = cDynamicArrayIndex( sym, astCloneTree( descexpr ), semantic_indices(), semantic_selected_indices(), semantic_rank )
+					idxexpr = cDynamicArrayIndex( *sym, astCloneTree( descexpr ), semantic_indices(), semantic_selected_indices(), semantic_rank )
 
 					'' plus desc.data (= ptr + diff)
 					idxexpr = astNewBOP( AST_OP_ADD, idxexpr, _
 					                     astBuildDerefAddrOf( descexpr, symb.fbarray_data, FB_DATATYPE_INTEGER, NULL ) )
 				else
-					idxexpr = cFixedSizeArrayIndex( sym, semantic_indices(), semantic_selected_indices(), semantic_rank )
+					idxexpr = cFixedSizeArrayIndex( *sym, semantic_indices(), semantic_selected_indices(), semantic_rank )
 				end if
 
 				if( idxexpr ) then
@@ -1413,7 +1431,7 @@ function cVariableEx overload _
 				is_funcptr = (symbGetType( sym ) = typeAddrOf( FB_DATATYPE_FUNCTION ))
 
 				'' using (...) with scalars?
-				if( (is_array = FALSE) and (is_funcptr = FALSE) ) then
+				if( (is_array = FALSE) andalso (is_funcptr = FALSE) ) then
 					errReport( FB_ERRMSG_ARRAYNOTALLOCATED, TRUE )
 					'' error recovery: skip the index
 					lexSkipToken( )
@@ -1432,7 +1450,7 @@ function cVariableEx overload _
 			if( check_array ) then
 				errReport( FB_ERRMSG_EXPECTEDINDEX, TRUE )
 				'' error recovery: fake an index
-				idxexpr = hMakeArrayIdx( sym )
+				idxexpr = hMakeArrayIdx( *sym )
 			else
 				check_fields = FALSE
 			end if
@@ -1441,6 +1459,10 @@ function cVariableEx overload _
 
 	varexpr = astNewVAR( sym )
 
+	if( varexpr = NULL ) then
+		astDelTree( idxexpr )
+		return NULL
+	end if
 	assert( varexpr->dtype = iif( is_byref, typeAddrOf( sym->typ ), sym->typ ) )
 	assert( varexpr->subtype = sym->subtype )
 
@@ -1465,6 +1487,7 @@ function cVariableEx overload _
 		varexpr = astNewDEREF( varexpr )
 	end if
 
+	if( varexpr = NULL ) then return NULL
 	assert( varexpr->dtype = sym->typ )
 	assert( varexpr->subtype = sym->subtype )
 	varexpr->semantic_binding = semantic_binding
@@ -1485,7 +1508,7 @@ function cVariableEx overload _
 
 				varexpr = cUdtMember( varexpr->dtype, varexpr->subtype, astNewADDROF( varexpr ), check_array )
 				if( varexpr = NULL ) then
-					exit function
+					return NULL
 				end if
 
 				'' non-indexed array?
@@ -1530,11 +1553,19 @@ function cVariableEx overload _
 		'' This occurrence is the whole variable only when no field selected
 		'' a more specific written lvalue. Member receivers remain reads.
 		select case varexpr->class
-		case AST_NODECLASS_VAR, AST_NODECLASS_IDX, AST_NODECLASS_DEREF, AST_NODECLASS_NIDXARRAY, AST_NODECLASS_FIELD
+		case AST_NODECLASS_VAR, AST_NODECLASS_IDX, AST_NODECLASS_NIDXARRAY, AST_NODECLASS_FIELD
 			if( varexpr->semantic_binding = 0 ) then varexpr->semantic_binding = semantic_binding
+		case AST_NODECLASS_DEREF
+			'' A BYREF variable has the declared type after its implicit
+			'' dereference. In p[i] the extra dereference reads p even if
+			'' the caller writes the element. Keep the binding on the base.
+			if( (varexpr->semantic_binding = 0) andalso _
+			    (typeGetPtrCnt(varexpr->dtype) = typeGetPtrCnt(sym->typ)) ) then
+				varexpr->semantic_binding = semantic_binding
+			end if
 		end select
 	end if
-	function = varexpr
+	return varexpr
 
 end function
 
@@ -1634,7 +1665,7 @@ function cVariableEx _
 
 	end if
 
-	function = cVariableEx( sym, check_array )
+	return cVariableEx( sym, check_array )
 
 end function
 
@@ -1677,7 +1708,7 @@ private function hImpField _
 	end if
 
 	'' FuncPtrOrMemberDeref?
-	function = cFuncPtrOrMemberDeref( dtype, subtype, varexpr, is_funcptr, check_array )
+	return cFuncPtrOrMemberDeref( dtype, subtype, varexpr, is_funcptr, check_array )
 
 end function
 
@@ -1689,14 +1720,22 @@ function cWithVariable( byval check_array as integer ) as ASTNODE ptr
 	'' '.'
 	lexSkipToken( LEXCHECK_NOPERIOD )
 
+	if( parser.stmt.with = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 	sym = parser.stmt.with->with.sym
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 	dtype = symbGetFullType( sym )
 	if( parser.stmt.with->with.is_ptr ) then
 		dtype = typeDeref( dtype )
 	end if
 
-	function = hImpField( sym, dtype, symbGetSubtype( sym ), check_array, _
-	                      parser.stmt.with->with.is_ptr, 0 )
+	return hImpField( sym, dtype, symbGetSubtype( sym ), check_array, _
+	                  parser.stmt.with->with.is_ptr, 0 )
 end function
 
 '':::::
@@ -1742,7 +1781,7 @@ function cImplicitDataMember _
 	dim as FBSYMBOL ptr this_ = NULL
 
 	dim as FBSYMBOL ptr param = symbGetProcHeadParam( parser.currproc )
-	if( symbIsMethod( parser.currproc ) and (param <> NULL) ) then
+	if( symbIsMethod( parser.currproc ) andalso (param <> NULL) ) then
 		this_ = symbGetParamVar( param )
 	end if
 
@@ -1755,7 +1794,7 @@ function cImplicitDataMember _
 		base_parent = symbGetSubtype( this_ )
 	End If
 
-	function = hImpField( this_, symbGetFullType( this_ ), base_parent, _
+	return hImpField( this_, symbGetFullType( this_ ), base_parent, _
 	                      check_array, TRUE, options )
 
 end function

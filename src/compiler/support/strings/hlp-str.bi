@@ -181,11 +181,11 @@ declare function hStr2Args(byval txt as const zstring ptr, res() as string) as i
 declare function hWStr2Args( byval txt as const wstring ptr, res() as DWSTRING ) as integer
 
 '':::::
-#define ZstrAllocate(chars) xallocate( chars + 1 )
+#define ZstrAllocate(chars) xallocate( (chars) + 1 )
 
 declare sub ZstrFree( byref p as zstring ptr )
 
-#define WstrAllocate(chars) xallocate( (chars + 1) * len( wstring ) )
+#define WstrAllocate(chars) xallocate( ((chars) + 1) * len( wstring ) )
 
 declare sub WstrFree( byref p as wstring ptr )
 

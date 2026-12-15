@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - semantic macro provenance
 '' File: tooling/semantic-macros.bas
+'' Ownership: The module owns definition and invocation tables until semantic reset.
 '' Purpose: Preserve the compiler's selected definitions and actual expansions.
 '' Responsibilities: Serialize identities, arguments, pieces, results, and origins.
 '' This file intentionally does NOT contain: name lookup or callback execution.
@@ -10,7 +11,9 @@
 #include once "tooling/semantic-preprocessor.bi"
 #include once "tooling/semantic-macros.bi"
 #include once "tooling/semantic-coordinates.bi"
+#include once "tooling/semantic-location-store.bi"
 #include once "preprocessor/pp.bi"
+#include once "crt/string.bi"
 
 '' -------------------------------------------------------------------------
 '' Module-local definition snapshots and active loaders
@@ -23,7 +26,16 @@ type SEMANTIC_MACRO_SLOT
 	definition as longint
 end type
 
+'' Each bounded ledger doubles from a small first page. Definition lookup
+'' uses a power-of-two table and grows before the load exceeds one half.
 const SEMANTIC_MACRO_MAX_DEFINITIONS = 1048576
+const SEMANTIC_MACRO_GROWTH = 2
+'' Replacement offsets use the signed 32-bit range on every host.
+const SEMANTIC_MACRO_MAX_OFFSET = &h7FFFFFFF
+const SEMANTIC_MACRO_INITIAL_CAPACITY = 128
+const SEMANTIC_MACRO_INITIAL_NUMBERS = 64
+const SEMANTIC_MACRO_INITIAL_COORDINATES = 256
+const SEMANTIC_MACRO_ORIGIN_DEPTH = 64
 dim shared as SEMANTIC_MACRO_SLOT ptr semantic_macro_slots
 dim shared as integer semantic_macro_capacity, semantic_macro_count
 dim shared as longint semantic_macro_loader
@@ -43,12 +55,13 @@ dim shared as integer semantic_macro_token_count, semantic_macro_token_capacity
 type SEMANTIC_MACRO_INVOCATION
 	identity as longint
 	parent as longint
-	source as LEX_LOCATION
+	source as SEMANTIC_STORED_LOCATION
 	units as integer
 	resume_length as integer
 	has_output as integer
 	numeric_head as integer
 end type
+dim shared as SEMANTIC_LOCATION_STORE invocation_names
 dim shared as SEMANTIC_MACRO_INVOCATION ptr semantic_macro_invocations
 dim shared as integer semantic_macro_invocation_count, semantic_macro_invocation_capacity
 '' A hostile expansion must not multiply nested lookup work without a bound.
@@ -85,7 +98,7 @@ type SEMANTIC_MACRO_NUMBER
 	token_class as integer
 	argument_source as integer
 	coordinate_slot as integer
-	text as zstring * 1025
+	text as zstring * (FB_MAXNUMSPELLING + 1)
 	length as integer
 	digits as integer
 	dot as integer
@@ -146,6 +159,7 @@ sub fbSemanticModelResetMacros( )
 	semantic_macro_token_capacity = 0
 	deallocate(semantic_macro_invocations)
 	semantic_macro_invocations = NULL
+	fbSemanticResetLocationStore(invocation_names)
 	semantic_macro_invocation_count = 0
 	semantic_macro_invocation_capacity = 0
 	semantic_macro_location_work = SEMANTIC_MACRO_LOCATION_WORK_LIMIT
@@ -165,20 +179,20 @@ end function
 private function hGrowDefinitions( ) as integer
 	if( (semantic_macro_capacity <> 0) and (semantic_macro_count < semantic_macro_capacity \ 2) ) then return TRUE
 	if( semantic_macro_count >= SEMANTIC_MACRO_MAX_DEFINITIONS ) then
-		fbSemanticModelFailAt("semantic-macros.bas:101")
+		fbSemanticModelFailAt("macro definition limit exceeded")
 		return FALSE
 	end if
-	dim as integer capacity = iif(semantic_macro_capacity = 0, 128, semantic_macro_capacity * 2)
-	dim as SEMANTIC_MACRO_SLOT ptr storage = callocate(capacity, sizeof(SEMANTIC_MACRO_SLOT))
+	dim as integer capacity = iif(semantic_macro_capacity = 0, SEMANTIC_MACRO_INITIAL_CAPACITY, semantic_macro_capacity * SEMANTIC_MACRO_GROWTH)
+	dim as SEMANTIC_MACRO_SLOT ptr storage = callocate(cuint(capacity), sizeof(SEMANTIC_MACRO_SLOT))
 	if( storage = NULL ) then
-		fbSemanticModelFailAt("semantic-macros.bas:107")
+		fbSemanticModelFailAt("macro definition table allocation")
 		return FALSE
 	end if
 	for index as integer = 0 to semantic_macro_capacity - 1
 		if( semantic_macro_slots[index].allocation = 0 ) then continue for
-		dim as uinteger slot = hHash(semantic_macro_slots[index].allocation) and (capacity - 1)
+		dim as uinteger slot = hHash(semantic_macro_slots[index].allocation) and cuint(capacity - 1)
 		while( storage[slot].allocation <> 0 )
-			slot = (slot + 1) and (capacity - 1)
+			slot = (slot + 1) and cuint(capacity - 1)
 		wend
 		storage[slot] = semantic_macro_slots[index]
 	next
@@ -191,13 +205,7 @@ end function
 private function hWideText( byval value as const wstring ptr, byval units as integer = -1 ) as string
 	if( value = NULL ) then return ""
 	if( units < 0 ) then units = len(*value)
-	dim as string result
-	for index as integer = 0 to units - 1
-		'' WSTRING indexing is a one-character string expression in BASIC;
-		'' ASC reads its code unit instead of converting digit text to a number.
-		result += hex(culng(asc(*value, index + 1)), 8)
-	next
-	return result
+	return fbSemanticModelWideText(value, units)
 end function
 
 private function hLocation( byref source as LEX_LOCATION ) as string
@@ -216,17 +224,17 @@ private function hDefinition( byval sym as FBSYMBOL ptr ) as longint
 	if( hGrowDefinitions( ) = FALSE ) then return 0
 	dim as ulongint allocation = sym->semantic_model_identity
 	if( allocation = 0 ) then return 0
-	dim as uinteger slot = hHash(allocation) and (semantic_macro_capacity - 1)
+	dim as uinteger slot = hHash(allocation) and cuint(semantic_macro_capacity - 1)
 	while( semantic_macro_slots[slot].allocation <> 0 )
 		if( semantic_macro_slots[slot].allocation = allocation ) then return semantic_macro_slots[slot].definition
-		slot = (slot + 1) and (semantic_macro_capacity - 1)
+		slot = (slot + 1) and cuint(semantic_macro_capacity - 1)
 	wend
 	dim as longint symbolid = fbSemanticModelSymbolId(sym)
 	dim as longint contextid = fbSemanticModelCurrentContext( )
 	dim as longint identity = fbSemanticModelNextDetailIdentity( )
 	dim as integer token_macro = (sym->typ and FB_DATATYPE_INVALID) <> 0
 	dim as integer callback = sym->def.dprocz <> NULL
-	if( token_macro ) then callback or= sym->def.mprocw <> NULL
+	if( token_macro ) then callback or= (sym->def.mprocw <> NULL)
 	dim as string kind = iif(token_macro, "tokens", "text")
 	if( callback ) then kind = iif(token_macro, "macro-callback", "define-callback")
 	fbSemanticModelAppendProvenance("MD" + TABCHAR + fbSemanticModelNumber(identity) + TABCHAR + _
@@ -237,7 +245,7 @@ private function hDefinition( byval sym as FBSYMBOL ptr ) as longint
 	semantic_macro_slots[slot].allocation = allocation
 	semantic_macro_slots[slot].definition = identity
 	semantic_macro_count += 1
-	hMacroReplacementInputs(sym, identity, symbolid)
+	hMacroReplacementInputs(*sym, identity, symbolid)
 	dim as string prefix = "MT" + TABCHAR + fbSemanticModelNumber(identity) + TABCHAR
 	dim as FB_DEFPARAM ptr param = sym->def.paramhead
 	while( param <> NULL )
@@ -247,7 +255,8 @@ private function hDefinition( byval sym as FBSYMBOL ptr ) as longint
 	wend
 	if( callback ) then return identity
 	if( token_macro = FALSE ) then
-		dim as string value, text_kind = "text"
+		dim as string value
+		dim as string text_kind = "text"
 		if( sym->typ = FB_DATATYPE_WCHAR ) then
 			value = hWideText(sym->def.textw)
 			text_kind = "wide-text"
@@ -294,10 +303,10 @@ private function hInvocationIndex( byval identity as longint ) as integer
 		fbSemanticModelFailAt("macro invocation lookup work limit exceeded")
 		return -1
 	end if
-	dim as integer cache_slot = identity and (SEMANTIC_MACRO_LOOKUP_CACHE_SIZE - 1)
+	dim as integer cache_slot = cint(identity and (SEMANTIC_MACRO_LOOKUP_CACHE_SIZE - 1))
 	if( semantic_macro_lookup_ids(cache_slot) = identity ) then
 		dim as integer cached_index = semantic_macro_lookup_indices(cache_slot)
-		if( cached_index >= 0 and cached_index < semantic_macro_invocation_count ) then
+		if( cached_index >= 0 andalso cached_index < semantic_macro_invocation_count ) then
 			if( semantic_macro_invocations[cached_index].identity = identity ) then return cached_index
 		end if
 	end if
@@ -339,8 +348,8 @@ private function hStoreLiteralCoordinates(byref source as LEX_LOCATION) as integ
 		fbSemanticModelFailAt("literal coordinate observation limit exceeded"): return 0
 	end if
 	if( macro_number_coordinate_count > ubound(macro_number_coordinates) ) then
-		dim as integer capacity = (ubound(macro_number_coordinates) + 1) * 2
-		if( capacity < 256 ) then capacity = 256
+		dim as integer capacity = (ubound(macro_number_coordinates) + 1) * SEMANTIC_MACRO_GROWTH
+		if( capacity < SEMANTIC_MACRO_INITIAL_COORDINATES ) then capacity = SEMANTIC_MACRO_INITIAL_COORDINATES
 		if( capacity > SEMANTIC_MACRO_NUMBER_LIMIT ) then capacity = SEMANTIC_MACRO_NUMBER_LIMIT
 		redim preserve macro_number_coordinates(0 to capacity - 1)
 	end if
@@ -354,8 +363,8 @@ private function hNumberStore(byref item as SEMANTIC_MACRO_NUMBER) as integer
 		fbSemanticModelFailAt("macro numeric payload limit exceeded"): return 0
 	end if
 	if( macro_number_count = macro_number_capacity ) then
-		dim as integer capacity = iif(macro_number_capacity = 0, 64, macro_number_capacity * 2)
-		dim as SEMANTIC_MACRO_NUMBER ptr storage = reallocate(macro_numbers, capacity * sizeof(SEMANTIC_MACRO_NUMBER))
+		dim as integer capacity = iif(macro_number_capacity = 0, SEMANTIC_MACRO_INITIAL_NUMBERS, macro_number_capacity * SEMANTIC_MACRO_GROWTH)
+		dim as SEMANTIC_MACRO_NUMBER ptr storage = reallocate(macro_numbers, cuint(capacity) * sizeof(SEMANTIC_MACRO_NUMBER))
 		if( storage = NULL ) then
 			fbSemanticModelFailAt("macro numeric payload allocation failed"): return 0
 		end if
@@ -372,8 +381,8 @@ private function hNumberLinkCore(byref head as integer, byval payload as integer
 		fbSemanticModelFailAt("macro numeric link limit exceeded"): return FALSE
 	end if
 	if( macro_number_link_count = macro_number_link_capacity ) then
-		dim as integer capacity = iif(macro_number_link_capacity = 0, 128, macro_number_link_capacity * 2)
-		dim as SEMANTIC_MACRO_NUMBER_LINK ptr storage = reallocate(macro_number_links, capacity * sizeof(SEMANTIC_MACRO_NUMBER_LINK))
+		dim as integer capacity = iif(macro_number_link_capacity = 0, SEMANTIC_MACRO_INITIAL_CAPACITY, macro_number_link_capacity * SEMANTIC_MACRO_GROWTH)
+		dim as SEMANTIC_MACRO_NUMBER_LINK ptr storage = reallocate(macro_number_links, cuint(capacity) * sizeof(SEMANTIC_MACRO_NUMBER_LINK))
 		if( storage = NULL ) then
 			fbSemanticModelFailAt("macro numeric link allocation failed"): return FALSE
 		end if
@@ -389,7 +398,7 @@ end function
 
 private function hNumberLink(byref head as integer, byval payload as integer, _
 	byval offset as integer, byval units as integer) as integer
-	if( (payload <= 0) or (payload > macro_number_count) or (offset < 0) or (units <= 0) ) then
+	if( (payload <= 0) orelse (payload > macro_number_count) orelse (offset < 0) orelse (units <= 0) ) then
 		fbSemanticModelFailAt("invalid macro numeric link"): return FALSE
 	end if
 	if( head > 0 ) then
@@ -417,12 +426,18 @@ private function hNumberLink(byref head as integer, byval payload as integer, _
 			if( (second.leading_zeros > 0) and second.exponent and (left(remainder, 1) = "0") ) then
 				synthetic_zero = 1: remainder = mid(remainder, 2)
 			end if
-			if( (clngint(second.length) + second.leading_zeros > 1048576) or _
-				(clngint(units) + preceding.units > &h7FFFFFFF) ) then
+			dim as longint total_units = 1 + clngint(second.length) + second.leading_zeros - synthetic_zero
+			if( (total_units > FB_MAXNUMUNITS) or _
+				(clngint(units) + preceding.units > SEMANTIC_MACRO_MAX_OFFSET) ) then
 				fbSemanticModelFailAt("joined macro numeric payload limit exceeded"): return FALSE
 			end if
-			joined.text = "." + left(string(iif(second.leading_zeros > 1023, 1023, second.leading_zeros), "0") + remainder, 1023)
-			joined.length = 1 + second.length + second.leading_zeros - synthetic_zero
+			'' Reserve one character for the dot. The reported length includes
+			'' the unstored suffix as it would for a single lexer token.
+			const MAX_FRACTION = FB_MAXNUMSPELLING - 1
+			dim as integer zeros = second.leading_zeros
+			if( zeros > MAX_FRACTION ) then zeros = MAX_FRACTION
+			joined.text = "." + string(zeros, "0") + left(remainder, MAX_FRACTION - zeros)
+			joined.length = cint(total_units)
 			joined.digits = second.digits: joined.dot = TRUE: joined.exponent = second.exponent
 			joined.source_context = first.source_context
 			joined.start_line = first.start_line: joined.start_column = first.start_column
@@ -446,15 +461,16 @@ end function
 
 private sub hCaptureLiteralToken( byref head as integer, byval token as FBTOKEN ptr, byval offset as integer, byval argument_source as integer )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( lex.ctx->semantic_probe or (token = NULL) ) then exit sub
+	if( token = NULL ) then exit sub
+	if( lex.ctx->semantic_probe ) then exit sub
 	dim as integer dot_fragment = (token->id = CHAR_DOT) and (token->text = ".")
 	dim as integer source_only = (token->class = FB_TKCLASS_STRLITERAL) or _
 		((token->class = FB_TKCLASS_NUMLITERAL) and (left(token->text, 1) = "&"))
-	if( (token->class <> FB_TKCLASS_NUMLITERAL) and (source_only = FALSE) and (dot_fragment = FALSE) ) then exit sub
+	if( (token->class <> FB_TKCLASS_NUMLITERAL) andalso (source_only = FALSE) andalso (dot_fragment = FALSE) ) then exit sub
 	if( source_only and (fbSemanticExtraFactsEnabled(FB_SEMEXTRA_LITERAL_GROUPS) = FALSE) ) then exit sub
 	'' Nondecimal tokens do not establish a decimal floating spelling. A newly
 	'' generated token must not acquire source provenance merely by re-lexing.
-	if( (source_only = FALSE) and (dot_fragment = FALSE) and (token->numeric_original_length < 0) ) then exit sub
+	if( (source_only = FALSE) andalso (dot_fragment = FALSE) andalso (token->numeric_original_length < 0) ) then exit sub
 	if( dot_fragment and (token->source.macro_identity <> 0) ) then
 		token->numeric_payload = 0: token->numeric_macro_units = 1
 		fbSemanticModelMacroNumericRestore(*token)
@@ -505,7 +521,7 @@ end sub
 sub fbSemanticModelMacroNumericTrim( byval head as integer, byval units as integer )
 	while( head > 0 )
 		macro_number_work -= 1
-		if( (head > macro_number_link_count) or (macro_number_work < 0) ) then
+		if( (head > macro_number_link_count) orelse (macro_number_work < 0) ) then
 			fbSemanticModelFailAt("invalid macro numeric trim chain"): exit sub
 		end if
 		with macro_number_links[head - 1]
@@ -520,18 +536,18 @@ end sub
 
 sub fbSemanticModelMacroNumericSegment _
 	( byval identity as longint, byval head as integer, byval offset as integer, byval units as integer )
-	if( (head = 0) or (identity = 0) or (fbSemanticModelFullEnabled( ) = FALSE) ) then exit sub
+	if( (head = 0) orelse (identity = 0) orelse (fbSemanticModelFullEnabled( ) = FALSE) ) then exit sub
 	dim as integer index = hInvocationIndex(identity)
 	if( index < 0 ) then exit sub
 	while( head > 0 )
 		macro_number_work -= 1
-		if( (head > macro_number_link_count) or (macro_number_work < 0) ) then
+		if( (head > macro_number_link_count) orelse (macro_number_work < 0) ) then
 			fbSemanticModelFailAt("invalid macro numeric segment chain"): exit sub
 		end if
 		'' Copy before growing the link array: reallocation invalidates pointers.
 		dim as SEMANTIC_MACRO_NUMBER_LINK item = macro_number_links[head - 1]
-		if( (item.previous >= head) or (item.offset < 0) or (item.offset > units - item.units) or _
-			(offset < 0) or (clngint(offset) + item.offset > &h7FFFFFFF) ) then
+		if( (item.previous >= head) orelse (item.offset < 0) orelse (item.offset > units - item.units) orelse _
+			(offset < 0) orelse (clngint(offset) + item.offset > SEMANTIC_MACRO_MAX_OFFSET) ) then
 			fbSemanticModelFailAt("invalid macro numeric segment bounds"): exit sub
 		end if
 		if( hNumberLink(semantic_macro_invocations[index].numeric_head, item.payload, offset + item.offset, item.units) = FALSE ) then exit sub
@@ -540,14 +556,14 @@ sub fbSemanticModelMacroNumericSegment _
 end sub
 
 sub fbSemanticModelMacroNumericRestore( byref token as FBTOKEN )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or lex.ctx->semantic_probe ) then exit sub
+	if( (fbSemanticModelFullEnabled( ) = FALSE) orelse lex.ctx->semantic_probe ) then exit sub
 	if( (token.source.macro_identity = 0) or (token.source.macro_unit_valid = FALSE) ) then exit sub
 	dim as integer index = hInvocationIndex(token.source.macro_identity)
 	if( index < 0 ) then exit sub
 	dim as integer head = semantic_macro_invocations[index].numeric_head
 	while( head > 0 )
 		macro_number_work -= 1
-		if( (head > macro_number_link_count) or (macro_number_work < 0) ) then
+		if( (head > macro_number_link_count) orelse (macro_number_work < 0) ) then
 			fbSemanticModelFailAt("invalid macro numeric restore chain"): exit sub
 		end if
 		with macro_number_links[head - 1]
@@ -587,7 +603,9 @@ sub fbSemanticModelMacroNumericRestore( byref token as FBTOKEN )
 end sub
 
 sub fbSemanticModelLiteralTokenSource(byval expression as longint, byval token as FBTOKEN ptr)
-	if( (fbSemanticModelFullEnabled() = FALSE) or lex.ctx->semantic_probe or (token = NULL) ) then exit sub
+	if( fbSemanticModelFullEnabled() = FALSE ) then exit sub
+	if( token = NULL ) then exit sub
+	if( lex.ctx->semantic_probe ) then exit sub
 	'' Physical literal origins belong to the requested literal-groups contract.
 	'' Other full-model consumers should not pay for per-token source receipts.
 	if( fbSemanticExtraFactsEnabled(FB_SEMEXTRA_LITERAL_GROUPS) = FALSE ) then exit sub
@@ -621,11 +639,13 @@ end sub
 
 
 private function hInvocationLocation( byval identity as longint, byref invocation as LEX_LOCATION ) as integer
-	for depth as integer = 0 to 63
+	for depth as integer = 0 to SEMANTIC_MACRO_ORIGIN_DEPTH - 1
 		dim as integer index = hInvocationIndex(identity)
 		if( index < 0 ) then return FALSE
-		if( fbSemanticModelLocationIsPhysical(semantic_macro_invocations[index].source) ) then
-			invocation = semantic_macro_invocations[index].source
+		dim as LEX_LOCATION site
+		fbSemanticRestoreLocation(site, semantic_macro_invocations[index].source)
+		if( fbSemanticModelLocationIsPhysical(site) ) then
+			invocation = site
 			'' This describes the expansion's origin, not the bytes of its result.
 			invocation.is_physical = FALSE
 			return TRUE
@@ -635,11 +655,11 @@ private function hInvocationLocation( byval identity as longint, byref invocatio
 		'' observed anchor for typed facts even though it is not a physical edit
 		'' range. Replacement-token coordinates still require the parent walk.
 		if( identity = 0 ) then
-			with semantic_macro_invocations[index].source
+			with site
 				if( (len(.source_file) > 0) and (.start_line > 0) and (.start_column >= 0) and _
 					(.end_line >= .start_line) and (.end_column >= 0) and _
 					((.end_line > .start_line) or (.end_column > .start_column)) ) then
-					invocation = semantic_macro_invocations[index].source
+					invocation = site
 					invocation.is_physical = FALSE
 					return TRUE
 				end if
@@ -654,7 +674,8 @@ function fbSemanticModelMacroExpressionLocation _
 	( byref first as LEX_LOCATION, byref last as LEX_LOCATION, byval first_counter as longint, _
 	  byval last_counter as longint, byref invocation as LEX_LOCATION ) as integer
 	if( fbSemanticModelEnabled( ) = FALSE ) then return FALSE
-	dim as LEX_LOCATION first_site = first, last_site = last
+	dim as LEX_LOCATION first_site = first
+	dim as LEX_LOCATION last_site = last
 	dim as integer generated = FALSE
 	if( first.macro_identity <> 0 ) then
 		if( hInvocationLocation(first.macro_identity, first_site) = FALSE ) then return FALSE
@@ -666,7 +687,7 @@ function fbSemanticModelMacroExpressionLocation _
 	end if
 	if( generated = FALSE ) then
 		dim as integer token = lex.ctx->semantic_last_macro_token
-		if( (token >= 0) and (token < semantic_macro_token_count) ) then
+		if( (token >= 0) andalso (token < semantic_macro_token_count) ) then
 			generated = (semantic_macro_tokens[token].counter > first_counter) and _
 				(semantic_macro_tokens[token].counter <= last_counter)
 		end if
@@ -706,25 +727,25 @@ function fbSemanticModelMacroBegin( byval sym as FBSYMBOL ptr, byref source as L
 	end if
 	if( fbSemanticModelEnabled( ) ) then
 		if( semantic_macro_invocation_count >= SEMANTIC_MACRO_MAX_DEFINITIONS ) then
-			fbSemanticModelFailAt("semantic-macros.bas:283")
+			fbSemanticModelFailAt("macro invocation limit exceeded")
 			return 0
 		end if
 		if( semantic_macro_invocation_count = semantic_macro_invocation_capacity ) then
-			dim as integer capacity = iif(semantic_macro_invocation_capacity = 0, 128, semantic_macro_invocation_capacity * 2)
-			dim as SEMANTIC_MACRO_INVOCATION ptr storage = reallocate(semantic_macro_invocations, capacity * sizeof(SEMANTIC_MACRO_INVOCATION))
+			dim as integer capacity = iif(semantic_macro_invocation_capacity = 0, SEMANTIC_MACRO_INITIAL_CAPACITY, semantic_macro_invocation_capacity * SEMANTIC_MACRO_GROWTH)
+			dim as SEMANTIC_MACRO_INVOCATION ptr storage = reallocate(semantic_macro_invocations, cuint(capacity) * sizeof(SEMANTIC_MACRO_INVOCATION))
 			if( storage = NULL ) then
-				fbSemanticModelFailAt("semantic-macros.bas:290")
+				fbSemanticModelFailAt("macro invocation table allocation")
 				return 0
 			end if
-			'' LEX_LOCATION contains fixed storage. Each used slot is assigned
-			'' completely before the count exposes it to binary lookup.
+			'' Names live outside the movable array. Publish each slot only
+			'' after the complete location has been saved.
 			semantic_macro_invocations = storage
 			semantic_macro_invocation_capacity = capacity
 		end if
 		with semantic_macro_invocations[semantic_macro_invocation_count]
 			.identity = identity
 			.parent = parent
-			.source = source
+			if( fbSemanticSaveLocation(invocation_names, .source, source) = FALSE ) then return 0
 			.units = 0
 			.resume_length = 0
 			.has_output = FALSE
@@ -799,19 +820,19 @@ end sub
 sub fbSemanticModelMacroExpressionInput( byval expression as longint, byref source as LEX_LOCATION )
 	if( (fbSemanticModelFullEnabled( ) = FALSE) or (fbSemanticModelMacroProvenanceEnabled( ) = FALSE) ) then exit sub
 	dim as LEX_LOCATION origin = source
-	for depth as integer = 0 to 63
+	for depth as integer = 0 to SEMANTIC_MACRO_ORIGIN_DEPTH - 1
 		if( (origin.macro_identity = 0) or (origin.macro_unit_valid = FALSE) ) then exit sub
 		fbSemanticModelAppendDetail("K" + TABCHAR + "expression" + TABCHAR + fbSemanticModelNumber(expression) + _
 			TABCHAR + "macro-input-unit:" + fbSemanticModelNumber(origin.macro_identity) + TABCHAR + fbSemanticModelNumber(origin.macro_start_unit))
 		dim as integer index = hInvocationIndex(origin.macro_identity)
 		if( index < 0 ) then exit sub
-		origin = semantic_macro_invocations[index].source
+		fbSemanticRestoreLocation(origin, semantic_macro_invocations[index].source)
 	next
 	fbSemanticModelFailAt("macro expression input depth exceeded")
 end sub
 
 sub fbSemanticModelMacroPushOrigin( byval identity as longint, byval resume_length as integer, byval units as integer )
-	if( (identity = 0) or (units = 0) ) then exit sub
+	if( (identity = 0) orelse (units = 0) ) then exit sub
 	if( fbSemanticModelFullEnabled( ) ) then
 		dim as integer index = hInvocationIndex(identity)
 		if( index >= 0 ) then
@@ -823,7 +844,7 @@ sub fbSemanticModelMacroPushOrigin( byval identity as longint, byval resume_leng
 		end if
 	end if
 	if( lex.ctx->semantic_macro_depth >= LEX_MAXMACROSTACK ) then
-		fbSemanticModelFailAt("semantic-macros.bas:348")
+		fbSemanticModelFailAt("macro origin stack limit exceeded")
 		exit sub
 	end if
 	lex.ctx->semantic_macro_ids(lex.ctx->semantic_macro_depth) = identity
@@ -834,7 +855,12 @@ end sub
 sub fbSemanticModelMacroArgument _
 	( byval identity as longint, byval ordinal as integer, byval argument as LEXPP_ARG ptr, byval wide as integer )
 	if( (identity = 0) or (fbSemanticModelMacroProvenanceEnabled( ) = FALSE) ) then exit sub
-	dim as string value, kind = "bytes"
+	if( argument = NULL ) then
+		fbSemanticModelFailAt("missing macro argument")
+		exit sub
+	end if
+	dim as string value
+	dim as string kind = "bytes"
 	if( wide ) then
 		kind = "wide-units"
 		value = hWideText(argument->textw.data)
@@ -915,7 +941,12 @@ sub fbSemanticModelMacroResult _
 	( byval identity as longint, byref outcome as const string, byval value as const any ptr, _
 	  byval units as integer, byval wide as integer, byval arguments as integer, byref ending as LEX_LOCATION )
 	if( (identity = 0) or (fbSemanticModelMacroProvenanceEnabled( ) = FALSE) ) then exit sub
-	dim as string text, kind = "bytes"
+	dim as string text
+	dim as string kind = "bytes"
+	if( (units < 0) orelse ((units > 0) andalso (value = NULL)) ) then
+		fbSemanticModelFailAt("invalid macro expansion buffer")
+		exit sub
+	end if
 	dim as LEX_LOCATION result_location = ending
 	'' Empty expansions can end at a physical token boundary, but that point
 	'' is not an editable source extent and cannot be advertised as one.
@@ -928,9 +959,12 @@ sub fbSemanticModelMacroResult _
 		text = hWideText(value, units)
 	elseif( units > 0 ) then
 		text = string(units, 0)
-		for index as integer = 0 to units - 1
-			text[index] = cptr(const ubyte ptr, value)[index]
-		next
+		if( len(text) <> units ) then
+			fbSemanticModelFailAt("macro expansion text allocation")
+			exit sub
+		end if
+		'' Copy the reported byte count, including any embedded NULs.
+		memcpy(strptr(text), value, cuint(units))
 	end if
 	fbSemanticModelAppendProvenance("ME" + TABCHAR + fbSemanticModelNumber(identity) + TABCHAR + outcome + TABCHAR + _
 		kind + TABCHAR + fbSemanticModelNumber(units) + TABCHAR + fbSemanticModelEscape(text) + TABCHAR + _
@@ -941,8 +975,9 @@ sub fbSemanticModelMacroResult _
 	if( fbSemanticModelFullEnabled( ) ) then
 		dim as integer index = hInvocationIndex(identity)
 		if( index >= 0 ) then
-			fbSemanticModelExportCoordinates("macro-attempt", identity, "invocation", _
-				semantic_macro_invocations[index].source, result_location)
+			dim as LEX_LOCATION first
+			fbSemanticRestoreLocation(first, semantic_macro_invocations[index].source)
+			fbSemanticModelExportCoordinates("macro-attempt", identity, "invocation", first, result_location)
 		end if
 	end if
 end sub
@@ -975,14 +1010,14 @@ sub fbSemanticModelMacroOrigin _
 			origin = macro_symbol_origins[origin - 1].next_origin
 		wend
 		if( macro_symbol_origin_count >= SEMANTIC_MACRO_MAX_DEFINITIONS ) then
-			fbSemanticModelFailAt("semantic-macros.bas:487")
+			fbSemanticModelFailAt("macro symbol origin limit exceeded")
 			exit sub
 		end if
 		if( macro_symbol_origin_count = macro_symbol_origin_capacity ) then
-			dim as integer capacity = iif(macro_symbol_origin_capacity = 0, 128, macro_symbol_origin_capacity * 2)
-			dim as SEMANTIC_MACRO_SYMBOL_ORIGIN ptr storage = reallocate(macro_symbol_origins, capacity * sizeof(SEMANTIC_MACRO_SYMBOL_ORIGIN))
+			dim as integer capacity = iif(macro_symbol_origin_capacity = 0, SEMANTIC_MACRO_INITIAL_CAPACITY, macro_symbol_origin_capacity * SEMANTIC_MACRO_GROWTH)
+			dim as SEMANTIC_MACRO_SYMBOL_ORIGIN ptr storage = reallocate(macro_symbol_origins, cuint(capacity) * sizeof(SEMANTIC_MACRO_SYMBOL_ORIGIN))
 			if( storage = NULL ) then
-				fbSemanticModelFailAt("semantic-macros.bas:494")
+				fbSemanticModelFailAt("macro symbol origin allocation")
 				exit sub
 			end if
 			macro_symbol_origins = storage
@@ -1004,13 +1039,13 @@ sub fbSemanticModelMacroConsumed( byval expansion as longint, byval counter as l
 	if( (expansion = 0) or lex.ctx->semantic_probe ) then exit sub
 	if( semantic_macro_token_count = semantic_macro_token_capacity ) then
 		if( semantic_macro_token_count >= SEMANTIC_MACRO_MAX_DEFINITIONS ) then
-			fbSemanticModelFailAt("semantic-macros.bas:516")
+			fbSemanticModelFailAt("macro token limit exceeded")
 			exit sub
 		end if
-		dim as integer capacity = iif(semantic_macro_token_capacity = 0, 128, semantic_macro_token_capacity * 2)
-		dim as SEMANTIC_MACRO_TOKEN ptr storage = reallocate(semantic_macro_tokens, capacity * sizeof(SEMANTIC_MACRO_TOKEN))
+		dim as integer capacity = iif(semantic_macro_token_capacity = 0, SEMANTIC_MACRO_INITIAL_CAPACITY, semantic_macro_token_capacity * SEMANTIC_MACRO_GROWTH)
+		dim as SEMANTIC_MACRO_TOKEN ptr storage = reallocate(semantic_macro_tokens, cuint(capacity) * sizeof(SEMANTIC_MACRO_TOKEN))
 		if( storage = NULL ) then
-			fbSemanticModelFailAt("semantic-macros.bas:522")
+			fbSemanticModelFailAt("macro token allocation")
 			exit sub
 		end if
 		semantic_macro_tokens = storage
@@ -1031,7 +1066,7 @@ sub fbSemanticModelMacroExpressionOrigins( byval expression as longint, byval fi
 	'' These links come from actual token consumption, not overlapping source
 	'' ranges. Each lexer context owns a chain, including temporary EVAL contexts.
 	dim as integer index = lex.ctx->semantic_last_macro_token
-	while( (index >= 0) and (index < semantic_macro_token_count) )
+	while( (index >= 0) andalso (index < semantic_macro_token_count) )
 		if( semantic_macro_tokens[index].counter <= first_counter ) then exit while
 		if( semantic_macro_tokens[index].counter <= last_counter ) then
 			fbSemanticModelMacroOrigin("expression", expression, semantic_macro_tokens[index].expansion, _

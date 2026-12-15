@@ -341,8 +341,8 @@ creates an installable RiscPkg ZIP below `out/riscos/packages/`, and records
 missing source trees in `out/riscos/oma/manifest.tsv`:
 
 ```sh
-./build_scripts/riscos-build-oma-games.sh
-./build_scripts/riscos-run-oma-games.sh --skip-build
+./local_build_scripts/riscos-build-oma-games.sh
+./local_build_scripts/riscos-run-oma-games.sh --skip-build
 ```
 
 The runtime sweep launches each game as a native RISC OS task. `WimpSlot` only

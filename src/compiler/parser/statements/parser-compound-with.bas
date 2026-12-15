@@ -90,9 +90,6 @@ sub cWithStmtBegin( )
 	'' early by astScopeBegin() because that flushes the AST dtor list.
 	''
 	var scopenode = astScopeBegin( )
-	if( scopenode = NULL ) then
-		errReport( FB_ERRMSG_RECLEVELTOODEEP )
-	end if
 
 	'' UDT variable/expression. We can accept ...
 	''  * plain variable accesses, array elements, DEREF expressions
@@ -203,7 +200,7 @@ sub cWithStmtBegin( )
 	stk->with.sym = sym
 	stk->with.is_ptr = is_ptr
 	stk->scopenode = scopenode
-	if( (stk <> NULL) and (scopenode <> NULL) ) then _
+	if( (stk <> NULL) andalso (scopenode <> NULL) ) then _
 		fbSemanticModelWithReceiverInput(stk->semantic_identity, semantic_receiver_expression, _
 			stk->with.sym, stk->with.is_ptr, scopenode->sym)
 end sub

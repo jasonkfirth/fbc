@@ -2,6 +2,7 @@
 '' -----------------------------------------
 ''
 '' File: ast/ast-misc.bas
+'' Ownership: The AST context owns the temporary destructor list.
 ''
 '' Purpose:
 ''
@@ -56,7 +57,8 @@ declare sub fbSemanticModelAssociateTemporaryDestructorsForRange _
 	)
 
 sub astMiscInit( )
-	listInit( @ast.dtorlist, 64, len( AST_DTORLIST_ITEM ), LIST_FLAGS_NOCLEAR )
+	const INITIAL_DTOR_CAPACITY = 64
+	listInit( @ast.dtorlist, INITIAL_DTOR_CAPACITY, len( AST_DTORLIST_ITEM ), LIST_FLAGS_NOCLEAR )
 	with( ast.dtorlistscopes )
 		.cookies = NULL
 		.count = 0
@@ -88,10 +90,12 @@ function astIsTreeEqual _
 
 	function = FALSE
 
-	if( (l = NULL) or (r = NULL) ) then
-		if( l = r ) then
-			function = TRUE
-		end if
+	if( l = NULL ) then
+		function = (r = NULL)
+		exit function
+	end if
+
+	if( r = NULL ) then
 		exit function
 	end if
 
@@ -125,6 +129,7 @@ function astIsTreeEqual _
 	case AST_NODECLASS_CONST
 		select case( typeGetClass( l->dtype ) )
 		case FB_DATACLASS_FPOINT
+			'' AST constants compare by exact value; a tolerance would merge distinct literals.
 			if( l->val.f <> r->val.f ) then
 				exit function
 			end if
@@ -133,6 +138,9 @@ function astIsTreeEqual _
 			if( l->val.i <> r->val.i ) then
 				exit function
 			end if
+
+		case else
+			exit function
 
 		end select
 
@@ -191,16 +199,11 @@ function astIsTreeEqual _
 		end if
 
 	case AST_NODECLASS_CONV
-		'' do nothing, the l child will be checked below
-
-	case AST_NODECLASS_CALL, AST_NODECLASS_BRANCH, _
-		 AST_NODECLASS_LOAD, AST_NODECLASS_ASSIGN, _
-		 AST_NODECLASS_LINK
-		'' unpredictable nodes
-		exit function
+		'' Compare the conversion child below; its type was checked above.
+		exit select
 
 	case else
-		'' Unhandled node classes are not safe to compare by their children alone.
+		'' Calls, assignments and other unhandled nodes can have side effects.
 		exit function
 
 	end select
@@ -238,6 +241,32 @@ end function
 '' Temp labels stored in BOP's or LOOP's ASTNODE.op.ex field should be treated
 '' equal too (e.g. used by iif()).
 ''
+private function hParamInitSymbolsMatch _
+	( _
+		byval left_sym as FBSYMBOL ptr, _
+		byval right_sym as FBSYMBOL ptr _
+	) as integer
+	'' Parameter initializer insertion duplicates temporary variables, so
+	'' two different temporary symbols are equivalent in this comparison.
+	if( left_sym = right_sym ) then return TRUE
+	if( (left_sym = NULL) orElse (right_sym = NULL) ) then return FALSE
+	if( symbIsTemp( left_sym ) = FALSE ) then return FALSE
+	return symbIsTemp( right_sym )
+end function
+
+'' A scalar default is wrapped in a TYPEINI containing one assignment to
+'' its formal parameter. Each declaration owns a different formal symbol.
+'' Compare the value only for this shape, never for field or list initializers.
+private function hParamDefaultValue( byref tree as const ASTNODE ) as ASTNODE ptr
+	dim as ASTNODE ptr item = tree.l
+	if( (item = NULL) orelse (tree.r <> NULL) ) then return NULL
+	if( (item->class <> AST_NODECLASS_TYPEINI_ASSIGN) orelse (item->r <> NULL) ) then return NULL
+	if( (item->sym = NULL) orelse (symbIsParam( item->sym ) = FALSE) ) then return NULL
+	if( (item->dtype <> tree.dtype) orelse (item->subtype <> tree.subtype) ) then return NULL
+	if( (item->typeini.ofs <> 0) orelse (item->typeini.bytes <> tree.typeini.bytes) ) then return NULL
+	return item->l
+end function
+
 function astIsEqualParamInit _
 	( _
 		byval l as ASTNODE ptr, _
@@ -246,10 +275,12 @@ function astIsEqualParamInit _
 
 	function = FALSE
 
-	if( (l = NULL) or (r = NULL) ) then
-		if( l = r ) then
-			function = TRUE
-		end if
+	if( l = NULL ) then
+		function = (r = NULL)
+		exit function
+	end if
+
+	if( r = NULL ) then
 		exit function
 	end if
 
@@ -275,22 +306,23 @@ function astIsEqualParamInit _
 	end if
 
 	select case as const( l->class )
+	case AST_NODECLASS_TYPEINI
+		if( l->typeini.bytes <> r->typeini.bytes ) then exit function
+		if( l->typeini.ofs <> r->typeini.ofs ) then exit function
+		dim as ASTNODE ptr lhs = hParamDefaultValue( *l )
+		dim as ASTNODE ptr rhs = hParamDefaultValue( *r )
+		if( (lhs = NULL) orelse (rhs = NULL) ) then exit function
+		function = astIsEqualParamInit( lhs, rhs )
+		exit function
+
 	case AST_NODECLASS_LINK
 		if( l->link.ret <> r->link.ret ) then
 			exit function
 		end if
 
 	case AST_NODECLASS_VAR
-		'' VARs must access the same symbol, unless they're accessing
-		'' temp vars. Those will be duplicated anyways when the param
-		'' initializer is inserted in a call.
-		if( l->sym <> r->sym ) then
-			if( symbIsTemp( l->sym ) = FALSE ) then
-				exit function
-			end if
-			if( symbIsTemp( r->sym ) = FALSE ) then
-				exit function
-			end if
+		if( hParamInitSymbolsMatch( l->sym, r->sym ) = FALSE ) then
+			exit function
 		end if
 
 		if( l->var_.ofs <> r->var_.ofs ) then
@@ -298,22 +330,20 @@ function astIsEqualParamInit _
 		end if
 
 	case AST_NODECLASS_FIELD
-		if( l->sym <> r->sym ) then
-			if( symbIsTemp( l->sym ) = FALSE ) then
-				exit function
-			end if
-			if( symbIsTemp( r->sym ) = FALSE ) then
-				exit function
-			end if
+		if( hParamInitSymbolsMatch( l->sym, r->sym ) = FALSE ) then
+			exit function
 		end if
 
 	case AST_NODECLASS_CONST
 		if( typeGetClass( l->dtype ) = FB_DATACLASS_FPOINT ) then
+			'' Initializer constants require exact equality; tolerances could merge distinct values.
 			if( l->val.f <> r->val.f ) then
 				exit function
 			end if
 		else
-			assert( typeGetClass( l->dtype ) = FB_DATACLASS_INTEGER )
+			if( typeGetClass( l->dtype ) <> FB_DATACLASS_INTEGER ) then
+				exit function
+			end if
 			if( l->val.i <> r->val.i ) then
 				exit function
 			end if
@@ -343,13 +373,8 @@ function astIsEqualParamInit _
 		end if
 
 	case AST_NODECLASS_ADDROF
-		if( l->sym <> r->sym ) then
-			if( symbIsTemp( l->sym ) = FALSE ) then
-				exit function
-			end if
-			if( symbIsTemp( r->sym ) = FALSE ) then
-				exit function
-			end if
+		if( hParamInitSymbolsMatch( l->sym, r->sym ) = FALSE ) then
+			exit function
 		end if
 
 		if( l->op.op <> r->op.op ) then
@@ -357,13 +382,8 @@ function astIsEqualParamInit _
 		end if
 
 	case AST_NODECLASS_OFFSET
-		if( l->sym <> r->sym ) then
-			if( symbIsTemp( l->sym ) = FALSE ) then
-				exit function
-			end if
-			if( symbIsTemp( r->sym ) = FALSE ) then
-				exit function
-			end if
+		if( hParamInitSymbolsMatch( l->sym, r->sym ) = FALSE ) then
+			exit function
 		end if
 
 		if( l->ofs.ofs <> r->ofs.ofs ) then
@@ -374,6 +394,10 @@ function astIsEqualParamInit _
 		if( l->sym <> r->sym ) then
 			exit function
 		end if
+
+	case else
+		'' Unknown node payloads are not safe to compare by children alone.
+		exit function
 	end select
 
 	if( astIsEqualParamInit( l->l, r->l ) = FALSE ) then
@@ -412,7 +436,7 @@ function astHasSideFx( byval n as ASTNODE ptr ) as integer
 	if( astHasSideFx( n->l ) ) then
 		return TRUE
 	end if
-	function = astHasSideFx( n->r )
+	return astHasSideFx( n->r )
 end function
 
 ''::::
@@ -445,8 +469,8 @@ function astIsSymbolOnTree _
 			end if
 		end if
 
-	'' pointer? could be pointing to source symbol too..
-	case AST_NODECLASS_DEREF
+	case else
+		'' A dereference can alias the symbol. Unknown nodes may carry hidden references too.
 		return TRUE
 	end select
 
@@ -463,7 +487,7 @@ function astIsSymbolOnTree _
 		end if
 	end if
 
-	function = FALSE
+	return FALSE
 
 end function
 
@@ -502,6 +526,10 @@ sub astReplaceSymbolOnTree _
 		'' too complex, let a helper function replace the symbols
 		astReplaceSymbolOnCALL( n, old_sym, new_sym )
 
+	case else
+		'' Keep the common symbol slot and child walk handled above.
+		exit select
+
 	end select
 
 	'' walk
@@ -522,6 +550,10 @@ sub astReplaceFwdref _
 		byval newdtype as integer, _
 		byval newsubtype as FBSYMBOL ptr _
 	)
+
+	if( n = NULL ) then
+		return
+	end if
 
 	if( (typeGetDtOnly( n->dtype ) = FB_DATATYPE_FWDREF) and _
 	    (n->subtype = oldsubtype) ) then
@@ -547,6 +579,7 @@ function astIsConstant( byval expr as ASTNODE ptr ) as integer
 	'' numeric constants), an access to a constant symbol (string literals
 	'' and string constants are accessed through VAR nodes), or whether it
 	'' has CONST on its data type.
+	if( expr = NULL ) then return FALSE
 
 	if( expr->sym ) then
 		if( symbIsConstant( expr->sym ) ) then
@@ -563,19 +596,13 @@ function astGetStrLitSymbol _
 		byval n as ASTNODE ptr _
 	) as FBSYMBOL ptr
 
-	dim as FBSYMBOL ptr s = any
+	if( n = NULL ) then return NULL
+	if( astIsVAR( n ) = FALSE ) then return NULL
 
-	function = NULL
-
-	if( astIsVAR( n ) ) then
-		s = astGetSymbol( n )
-		if( s <> NULL ) then
-			if( symbGetIsLiteral( s ) ) then
-				function = s
-			end if
-		end if
-	end if
-
+	dim as FBSYMBOL ptr s = astGetSymbol( n )
+	if( s = NULL ) then return NULL
+	if( symbGetIsLiteral( s ) = FALSE ) then return NULL
+	return s
 end function
 
 '':::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
@@ -592,8 +619,13 @@ sub astCheckConst _
 	dim as double dval = any
 	dim as single sval = any
 	dim as longint lval = any
+	const FLOAT_ZERO = 0.0
+	'' Only values near the SINGLE limits need the slower conversion check.
+	const SINGLE_SAFE_MIN = 2e-45
+	const SINGLE_SAFE_MAX = 3e+38
 
 	result = TRUE
+	if( n = NULL ) then exit sub
 
 	''
 	'' We don't want to show overflow warnings for conversions where only
@@ -630,14 +662,17 @@ sub astCheckConst _
 		dval = astConstGetAsDouble( n )
 
 		select case abs( dval )
-		case 0.0, 2e-45 to 3e+38 '' definitely no overflow: comfortably within SINGLE bounds
+		case FLOAT_ZERO, SINGLE_SAFE_MIN to SINGLE_SAFE_MAX
 			result = TRUE
 		case else '' might overflow - slower/more thorough test
 
 			sval = csng( dval )
 
+			'' Exact equality detects the fixed points of doubling: zero and infinity.
+			'' A tolerance could admit finite values and hide overflow or underflow.
 			#define IS_INFINITY_OR_ZERO(x) ( (x) + (x) = (x) )
-			'' if sval is infinity or 0, then dval must also have been otherwise there was an overflow/underflow
+			'' If sval is infinite or zero, dval must also have been; otherwise
+			'' the conversion overflowed or underflowed.
 			if IS_INFINITY_OR_ZERO( sval ) then
 				result = IS_INFINITY_OR_ZERO( dval )
 			else
@@ -647,7 +682,7 @@ sub astCheckConst _
 
 	case FB_DATATYPE_BOOLEAN
 		lval = astConstGetAsInt64( n )
-		result = (lval = 0) or (lval = 1) or (lval = -1)
+		result = (lval = 0) orElse (lval = 1) orElse (lval = -1)
 
 	case else
 		select case as const( typeGetSizeType( dtype ) )
@@ -655,35 +690,76 @@ sub astCheckConst _
 			'' A byte-sized constant must fit either signed or unsigned 8-bit range.
 			const BYTE_MIN = -128
 			const UBYTE_MAX = 255
-			lval = astConstGetAsInt64( n )
-			result = ((lval >= BYTE_MIN) and (lval <= UBYTE_MAX))
+			const BYTE_MIN_AS_DOUBLE = -128.0
+			const UBYTE_MAX_UNSIGNED = 255ull
+			const UBYTE_MAX_AS_DOUBLE = 255.0
+			if( typeGetClass( n->dtype ) = FB_DATACLASS_FPOINT ) then
+				dval = astConstGetAsDouble( n )
+				result = ((dval >= BYTE_MIN_AS_DOUBLE) andAlso (dval <= UBYTE_MAX_AS_DOUBLE))
+			elseif( typeIsSigned( n->dtype ) ) then
+				lval = astConstGetAsInt64( n )
+				result = ((lval >= BYTE_MIN) andAlso (lval <= UBYTE_MAX))
+			else
+				result = (cunsg( n->val.i ) <= UBYTE_MAX_UNSIGNED)
+			end if
 
 		case FB_SIZETYPE_INT16, FB_SIZETYPE_UINT16
 			const SHORT_MIN = -32768
 			const USHORT_MAX = 65535
-			lval = astConstGetAsInt64( n )
-			result = ((lval >= SHORT_MIN) and (lval <= USHORT_MAX))
+			const SHORT_MIN_AS_DOUBLE = -32768.0
+			const USHORT_MAX_UNSIGNED = 65535ull
+			const USHORT_MAX_AS_DOUBLE = 65535.0
+			if( typeGetClass( n->dtype ) = FB_DATACLASS_FPOINT ) then
+				dval = astConstGetAsDouble( n )
+				result = ((dval >= SHORT_MIN_AS_DOUBLE) andAlso (dval <= USHORT_MAX_AS_DOUBLE))
+			elseif( typeIsSigned( n->dtype ) ) then
+				lval = astConstGetAsInt64( n )
+				result = ((lval >= SHORT_MIN) andAlso (lval <= USHORT_MAX))
+			else
+				result = (cunsg( n->val.i ) <= USHORT_MAX_UNSIGNED)
+			end if
 
 		case FB_SIZETYPE_INT32, FB_SIZETYPE_UINT32
-			const LONG_MIN = -2147483648ll
-			const ULONG_MAX = 4294967295ll
-			lval = astConstGetAsInt64( n )
-			result = ((lval >= LONG_MIN) and (lval <= ULONG_MAX))
+			const LONG_MIN = -2147483648LL
+			const ULONG_MAX = 4294967295LL
+			const LONG_MIN_AS_DOUBLE = -2147483648.0
+			const ULONG_MAX_UNSIGNED = 4294967295ull
+			const ULONG_MAX_AS_DOUBLE = 4294967295.0
+			if( typeGetClass( n->dtype ) = FB_DATACLASS_FPOINT ) then
+				dval = astConstGetAsDouble( n )
+				result = ((dval >= LONG_MIN_AS_DOUBLE) andAlso (dval <= ULONG_MAX_AS_DOUBLE))
+			elseif( typeIsSigned( n->dtype ) ) then
+				lval = astConstGetAsInt64( n )
+				result = ((lval >= LONG_MIN) andAlso (lval <= ULONG_MAX))
+			else
+				result = (cunsg( n->val.i ) <= ULONG_MAX_UNSIGNED)
+			end if
 
 		case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
 			'' longints can hold most other type's values, except floats
 			'' float?
 			if( typeGetClass( n->dtype ) = FB_DATACLASS_FPOINT ) then
 				dval = astConstGetAsDouble( n )
-				result = ((dval >= -9223372036854775808ull) and _
-					  (dval <= 18446744073709551615ull))
+				'' Floating values must fit the requested signed or unsigned
+				'' destination. UINT64_MAX rounds up to 2^64 as DOUBLE, so use
+				'' exact powers of two as exclusive upper bounds.
+				const INT64_MIN_AS_DOUBLE = -9223372036854775808.0
+				const INT64_LIMIT_AS_DOUBLE = 9223372036854775808.0
+				const UINT64_LIMIT_AS_DOUBLE = 9223372036854775808.0 * 2.0
+				if( typeGetSizeType( dtype ) = FB_SIZETYPE_INT64 ) then
+					result = ((dval >= INT64_MIN_AS_DOUBLE) andAlso _
+						  (dval < INT64_LIMIT_AS_DOUBLE))
+				else
+					result = ((dval >= FLOAT_ZERO) andAlso _
+						  (dval < UINT64_LIMIT_AS_DOUBLE))
+				end if
 			end if
 
 		case FB_SIZETYPE_INT128
 			if( typeGetClass( n->dtype ) = FB_DATACLASS_FPOINT ) then
 				dval = astConstGetAsDouble( n )
 				const INT128_LIMIT = 1.7014118346046923173e38
-				result = (dval >= -INT128_LIMIT) and (dval < INT128_LIMIT)
+				result = (dval >= -INT128_LIMIT) andalso (dval < INT128_LIMIT)
 			else
 				result = TRUE
 			end if
@@ -691,7 +767,8 @@ sub astCheckConst _
 		case FB_SIZETYPE_UINT128
 			if( typeGetClass( n->dtype ) = FB_DATACLASS_FPOINT ) then
 				dval = astConstGetAsDouble( n )
-				result = (dval >= 0.0) and (dval < 3.4028236692093846346e38)
+				const UINT128_LIMIT = 3.4028236692093846346e38
+				result = (dval >= FLOAT_ZERO) andalso (dval < UINT128_LIMIT)
 			else
 				result = (typeIsSigned( n->dtype ) = FALSE) or _
 				         (astConstGetAsInt64( n ) >= 0)
@@ -714,7 +791,7 @@ function astPtrCheck _
 	) as integer
 
 	assert( typeIsPtr( pdtype ) )
-	function = FALSE
+	if( expr = NULL ) then return FALSE
 	var edtype = astGetFullType( expr )
 
 	'' expr not a pointer?
@@ -722,10 +799,10 @@ function astPtrCheck _
 		'' Only ok if it's a 0 constant
 		if( astIsCONST( expr ) ) then
 			if( typeGetClass( edtype ) = FB_DATACLASS_INTEGER ) then
-				function = astConstEqZero( expr )
+				return astConstEqZero( expr )
 			end if
 		end if
-		exit function
+		return FALSE
 	end if
 
 	'' Are ANY PTRs involved? Then we don't need to do exact type checks
@@ -741,7 +818,7 @@ function astPtrCheck _
 	'' Check type compatibility, but without checking CONSTness. Users of astPtrCheck()
 	'' do this manually already (and if there is a CONSTness mismatch, they show an error,
 	'' not just a warning, which is astPtrCheck()'s main purpose).
-	function = (typeCalcMatch( typeGetDtAndPtrOnly( pdtype ), psubtype, pparammode, _
+	return (typeCalcMatch( typeGetDtAndPtrOnly( pdtype ), psubtype, pparammode, _
 	                           typeGetDtAndPtrOnly( edtype ), expr->subtype ) > FB_OVLPROC_NO_MATCH)
 end function
 
@@ -761,6 +838,8 @@ function astUpdStrConcat( byval n as ASTNODE ptr ) as ASTNODE ptr
 	select case as const astGetDataType( n )
 	case FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_FIXSTR, _
 		 FB_DATATYPE_WCHAR
+		'' These types may contain concatenation nodes that need rewriting below.
+		exit select
 
 	case else
 		exit function
@@ -782,6 +861,12 @@ function astUpdStrConcat( byval n as ASTNODE ptr ) as ASTNODE ptr
 		if( n->op.op = AST_OP_ADD ) then
 			l = n->l
 			r = n->r
+			if( (l = NULL) orelse (r = NULL) ) then
+				'' A failed nested concatenation cannot yield an operand type.
+				astDelTree( n )
+				function = NULL
+				exit function
+			end if
 			dim as integer ldtype = astGetDataType( l )
 			dim as integer rdtype = astGetDataType( r )
 			if( astGetDataType( n ) <> FB_DATATYPE_WCHAR ) then
@@ -985,8 +1070,7 @@ function astBuildBranch _
 
 			'' relational operator?
 			select case as const( n->op.op )
-			case AST_OP_EQ, AST_OP_NE, AST_OP_GT, _
-			     AST_OP_LT, AST_OP_GE, AST_OP_LE
+			case AST_OP_EQ to AST_OP_LE
 
 				'' Not possible if dtors have to be called,
 				'' since they must be emitted in between the
@@ -1111,7 +1195,7 @@ function astBuildBranch _
 	        expr, astNewCONSTz( dtype, expr->subtype ), _
 	        label, AST_OPOPT_NONE ), AST_LINK_RETURN_NONE )
 
-	function = n
+	return n
 end function
 
 '':::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
@@ -1119,23 +1203,25 @@ end function
 '':::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
 private function hHasDtor( byval sym as FBSYMBOL ptr ) as integer
+	if( sym = NULL ) then return FALSE
 	assert( symbIsVar( sym ) )
 	assert( symbIsRef( sym ) = FALSE )
 
 	'' Everything with a destructor (classes)
-	function = symbHasDtor( sym )
+	if( symbHasDtor( sym ) ) then return TRUE
 
 	'' But also dynamic [w]strings
 	select case( symbGetType( sym ) )
 	case FB_DATATYPE_STRING, FB_DATATYPE_USTRING
-		function = TRUE
+		return TRUE
 
 	case typeAddrOf( FB_DATATYPE_WCHAR )
 		if( symbGetIsTemporary( sym ) ) then
-			function = TRUE
+			return TRUE
 		end if
 
 	end select
+	return FALSE
 end function
 
 #if __FB_DEBUG__
@@ -1156,6 +1242,7 @@ end sub
 #endif
 
 sub astDtorListAdd( byval sym as FBSYMBOL ptr )
+	if( sym = NULL ) then exit sub
 	dim as AST_DTORLIST_ITEM ptr n = any
 
 	if( hHasDtor( sym ) = FALSE ) then
@@ -1272,7 +1359,7 @@ function astDtorListFlush( byval cookie as integer, byval semantic_identity as l
 						dtor = symbGetCompDtor1( subtype )
 					end if
 				end if
-				if( (dtorcall <> NULL) and (dtor <> NULL) ) then
+				if( (dtorcall <> NULL) andAlso (dtor <> NULL) ) then
 					fbSemanticModelExportTemporaryDestructor( _
 						subtype, dtor, n->semantic_dependency, _
 						n->semantic_start_line, n->semantic_start_column, _
@@ -1336,7 +1423,8 @@ sub astDtorListScopeBegin( byval cookie as integer )
 	with( ast.dtorlistscopes )
 		'' No more room? Enlarge the array
 		if( .count = .room ) then
-			.room += 8
+			const SCOPE_GROWTH = 8
+			.room += SCOPE_GROWTH
 			.cookies = xreallocate( .cookies, sizeof( *.cookies ) * .room )
 		end if
 		.cookies[.count] = cookie
@@ -1406,6 +1494,11 @@ sub astSetType _
 		byval subtype as FBSYMBOL ptr _
 	)
 
+	if( n = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+
 #if __FB_DEBUG__
 	if( astIsTYPEINI( n ) ) then
 		'' TYPEINI types shouldn't be changed by optimizations,
@@ -1428,6 +1521,8 @@ sub astSetType _
 			astSetType( n->l, dtype, subtype )
 		case AST_LINK_RETURN_RIGHT
 			astSetType( n->r, dtype, subtype )
+		case else
+			exit select
 		end select
 
 	case AST_NODECLASS_FIELD
@@ -1446,13 +1541,20 @@ sub astSetType _
 	case AST_NODECLASS_IIF
 		astSetType( n->l, dtype, subtype )
 
+	case else
+		'' Scalar and leaf nodes need only the type update above.
+		exit select
+
 	end select
 
 end sub
 
 function astSizeOf( byval n as ASTNODE ptr, byref is_fixlenstr as integer ) as longint
 	is_fixlenstr = FALSE
-	function = symbCalcLen( n->dtype, n->subtype )
+	if( n = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return 0
+	end if
 
 	'' If it's a STRING * N, we must get the real length from the
 	'' associated symbol, since the N isn't encoded in the dtype/subtype.
@@ -1460,56 +1562,54 @@ function astSizeOf( byval n as ASTNODE ptr, byref is_fixlenstr as integer ) as l
 	case FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR, FB_DATATYPE_FIXSTR
 		if( n->sym ) then
 			is_fixlenstr = TRUE
-			function = symbGetSizeOf( n->sym )
+			return symbGetSizeOf( n->sym )
 		end if
 	end select
+	return symbCalcLen( n->dtype, n->subtype )
 end function
 
 private function hSymbIsOnLocalStack( byval sym as FBSYMBOL ptr ) as integer
-	function = symbIsLocal( sym ) and (not symbIsStatic( sym ))
+	if( sym = NULL ) then return FALSE
+	return symbIsLocal( sym ) andalso (symbIsStatic( sym ) = FALSE)
 end function
 
 function astIsAccessToLocal( byval expr as ASTNODE ptr ) as integer
-	function = FALSE
+	if( expr = NULL ) then return FALSE
 
-	select case( astGetClass( expr ) )
+	select case astGetClass( expr )
 	case AST_NODECLASS_VAR
-		'' Disallow local var accesses
-		'' Note: accesses to byref params are automatically allowed,
-		'' because they have DEREFs at the top, not VARs.
-		function = hSymbIsOnLocalStack( expr->sym )
+		'' BYREF accesses have a DEREF at the top instead.
+		return hSymbIsOnLocalStack( expr->sym )
 
 	case AST_NODECLASS_IDX
-		'' Disallow local array accesses, unless it's a bydesc param
-		'' (accesses to them also have an IDX at the top)
-		if( symbIsParamVarBydesc( expr->sym ) = FALSE ) then
-			function = hSymbIsOnLocalStack( expr->sym )
-		end if
+		'' BYDESC parameters refer to caller-owned storage.
+		if( expr->sym = NULL ) then return FALSE
+		if( symbIsParamVarBydesc( expr->sym ) ) then return FALSE
+		return hSymbIsOnLocalStack( expr->sym )
 
 	case AST_NODECLASS_CALL
-		'' No CALLs can be allowed - either their result
-		'' is in registers or in a local temp var.
-		'' Note: functions returning BYREF are ok, because they have
-		'' DEREFs at the top, not CALLs.
-		function = TRUE
+		'' Results live in registers or in a local temporary. A function
+		'' returning BYREF has a DEREF above the CALL.
+		return TRUE
 
 	case AST_NODECLASS_FIELD
-		if( astIsDEREF( expr->l ) ) then
-			'' DEREF's lhs can be NULL in case it deref'ed a const
-			if( expr->l->l ) then
-				if( astIsBOP( expr->l->l, AST_OP_ADD ) ) then
-					if( astGetClass( expr->l->l->l ) = AST_NODECLASS_ADDROF ) then
-						'' will be a VAR/FIELD again
-						function = astIsAccessToLocal( expr->l->l->l->l )
-					end if
-				end if
-			end if
-		else
-			function = astIsAccessToLocal( expr->l )
-		end if
+		dim as ASTNODE ptr base_expr = expr->l
+		if( base_expr = NULL ) then return FALSE
+		if( astIsDEREF( base_expr ) = FALSE ) then return astIsAccessToLocal( base_expr )
 
+		'' Follow DEREF(ADD(ADDROF(base), offset)) back to its storage.
+		'' A constant address has no child under the DEREF.
+		dim as ASTNODE ptr offset_expr = base_expr->l
+		if( offset_expr = NULL ) then return FALSE
+		if( astIsBOP( offset_expr, AST_OP_ADD ) = FALSE ) then return FALSE
+		dim as ASTNODE ptr address = offset_expr->l
+		if( address = NULL ) then return FALSE
+		if( astGetClass( address ) <> AST_NODECLASS_ADDROF ) then return FALSE
+		return astIsAccessToLocal( address->l )
+
+	case else
+		return FALSE
 	end select
-
 end function
 
 function astIsRelationalBop( byval n as ASTNODE ptr ) as integer

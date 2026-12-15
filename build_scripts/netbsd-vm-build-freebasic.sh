@@ -349,6 +349,7 @@ make_source_archive() {
 		--exclude='./.build*' \
 		--exclude='./OMA' \
 		--exclude='./OMA_old' \
+		--exclude='./local_build_scripts' \
 		--exclude='./remote_probe_temp' \
 		--exclude='./nuttx-suite-logs' \
 		--exclude='./package-root' \

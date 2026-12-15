@@ -143,7 +143,7 @@ binutils instead of ARM CeGCC:
 ./build_scripts/wince/run-mips-fbctests.sh --build-only --jobs 2
 ./build_scripts/wince/run-exampleageddon.sh \
     --arch mips --compile-only --jobs 2
-./build_scripts/wince/build-oma-games.sh --arch mips
+./local_build_scripts/wince/build-oma-games.sh --arch mips
 ./build_scripts/wince/package-mips-cross-sdk.sh
 ```
 
@@ -243,15 +243,15 @@ and byte-compares it with the staging tree before declaring it ready.
 Build packages without launching the emulator:
 
 ```console
-./build_scripts/wince/build-oma-games.sh
-./build_scripts/wince/build-oma-games.sh --arch mips
+./local_build_scripts/wince/build-oma-games.sh
+./local_build_scripts/wince/build-oma-games.sh --arch mips
 ```
 
 Re-run launch qualification against those exact packages:
 
 ```console
-./build_scripts/wince/run-oma-games.sh --skip-build --stability 15
-./build_scripts/wince/run-mips-oma-games.sh --skip-build --stability 15
+./local_build_scripts/wince/run-oma-games.sh --skip-build --stability 15
+./local_build_scripts/wince/run-mips-oma-games.sh --skip-build --stability 15
 ```
 
 <!-- end of docs/wince.md -->

@@ -121,14 +121,22 @@ function symbStructBegin _
 end function
 
 sub symbStructAddBase( byval s as FBSYMBOL ptr, byval base_ as FBSYMBOL ptr )
+	if( (s = NULL) orelse (base_ = NULL) orelse (s = base_) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	static as FBARRAYDIM dTB(0 to 0)
 
-	assert( s->udt.base = NULL )
+	if( s->udt.base <> NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	'' (using base$ instead of $base to prevent gdb/stabs confusion,
 	'' where leading $ has special meaning)
 	s->udt.base = symbAddField( s, "base$", 0, dTB(), FB_DATATYPE_STRUCT, base_, 0, 0, 0 )
 
+	if( s->udt.base = NULL ) then exit sub
 	symbNamespaceImportEx( base_, s )
 
 	if( symbGetHasRTTI( base_ ) ) then
@@ -169,8 +177,8 @@ function typeCalcNaturalAlign _
 	'' This is an architecture ABI property shared by m68k operating systems;
 	'' processor baselines such as 68000 remain platform policy.
 	if( fbGetCpuFamily( ) = FB_CPUFAMILY_M68K ) then
-		if( align > 2 ) then
-			align = 2
+		if( align > sizeof( short ) ) then
+			align = sizeof( short )
 		end if
 	end if
 
@@ -183,8 +191,8 @@ function typeCalcNaturalAlign _
 		(env.clopt.target = FB_COMPTARGET_RISCOS) ) then
 		'' On the targets above, everything that is otherwise 8-byte aligned
 		'' is actually 4-byte aligned.
-		if( align = 8 ) then
-			align = 4
+		if( align = sizeof( longint ) ) then
+			align = sizeof( long )
 		end if
 	end if
 
@@ -192,8 +200,8 @@ function typeCalcNaturalAlign _
 	'' Wide integers still occupy 16 bytes, but their storage and aggregate
 	'' layout must respect that target limit.
 	if( env.clopt.target = FB_COMPTARGET_WINCE ) then
-		if( align > 8 ) then
-			align = 8
+		if( align > sizeof( longint ) ) then
+			align = sizeof( longint )
 		end if
 	end if
 
@@ -264,24 +272,24 @@ end function
 
 private function hCheckUDTSize _
 	( _
-		byval udtlen as ulongint, _
-		byval fieldlen as ulongint, _
-		byval fieldpad as uinteger _
+		byval udtlen as longint, _
+		byval fieldlen as longint, _
+		byval fieldpad as integer _
 	) as integer
 
-	dim as ulongint n = any
-
-	n = udtlen
-	n += fieldlen
-	n += fieldpad
-
-	if( n > &h7FFFFFFFull ) then
-		function = FALSE
+	'' The compiler limits a record to a signed 32-bit byte count.
+	'' Check the remaining room before adding any source-controlled sizes.
+	const MAX_UDT_BYTES = &h7FFFFFFFLL
+	if( (udtlen < 0) orelse (udtlen > MAX_UDT_BYTES) orelse _
+	    (fieldlen < 0) orelse (fieldlen > MAX_UDT_BYTES - udtlen) orelse _
+	    (fieldpad < 0) orelse (fieldpad > MAX_UDT_BYTES - udtlen - fieldlen) ) then
 		errReport( FB_ERRMSG_UDTTOOBIG )
-	else
-		function = TRUE
+		return FALSE
 	end if
+	return TRUE
 end function
+
+const BITS_PER_BYTE = 8
 
 private function hBitfieldPaddingContainer _
 	( _
@@ -289,22 +297,14 @@ private function hBitfieldPaddingContainer _
 		byval pad as integer _
 	) as integer
 
-	if( (bits <= 8) and (pad >= 1) ) then
-		return 1
-	end if
-
-	if( (bits <= 16) and (pad >= 2) ) then
-		return 2
-	end if
-
-	if( (bits <= 32) and (pad >= 4) ) then
-		return 4
-	end if
-
-	if( (bits <= 64) and (pad >= 8) ) then
-		return 8
-	end if
-
+	'' The smallest supported integer container that holds the field
+	'' must also fit completely in the alignment gap.
+	dim as integer bytes = sizeof( byte )
+	while( (bytes <= pad) andalso (bytes <= sizeof( longint )) )
+		if( bits <= bytes * BITS_PER_BYTE ) then return bytes
+		bytes *= 2
+	wend
+	return 0
 end function
 
 private function hBitfieldContainerType _
@@ -314,28 +314,28 @@ private function hBitfieldContainerType _
 	) as integer
 
 	select case lgt
-	case 1
+	case sizeof( byte )
 		if( typeIsSigned( dtype ) ) then
 			return FB_DATATYPE_BYTE
 		else
 			return FB_DATATYPE_UBYTE
 		end if
 
-	case 2
+	case sizeof( short )
 		if( typeIsSigned( dtype ) ) then
 			return FB_DATATYPE_SHORT
 		else
 			return FB_DATATYPE_USHORT
 		end if
 
-	case 4
+	case sizeof( long )
 		if( typeIsSigned( dtype ) ) then
 			return FB_DATATYPE_LONG
 		else
 			return FB_DATATYPE_ULONG
 		end if
 
-	case 8
+	case sizeof( longint )
 		if( typeIsSigned( dtype ) ) then
 			return FB_DATATYPE_LONGINT
 		else
@@ -343,7 +343,7 @@ private function hBitfieldContainerType _
 		end if
 	end select
 
-	function = dtype
+	return dtype
 end function
 
 '':::::
@@ -356,7 +356,8 @@ function symbCheckBitField _
 	) as integer
 
 	'' <= 0 or > sizeof(type)?
-	if( (bits <= 0) or (bits > lgt*8) ) then
+	if( (bits <= 0) orelse (lgt <= 0) orelse (lgt > sizeof( longint )) orelse _
+	    (bits > lgt * BITS_PER_BYTE) ) then
 		return FALSE
 	end if
 
@@ -368,12 +369,9 @@ function symbCheckBitField _
 		return TRUE
 
 	case FB_DATATYPE_LONGINT, FB_DATATYPE_ULONGINT
-		'' Allow 64bit bitfields on 64bit
-		'' FB-LINTER: DISABLE-NEXT-LINE FBL006 REASON: 32-bit targets need dedicated lowering before this support can be enabled
-		'' TODO: Support 64-bit bitfield access on 32-bit targets.
-		'' 64bit bitfields remain unsupported on 32bit because bitfield
-		'' accesses are based on the default word size.
-		function = fbIs64bit( )
+		'' Bitfield accesses use the target's default word size, so a
+		'' 64-bit container requires a 64-bit target.
+		return fbIs64bit( )
 	case else
 		return FALSE
 	end select
@@ -423,7 +421,11 @@ function symbAddField _
 	dim as FB_SEMANTIC_LAYOUT_DECISION semantic_layout
 	dim as integer semantic_padding = 0
 
-	function = NULL
+	if( parent = NULL ) then return NULL
+	if( (typeGetDtAndPtrOnly( dtype ) = FB_DATATYPE_STRUCT) andalso (subtype = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 	desc = NULL
 
 	'' calc length if it wasn't given
@@ -444,10 +446,12 @@ function symbAddField _
 		'' Note: using the exact descriptor type corresponding to the
 		'' amount of dimensions found in the field declaration.
 		desctype = symbAddArrayDescriptorType( dimensions, dtype, subtype )
+		if( desctype = NULL ) then return NULL
 
 		desc = symbAddField( parent, id, 0, emptydTB(), _
 				FB_DATATYPE_STRUCT, desctype, _
 				0, 0, FB_SYMBATTRIB_DESCRIPTOR )
+		if( desc = NULL ) then return NULL
 
 		'' Same offset for the fake array field as for the descriptor,
 		'' to make astNewARG()'s job easier
@@ -470,11 +474,13 @@ function symbAddField _
 		if( parent->udt.bitpos > 0 ) then
 			'' Find the last field (skipping over methods etc.)
 			tail = parent->udt.ns.symtb.tail
-			while( symbIsField( tail ) = FALSE )
+			while( (tail <> NULL) andalso (symbIsField( tail ) = FALSE) )
 				tail = tail->prev
 			wend
-
-			assert( symbIsBitfield( tail ) )
+			if( (tail = NULL) orelse (symbIsBitfield( tail ) = FALSE) ) then
+				errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+				return NULL
+			end if
 
 			'' Microsoft layout starts a new allocation unit when the
 			'' underlying integer size changes. GCC layout may continue in
@@ -483,8 +489,8 @@ function symbAddField _
 				env.clopt.msbitfields andalso (lgt <> tail->lgt)
 
 			'' Too many bits to fit into previous bitfield container field?
-			if( starts_new_ms_container or _
-			    (parent->udt.bitpos + bits > tail->lgt*8) ) then
+			if( starts_new_ms_container orelse _
+			    (parent->udt.bitpos + bits > tail->lgt * BITS_PER_BYTE) ) then
 				'' Start new container field, this bitfield will be at bitpos 0 in it
 				parent->udt.bitpos = 0
 			else
@@ -515,22 +521,15 @@ function symbAddField _
 		pad = hCalcPadding( _
 			offset, parent->udt.align, dtype, subtype, attrib, @semantic_layout, _
 			typealign)
-		if( pad > 0 ) then
-
-			'' bitfield?
-				if( bits > 0 ) then
-					'' not M$-way?
-					if( env.clopt.msbitfields = FALSE ) then
-						'' follow the GCC ABI..
-						var bitfieldpad = hBitfieldPaddingContainer( bits, pad )
-						if( bitfieldpad > 0 ) then
-							lgt = bitfieldpad
-							pad = 0
-							dtype = hBitfieldContainerType( dtype, lgt )
-						end if
-
-					end if
-				end if
+		'' GCC can place a bitfield in the alignment gap before a
+		'' new container. Microsoft layout always starts a full one.
+		if( (pad > 0) andalso (bits > 0) andalso (env.clopt.msbitfields = FALSE) ) then
+			var container = hBitfieldPaddingContainer( bits, pad )
+			if( container > 0 ) then
+				lgt = container
+				pad = 0
+				dtype = hBitfieldContainerType( dtype, container )
+			end if
 		end if
 
 		'' Check whether adding this field would make the UDT be too big
@@ -554,6 +553,7 @@ function symbAddField _
 	base_parent = parent
 	do while( symbGetUDTIsAnon( base_parent ) )
 		base_parent = symbGetUDTAnonParent( base_parent )
+		if( base_parent = NULL ) then return NULL
 	loop
 
 	'' Preserve LOCAL
@@ -573,7 +573,7 @@ function symbAddField _
 			FB_SYMBCLASS_FIELD, id, NULL, dtype, subtype, _
 			attrib, FB_PROCATTRIB_NONE )
 	if( sym = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	sym->lgt = lgt
@@ -655,28 +655,18 @@ function symbAddField _
 				end if
 			end if
 
-		case FB_DATATYPE_FIXSTR
-			'' only the first field in a UNION can decide if it will be zeroed or filled
-			if( symbGetUDTIsUnion( parent ) ) then
-				if( (symbGetUDTHasFilledField( parent ) = FALSE) andalso _
-				    (symbGetUDTHasZeroedField( parent ) = FALSE) ) then
-					symbSetUDTHasFilledField( parent )
-				end if
-			else
-				symbSetUDTHasFilledField( parent )
-			end if
-
 		case else
-			'' only the first field in a UNION can decide if it will be zeroed or filled
-			if( symbGetUDTIsUnion( parent ) ) then
-				if( (symbGetUDTHasFilledField( parent ) = FALSE) andalso _
-				    (symbGetUDTHasZeroedField( parent ) = FALSE) ) then
+			'' Only the first field determines the initial contents of
+			'' a union. Fixed strings start filled, other scalars zeroed.
+			if( (symbGetUDTIsUnion( parent ) = FALSE) orelse _
+			    ((symbGetUDTHasFilledField( parent ) = FALSE) andalso _
+			     (symbGetUDTHasZeroedField( parent ) = FALSE)) ) then
+				if( typeGetDtAndPtrOnly( dtype ) = FB_DATATYPE_FIXSTR ) then
+					symbSetUDTHasFilledField( parent )
+				else
 					symbSetUDTHasZeroedField( parent )
 				end if
-			else
-				symbSetUDTHasZeroedField( parent )
 			end if
-
 		end select
 	end if
 
@@ -716,7 +706,7 @@ function symbAddField _
 	sym->parent = parent
 
 	fbSemanticModelLayoutField(parent, sym, alloc_field, semantic_layout, semantic_padding, realsize)
-	function = sym
+	return sym
 end function
 
 sub symbInsertInnerUDT _
@@ -726,13 +716,28 @@ sub symbInsertInnerUDT _
 	)
 
 	dim as FBSYMBOL ptr fld = any
-	dim as FBSYMBOLTB ptr symtb = any
 	dim as integer pad = any
 	dim as FB_SEMANTIC_LAYOUT_DECISION semantic_layout
-	dim as longint semantic_old_offset = parent->ofs, semantic_old_length = parent->lgt
+
+	'' Check both tables before changing offsets or splicing their lists.
+	if( (parent = NULL) orelse (inner = NULL) orelse (parent = inner) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	'' Splice the namespace tables, keeping each field's lexical parent
+	'' intact for anonymous member traversal.
+	dim byref outerTable as FBSYMBOLTB = parent->udt.ns.symtb
+	dim byref innerTable as FBSYMBOLTB = inner->udt.ns.symtb
+	if( (innerTable.head = NULL) <> (innerTable.tail = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	var isUnion = symbGetUDTIsUnion( parent )
+	dim as longint semantic_old_offset = parent->ofs
+	dim as longint semantic_old_length = parent->lgt
 	dim as integer semantic_old_natural = parent->udt.natalign
 
-	if( symbGetUDTIsUnion( parent ) = FALSE ) then
+	if( isUnion = FALSE ) then
 		'' calc padding (should be aligned like if an UDT field was being added)
 		pad = hCalcPadding( parent->ofs, parent->udt.align, FB_DATATYPE_STRUCT, inner, FB_SYMBATTRIB_NONE, @semantic_layout )
 		if( hCheckUDTSize( parent->ofs, 0, pad ) ) then
@@ -743,7 +748,7 @@ sub symbInsertInnerUDT _
 		semantic_old_offset, semantic_old_length, semantic_old_natural)
 
 	'' move the nodes from inner to parent
-	fld = inner->udt.ns.symtb.head
+	fld = innerTable.head
 
 	'' unless it's a fake struct
 	if( fld = NULL ) then
@@ -751,14 +756,12 @@ sub symbInsertInnerUDT _
 		exit sub
 	end if
 
-	fld->prev = parent->udt.ns.symtb.tail
-	if( parent->udt.ns.symtb.tail = NULL ) then
-		parent->udt.ns.symtb.head = fld
+	fld->prev = outerTable.tail
+	if( outerTable.tail = NULL ) then
+		outerTable.head = fld
 	else
-		parent->udt.ns.symtb.tail->next = fld
+		outerTable.tail->next = fld
 	end if
-
-	symtb = @parent->udt.ns.symtb
 
 	'' Link fields to the parent, so lookups will find them, but without
 	'' breaking their FBSYMBOL.parent pointers which are needed for
@@ -766,9 +769,9 @@ sub symbInsertInnerUDT _
 	while( fld )
 		dim as longint semantic_old_member_offset = fld->ofs
 
-		fld->symtb = symtb
+		fld->symtb = @outerTable
 
-		if( symbGetUDTIsUnion( parent ) ) then
+		if( isUnion ) then
 			symbSetIsUnionField( fld )
 		else
 			fld->ofs += parent->ofs
@@ -778,10 +781,10 @@ sub symbInsertInnerUDT _
 		fld = fld->next
 	wend
 
-	parent->udt.ns.symtb.tail = inner->udt.ns.symtb.tail
+	outerTable.tail = innerTable.tail
 
 	'' struct? update ofs + len
-	if( symbGetUDTIsUnion( parent ) = FALSE ) then
+	if( isUnion = FALSE ) then
 		parent->ofs += inner->lgt
 		parent->lgt = parent->ofs
 	'' union.. update len, if bigger
@@ -801,8 +804,8 @@ sub symbInsertInnerUDT _
 	parent->udt.bitpos = 0
 
 	'' remove from inner udt list
-	inner->udt.ns.symtb.head = NULL
-	inner->udt.ns.symtb.tail = NULL
+	innerTable.head = NULL
+	innerTable.tail = NULL
 
 	inner->parent = parent
 
@@ -847,7 +850,7 @@ private sub struct_analyze( byval fld as FBSYMBOL ptr, byref part1 as integer, b
 		fld=symbUdtGetNextField(fld)
 	wend
 
-	if lgt>8 then
+	if( lgt > sizeof( longint ) ) then
 		''case array in type eg type udt / array(0 to 1) as integer /end type
 		if part1+part2=KPART1INTEGER then
 			part1=KSTRUCT_RR
@@ -868,15 +871,16 @@ function hGetMagicStructNumber( byval sym as FBSYMBOL ptr ) as integer
 	return part1 + part2
 end function
 
-private function hGetReturnTypeGas64SystemV( byval sym as FBSYMBOL ptr ) as integer
+private function hGetReturnTypeGas64SystemV( byref sym as FBSYMBOL ) as integer
 
 	assert( env.clopt.backend = FB_BACKEND_GAS64 )
 	assert( (env.clopt.target = FB_COMPTARGET_LINUX) or  (env.clopt.target = FB_COMPTARGET_FREEBSD))
 
 	'' Linux gas64 could use 2 registers
 
-	if( sym->lgt <= typeGetSize( FB_DATATYPE_LONGINT ) * 2 ) then
-		select case as const hGetMagicStructNumber( sym )
+	const REGISTER_PAIR_BYTES = sizeof( longint ) * 2
+	if( sym.lgt <= REGISTER_PAIR_BYTES ) then
+		select case as const hGetMagicStructNumber( @sym )
 			case KSTRUCT_R ''only integers in RAX
 				'' don't set retin2regs, it's handled by datatype only
 				'' sym->udt.retin2regs = FB_STRUCT_R
@@ -886,16 +890,16 @@ private function hGetReturnTypeGas64SystemV( byval sym as FBSYMBOL ptr ) as inte
 				'' sym->udt.retin2regs = FB_STRUCT_X
 				return FB_DATATYPE_DOUBLE
 			case KSTRUCT_RR ''only integers in RAX/RDX
-				sym->udt.retin2regs = FB_STRUCT_RR
+				sym.udt.retin2regs = FB_STRUCT_RR
 				return FB_DATATYPE_STRUCT
 			case KSTRUCT_RX ''first part in RAX then in XMMO
-				 sym->udt.retin2regs = FB_STRUCT_RX
+				 sym.udt.retin2regs = FB_STRUCT_RX
 				 return FB_DATATYPE_STRUCT
 			case KSTRUCT_XR ''first part in XMMO then in RAX
-				sym->udt.retin2regs = FB_STRUCT_XR
+				sym.udt.retin2regs = FB_STRUCT_XR
 				return FB_DATATYPE_STRUCT
 			case KSTRUCT_XX ''only floats in XMM0/XMM1
-				sym->udt.retin2regs = FB_STRUCT_XX
+				sym.udt.retin2regs = FB_STRUCT_XX
 				return FB_DATATYPE_STRUCT
 			case else
 				return FB_DATATYPE_STRUCT
@@ -908,9 +912,12 @@ private function hGetReturnTypeGas64SystemV( byval sym as FBSYMBOL ptr ) as inte
 end function
 
 private function hGetReturnType( byval sym as FBSYMBOL ptr ) as integer
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return typeAddrOf( FB_DATATYPE_STRUCT )
+	end if
 	dim as FBSYMBOL ptr fld = any
-	dim as integer res = any, unpadlen = any
-	dim as longint unpadlen64 = any
+	dim as integer res = FB_DATATYPE_VOID
 
 	'' UDT has a dtor, copy-ctor or virtual methods?
 	if( symbCompIsTrivial( sym ) = FALSE ) then
@@ -934,7 +941,7 @@ private function hGetReturnType( byval sym as FBSYMBOL ptr ) as integer
 	if( fbIs64Bit() ) then
 		if( env.clopt.backend = FB_BACKEND_GAS64 ) then
 			if( (env.target.options and FB_TARGETOPT_GAS64_SYSV_STRUCTRET) <> 0 ) then
-				return hGetReturnTypeGas64SystemV( sym )
+				return hGetReturnTypeGas64SystemV( *sym )
 			end if
 		end if
 	end if
@@ -947,113 +954,49 @@ private function hGetReturnType( byval sym as FBSYMBOL ptr ) as integer
 	'' Otherwise, 32-bit gas (linux / dos) &  64-bit BSD's, etc
 	'' compute a usable return type
 
-	res = FB_DATATYPE_VOID
+	'' A filtered member list may be empty. Return such a record through
+	'' the hidden result pointer instead of assuming a scalar field exists.
+	'' Keep the original width until the register size has been checked.
+	var unpadlen = symbGetUDTUnpadLen( sym )
+	select case unpadlen
+	case sizeof( byte )
+		return FB_DATATYPE_BYTE
 
-	'' Check whether the structure is small enough to be returned in
-	'' registers, and if so, select the proper dtype. For this, the
-	'' un-padded UDT length should be checked so we can handle the cases
-	'' where length=1/2/3.
-	unpadlen64 = symbGetUDTUnpadLen( sym )
+	case sizeof( short )
+		return FB_DATATYPE_SHORT
 
-	'' Check for longint -> integer overflow, otherwise that could happen
-	'' to the SELECT's temp var below
-	unpadlen = unpadlen64
-	if( unpadlen <> unpadlen64 ) then
-		'' very big structure (> 2GiB), no way to return in registers
-		return FB_DATATYPE_STRUCT
-	end if
-
-	'' A filtered member list may contain no instance field. Without one,
-	'' the scalar register cases cannot classify the result; keep the
-	'' existing hidden-result fallback instead of dereferencing NULL.
-	select case as const( unpadlen )
-	case 1
-		res = FB_DATATYPE_BYTE
-
-	case 2
-		res = FB_DATATYPE_SHORT
-
-	case 3
-		'' return as int only if first is a short
+	case sizeof( short ) + 1
 		fld = symbUdtGetFirstField( sym )
-		if( fld = NULL ) then
-			return typeAddrOf( FB_DATATYPE_STRUCT )
-		end if
-		if( fld->lgt = 2 ) then
-			'' and if the struct is not packed
-			if( sym->lgt >= 4 ) then
-				res = FB_DATATYPE_LONG
-			end if
-		end if
+		if( (fld <> NULL) andalso (fld->lgt = sizeof( short )) andalso _
+		    (sym->lgt >= sizeof( long )) ) then return FB_DATATYPE_LONG
 
-	case 4
-		'' return in ST(0) if there's only one element and it's a SINGLE
+	case sizeof( long ), sizeof( longint )
+		'' Follow single-field wrappers. Only a matching floating field
+		'' changes the integer register result to a floating-point result.
+		res = iif( unpadlen = sizeof( long ), FB_DATATYPE_LONG, FB_DATATYPE_LONGINT )
 		do
 			fld = symbUdtGetFirstField( sym )
-			if( fld = NULL ) then
-				return typeAddrOf( FB_DATATYPE_STRUCT )
-			end if
-
-			'' second field?
-			if( symbUdtGetNextField( fld ) ) then
+			if( fld = NULL ) then return typeAddrOf( FB_DATATYPE_STRUCT )
+			if( symbUdtGetNextField( fld ) ) then exit do
+			select case typeGetDtAndPtrOnly( fld->typ )
+			case FB_DATATYPE_STRUCT
+				sym = fld->subtype
+				if( sym = NULL ) then return typeAddrOf( FB_DATATYPE_STRUCT )
+			case FB_DATATYPE_SINGLE
+				if( unpadlen = sizeof( single ) ) then res = FB_DATATYPE_SINGLE
 				exit do
-			end if
-
-			if( typeGetDtAndPtrOnly( fld->typ ) = FB_DATATYPE_SINGLE ) then
-				res = FB_DATATYPE_SINGLE
-			end if
-
-			if( typeGetDtAndPtrOnly( fld->typ ) <> FB_DATATYPE_STRUCT ) then
+			case FB_DATATYPE_DOUBLE
+				if( unpadlen = sizeof( double ) ) then res = FB_DATATYPE_DOUBLE
 				exit do
-			end if
-
-			sym = fld->subtype
+			case else
+				exit do
+			end select
 		loop
 
-		if( res = FB_DATATYPE_VOID ) then
-			res = FB_DATATYPE_LONG
-		end if
-
-	case 5, 6, 7
-		'' return as longint only if first is a small int
+	case sizeof( long ) + 1 to sizeof( longint ) - 1
 		fld = symbUdtGetFirstField( sym )
-		if( fld = NULL ) then
-			return typeAddrOf( FB_DATATYPE_STRUCT )
-		end if
-		if( fld->lgt <= 4 ) then
-			'' and if the struct is not packed
-			if( sym->lgt >= 8 ) then
-				res = FB_DATATYPE_LONGINT
-			end if
-		end if
-
-	case 8
-		'' return in ST(0) if there's only one element and it's a DOUBLE
-		do
-			fld = symbUdtGetFirstField( sym )
-			if( fld = NULL ) then
-				return typeAddrOf( FB_DATATYPE_STRUCT )
-			end if
-
-			'' second field?
-			if( symbUdtGetNextField( fld ) ) then
-				exit do
-			end if
-
-			if( typeGetDtAndPtrOnly( fld->typ ) = FB_DATATYPE_DOUBLE ) then
-				res = FB_DATATYPE_DOUBLE
-			end if
-
-			if( typeGetDtAndPtrOnly( fld->typ ) <> FB_DATATYPE_STRUCT ) then
-				exit do
-			end if
-
-			sym = fld->subtype
-		loop
-
-		if( res = FB_DATATYPE_VOID ) then
-			res = FB_DATATYPE_LONGINT
-		end if
+		if( (fld <> NULL) andalso (fld->lgt <= sizeof( long )) andalso _
+		    (sym->lgt >= sizeof( longint )) ) then return FB_DATATYPE_LONGINT
 	end select
 
 	'' Nothing matched?
@@ -1062,7 +1005,7 @@ private function hGetReturnType( byval sym as FBSYMBOL ptr ) as integer
 		res = typeAddrOf( FB_DATATYPE_STRUCT )
 	end if
 
-	function = res
+	return res
 end function
 
 sub symbStructEnd _
@@ -1078,6 +1021,11 @@ sub symbStructEnd _
 	'' end nesting?
 	if( isnested ) then
 		symbNestEnd( FALSE )
+	end if
+
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
 	end if
 
 	'' save length without the tail padding added below
@@ -1157,6 +1105,9 @@ end sub
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
 sub symbDelStruct( byval s as FBSYMBOL ptr )
+	if( s = NULL ) then
+		exit sub
+	end if
 	symbDelNamespaceMembers( s, (not symbGetUDTIsAnon( s )) )
 
 	if( s->udt.ext ) then
@@ -1215,7 +1166,7 @@ private function hFindCommonParent _
 		a = a->parent
 	wend
 
-	function = NULL
+	return NULL
 end function
 
 function symbUdtGetNextInitableField( byval sym as FBSYMBOL ptr ) as FBSYMBOL ptr
@@ -1291,7 +1242,7 @@ function symbGetUDTBaseLevel _
 		byval baseSym as FBSYMBOL ptr _
 	) as integer
 
-	if( s = NULL or baseSym = NULL ) then
+	if( s = NULL orelse baseSym = NULL ) then
 		return 0
 	end if
 
@@ -1299,14 +1250,11 @@ function symbGetUDTBaseLevel _
 	assert( symbIsStruct( baseSym ) )
 
 	var level = 1
-	do until( s->udt.base = NULL )
-		if( s->udt.base->subtype = baseSym ) then
-			return level
-		End If
-
+	while( (s <> NULL) andalso (s->udt.base <> NULL) )
 		s = s->udt.base->subtype
+		if( s = baseSym ) then return level
 		level += 1
-	Loop
+	wend
 
 	return 0
 

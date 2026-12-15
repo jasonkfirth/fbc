@@ -46,7 +46,9 @@ declare sub fbSemanticModelExportBinding _
 '':::::
 sub parserProcCallInit( )
 
-	listInit( @parser.ovlarglist, 32*4, len( FB_CALL_ARG ), LIST_FLAGS_NOCLEAR )
+	'' One list pool serves all nested calls during argument parsing.
+	const ARG_POOL_SIZE = 128
+	listInit( @parser.ovlarglist, ARG_POOL_SIZE, len( FB_CALL_ARG ), LIST_FLAGS_NOCLEAR )
 
 end sub
 
@@ -130,7 +132,7 @@ private function hProcArg _
 		hArrayArgMode( expr, amode )
 	end if
 
-	function = TRUE
+	return TRUE
 end function
 
 private sub hOvlProcArg _
@@ -242,11 +244,11 @@ declare sub fbSemanticModelExportMemberBinding _
 '' Reuse the selected callee binding rather than emitting the overload head.
 private function hExportCalleeBinding _
 	( byval proc as FBSYMBOL ptr, byval base_parent as FBSYMBOL ptr, _
-	  byval arg_list as FB_CALL_ARG_LIST ptr, byval source as LEX_LOCATION ptr ) as longint
+	  byref arg_list as FB_CALL_ARG_LIST, byval source as LEX_LOCATION ptr ) as longint
 	if( source = NULL ) then return 0
 	dim as longint reference
-	if( arg_list->semantic_receiver <> NULL ) then
-		reference = fbSemanticModelExportCallBinding(proc, arg_list->semantic_receiver, *source, FALSE)
+	if( arg_list.semantic_receiver <> NULL ) then
+		reference = fbSemanticModelExportCallBinding(proc, arg_list.semantic_receiver, *source, FALSE)
 	elseif( (base_parent <> NULL) andalso symbIsStruct(base_parent) ) then
 		reference = fbSemanticModelExportCallBinding(proc, base_parent, *source, TRUE)
 	else
@@ -255,9 +257,9 @@ private function hExportCalleeBinding _
 	'' Retain the receiver before astNewARG applies the getter's THIS type.
 	'' This distinguishes a mutable object using a CONST getter from an
 	'' object made CONST by its declaration or an explicit source cast.
-	if( symbIsMethod(proc) and (arg_list->head <> NULL) ) then
-		if( arg_list->head->expr <> NULL ) then
-			fbSemanticModelRetainCallReceiverType(reference, astGetFullType(arg_list->head->expr))
+	if( symbIsMethod(proc) and (arg_list.head <> NULL) ) then
+		if( arg_list.head->expr <> NULL ) then
+			fbSemanticModelRetainCallReceiverType(reference, astGetFullType(arg_list.head->expr))
 		end if
 	end if
 	return reference
@@ -267,7 +269,7 @@ private function hOvlProcArgList _
 	( _
 		byval base_parent as FBSYMBOL ptr, _
 		byval proc as FBSYMBOL ptr, _
-		byval arg_list as FB_CALL_ARG_LIST ptr, _
+		byref arg_list as FB_CALL_ARG_LIST, _
 		byval options as FB_PARSEROPT, _
 		byval semantic_site as LEX_LOCATION ptr _
 	) as ASTNODE ptr
@@ -278,12 +280,11 @@ private function hOvlProcArgList _
 	dim as FB_CALL_ARG ptr arg = any, nxt = any
 	dim as FB_ERRMSG err_num = FB_ERRMSG_OK
 
-	function = NULL
 	have_eq_outside_parens = FALSE
 
 	params = symGetProcOvlMaxParams( proc )
 
-	args = arg_list->args
+	args = arg_list.args
 	if( (options and FB_PARSEROPT_HASINSTPTR) <> 0 ) then
 		args -= 1
 	end if
@@ -306,7 +307,7 @@ private function hOvlProcArgList _
 			end if
 
 			'' alloc a new arg
-			arg = symbAllocOvlCallArg( @parser.ovlarglist, arg_list, FALSE )
+			arg = symbAllocOvlCallArg( @parser.ovlarglist, @arg_list, FALSE )
 
 			hOvlProcArg( arg, have_eq_outside_parens )
 
@@ -341,15 +342,15 @@ private function hOvlProcArgList _
 	ovlproc = symbFindClosestOvlProc( proc, _
 	                                  args, _
 	                                  iif( (options and FB_PARSEROPT_HASINSTPTR) <> 0, _
-	                                       arg_list->head->next, _
-	                                       arg_list->head ), _
+	                                       arg_list.head->next, _
+	                                       arg_list.head ), _
 	                                  @err_num, _
 	                                  find_options )
 	dim as longint semantic_resolution = fbSemanticModelLastResolution( )
 	fbSemanticModelResolutionUse(semantic_resolution, semantic_site)
 
 	if( ovlproc = NULL ) then
-		symbFreeOvlCallArgs( @parser.ovlarglist, arg_list )
+		symbFreeOvlCallArgs( @parser.ovlarglist, @arg_list )
 
 		if( err_num = FB_ERRMSG_OK ) then
 			err_num = FB_ERRMSG_NOMATCHINGPROC
@@ -389,23 +390,23 @@ private function hOvlProcArgList _
 			end if
 
 			'' pass the instance ptr of the current method
-			arg = symbAllocOvlCallArg( @parser.ovlarglist, arg_list, TRUE )
+			arg = symbAllocOvlCallArg( @parser.ovlarglist, @arg_list, TRUE )
 			arg->expr = astBuildVarField( symbGetParamVar( symbGetProcHeadParam( parser.currproc ) ) )
 			arg->mode = INVALID
-			arg_list->semantic_receiver = astGetSubtype( arg->expr )
+			arg_list.semantic_receiver = astGetSubtype( arg->expr )
 		end if
 
 		'' re-add the instance ptr
 		args += 1
 
-		fbSemanticModelCompareBegin(semantic_compare_probe, proc, arg_list->head->expr, arg_list->semantic_receiver)
-		fbSemanticModelCollectionEmptyBegin(semantic_collection_empty, proc, arg_list->head->expr, arg_list->semantic_receiver)
-		procexpr = hGetVtableLookupIfNeeded( proc, arg_list->head->expr, options )
+		fbSemanticModelCompareBegin(semantic_compare_probe, proc, arg_list.head->expr, arg_list.semantic_receiver)
+		fbSemanticModelCollectionEmptyBegin(semantic_collection_empty, proc, arg_list.head->expr, arg_list.semantic_receiver)
+		procexpr = hGetVtableLookupIfNeeded( proc, arg_list.head->expr, options )
 	else
 		'' remove the instance ptr
 		if( (options and FB_PARSEROPT_HASINSTPTR) <> 0 ) then
-			arg = arg_list->head
-			arg_list->head = arg->next
+			arg = arg_list.head
+			arg_list.head = arg->next
 			astDelTree( arg->expr )
 			symbFreeOvlCallArg( @parser.ovlarglist, arg )
 		end if
@@ -419,7 +420,7 @@ private function hOvlProcArgList _
 		procexpr->semantic_binding = semantic_binding
 		fbSemanticModelSetAccess(procexpr, "callee")
 	else
-		arg = arg_list->head
+		arg = arg_list.head
 		do while( arg <> NULL )
 			nxt = arg->next
 			symbFreeOvlCallArg( @parser.ovlarglist, arg )
@@ -430,7 +431,7 @@ private function hOvlProcArgList _
 
 	'' add to tree
 	param = symbGetProcHeadParam( proc )
-	arg = arg_list->head
+	arg = arg_list.head
 	for i = 0 to args-1
 		nxt = arg->next
 
@@ -470,7 +471,7 @@ private function hOvlProcArgList _
 
 	fbSemanticModelCompareFinish(semantic_compare_probe, semantic_binding)
 	fbSemanticModelCollectionEmptyFinish(semantic_collection_empty, semantic_binding)
-	function = procexpr
+	return procexpr
 end function
 
 '':::::
@@ -494,17 +495,30 @@ function cProcArgList _
 	dim as FBSYMBOL ptr param = any
 	dim as ASTNODE ptr procexpr = any, expr = any
 	dim as FB_CALL_ARG ptr arg = any
+
+	'' The caller supplies the receiver as the first argument for both
+	'' overload resolution and direct calls.
+	if( (proc = NULL) orelse (arg_list = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	if( (options and FB_PARSEROPT_HASINSTPTR) <> 0 ) then
+		if( arg_list->head = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			return NULL
+		end if
+	end if
+
 	if( ptrexpr <> NULL ) then semantic_site = NULL
 
 	'' overloaded?
 	if( symbGetProcIsOverloaded( proc ) ) then
 		'' only if there's more than one overloaded function
 		if( symbGetProcOvlNext( proc ) <> NULL ) then
-			return hOvlProcArgList( base_parent, proc, arg_list, options, semantic_site )
+			return hOvlProcArgList( base_parent, proc, *arg_list, options, semantic_site )
 		end if
 	end if
 
-	function = NULL
 	have_eq_outside_parens = FALSE
 
 	'' Check visibility of the procedure (to be called)
@@ -558,7 +572,7 @@ function cProcArgList _
 		end if
 	end if
 
-	semantic_binding = hExportCalleeBinding(proc, base_parent, arg_list, semantic_site)
+	semantic_binding = hExportCalleeBinding(proc, base_parent, *arg_list, semantic_site)
 	procexpr = astNewCALL( proc, ptrexpr )
 	if( procexpr <> NULL ) then
 		procexpr->semantic_binding = semantic_binding
@@ -700,7 +714,7 @@ function cProcArgList _
 
 	fbSemanticModelCompareFinish(semantic_compare_probe, semantic_binding)
 	fbSemanticModelCollectionEmptyFinish(semantic_collection_empty, semantic_binding)
-	function = procexpr
+	return procexpr
 end function
 
 '' end of parser/procedures/parser-proccall-args.bas

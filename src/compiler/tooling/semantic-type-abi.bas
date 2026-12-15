@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler semantic datatype ABI
 '' File: tooling/semantic-type-abi.bas
+'' The driver selects the shared state for the entire export. All records must
+'' use the same mapping from native type numbers.
 '' Purpose: Encode native or stable raw datatype identities at the export boundary.
 '' Responsibilities: Validate ABI requests and preserve independent type bit fields.
 '' This file intentionally does NOT contain: compiler type changes or constant folding.

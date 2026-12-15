@@ -87,6 +87,15 @@ type LEX_LOCATION
 	raw_valid       as integer                 '' original input, not replacement or EVAL text
 end type
 
+'' ULL is the longest alphabetic suffix. Keep the original spelling
+'' independent of the shorter normalized buffer used to parse the value.
+const FB_MAXNUMSUFFIX = len("ULL")
+const FB_MAXNUMSPELLING = 1024
+
+'' Count omitted digits as well as the stored prefix. The macro reader
+'' can reconstruct a single number from two adjacent physical tokens.
+const FB_MAXNUMUNITS = 1048576
+
 type FBTOKEN
 	id              as integer
 	class           as integer
@@ -111,10 +120,10 @@ type FBTOKEN
 	suffixchar      as integer
 	'' Exact alphabetic numeric suffix, separate from canonical value text.
 	'' Observation only: punctuation suffixes retain their existing handling.
-	numeric_suffix  as zstring * 4
+	numeric_suffix  as zstring * FB_MAXNUMSUFFIX+1
 	'' Full-model observations are independent of the 64-unit numeric buffer.
 	'' Fixed storage keeps lookahead copies safe and bounds each token's cost.
-	numeric_original as zstring * 1025
+	numeric_original as zstring * FB_MAXNUMSPELLING+1
 	numeric_original_length as integer
 	numeric_original_digits as integer
 	numeric_original_dot as integer
@@ -326,7 +335,7 @@ declare function lexGetLookAhead _
 
 declare sub lexReadLine _
 	( _
-		byval endchar as uinteger = INVALID, _
+		byval endchar as uinteger = cuint( INVALID ), _
 		byval dst as zstring ptr, _
 		byval skipline as integer = FALSE _
 	)

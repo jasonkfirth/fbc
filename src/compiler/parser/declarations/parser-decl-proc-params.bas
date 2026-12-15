@@ -58,7 +58,7 @@ declare sub fbSemanticModelExportImplicitCall _
 declare function hParamDecl _
 	( _
 		byval proc as FBSYMBOL ptr, _
-		byval procmode as integer, _
+		byval proc_mode as integer, _
 		byval isproto as integer, _
 		byref formal_first as LEX_LOCATION, _
 		byref declaration_occurrence as longint _
@@ -205,13 +205,11 @@ private function hOptionalExpr _
 
 	dim as ASTNODE ptr expr = any
 
-	function = NULL
-
 	'' Must be BYVAL/BYREF in order to allow an optional expression
 	'' (not BYDESC nor VARARG)
 	if( symbGetParamMode( param ) <> FB_PARAMMODE_BYVAL ) then
 		if( symbGetParamMode( param ) <> FB_PARAMMODE_BYREF ) then
-			exit function
+			return NULL
 		end if
 	end if
 
@@ -229,7 +227,7 @@ private function hOptionalExpr _
 	expr = cInitializer( param, FB_INIOPT_ISINI, _
 		FB_DATATYPE_INVALID, NULL, @semantic_site, @semantic_expression )
 	if( expr = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' No temp dtors should be left registered after the TYPEINI build-up
@@ -247,7 +245,7 @@ private function hOptionalExpr _
 		expr = NULL
 	end if
 
-	function = expr
+	return expr
 end function
 
 private function hMockParam _
@@ -316,7 +314,6 @@ private function hParamDecl _
 	'' unused, so overwriting during recursion doesn't matter
 	static as ASTNODE ptr exprTB(0 to FB_MAXARRAYDIMS-1, 0 to 1)
 
-	function = NULL
 	declaration_occurrence = 0
 
 	attrib = 0
@@ -400,7 +397,7 @@ private function hParamDecl _
 		'' It's no ID and no keyword; the only other thing that's
 		'' allowed here is an '(' as in '()' array parameter without id,
 		'' in prototypes only of course (only there can param IDs be omitted).
-		if( (lexGetToken( ) <> CHAR_LPRNT) or (isproto = FALSE) ) then
+		if( (lexGetToken( ) <> CHAR_LPRNT) orelse (isproto = FALSE) ) then
 			hParamError( proc, lexGetText( ) )
 			'' error recovery: skip until next ',' or ')' and return a mock param
 			hSkipUntil( CHAR_COMMA )
@@ -486,7 +483,7 @@ private function hParamDecl _
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
 		if( dtype <> FB_DATATYPE_INVALID ) then
 			hParamError( proc, id )
-			exit function
+			return NULL
 		end if
 
 		reclevel += 1
@@ -515,7 +512,7 @@ private function hParamDecl _
 
 		semantic_type_alias = parserGetLastTypeAlias( )
 
-		if( mode = FB_PARAMMODE_BYVAL or (attrib and FB_SYMBATTRIB_BYVALARRAY) ) then
+		if( mode = FB_PARAMMODE_BYVAL orelse (attrib and FB_SYMBATTRIB_BYVALARRAY) ) then
 			'' Disallow BYVAL passing of objects of abstract classes
 			hComplainIfAbstractClass( dtype, subtype )
 		end if
@@ -558,7 +555,7 @@ private function hParamDecl _
 	select case as const typeGet( dtype )
 	'' can't be a fixed-len string
 	case FB_DATATYPE_FIXSTR, FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR
-		if( mode = FB_PARAMMODE_BYVAL or (attrib and FB_SYMBATTRIB_BYVALARRAY) or _
+		if( mode = FB_PARAMMODE_BYVAL orelse (attrib and FB_SYMBATTRIB_BYVALARRAY) orelse _
 		    typeGet( dtype ) = FB_DATATYPE_FIXSTR ) then
 			hParamError( proc, id )
 			'' error recovery: fake correct type
@@ -576,7 +573,7 @@ private function hParamDecl _
 				typeAddrOf( dtype ), "pointer", __FUNCTION__, _
 				"parser/declarations/parser-decl-proc-params.bas", __LINE__)
 		else
-			if( mode = FB_PARAMMODE_BYVAL or (attrib and FB_SYMBATTRIB_BYVALARRAY) ) then
+			if( mode = FB_PARAMMODE_BYVAL orelse (attrib and FB_SYMBATTRIB_BYVALARRAY) ) then
 				hParamError( proc, id )
 				'' error recovery: fake correct param
 				dtype = fbSemanticModelRecoveryType( _
@@ -599,7 +596,7 @@ private function hParamDecl _
 	param = symbAddProcParam( proc, iif( isproto, cptr( zstring ptr, NULL ), id ), _
 	                          dtype, subtype, dimensions, mode, attrib, FB_PROCATTRIB_NONE )
 	if( param = NULL ) then
-		exit function
+		return NULL
 	end if
 	fbSemanticModelExportBinding(param, semantic_site, TRUE)
 	fbSemanticModelSetDeclarationName(param, id)
@@ -648,7 +645,7 @@ private function hParamDecl _
 		end if
 	end if
 
-	function = param
+	return param
 end function
 
 '' end of parser/declarations/parser-decl-proc-params.bas

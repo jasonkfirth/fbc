@@ -29,7 +29,7 @@
 #include once "runtime/rtl.bi"
 #include once "tooling/semantic-expressions.bi"
 
-	dim shared as FB_RTL_PROCDEF funcdata( 0 to 76 ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata( 0 to 76 ) = _
 	{ _
 		/' function fb_FileOpen _
 			( _
@@ -1417,7 +1417,6 @@ function rtlFileOpenShort _
 	) as ASTNODE ptr
 
 	dim as ASTNODE ptr proc = any
-	dim as FBSYMBOL ptr f = any
 
 	function = NULL
 
@@ -2015,7 +2014,7 @@ function rtlFileLineInput _
 	proc = astNewCALL( f )
 
 	'' "byval filenum as integer" or "text as string "
-	if( (isfile = FALSE) and (expr = NULL) ) then
+	if( (isfile = FALSE) andalso (expr = NULL) ) then
 		expr = astNewVAR( symbAllocStrConst( "", 0 ) )
 	end if
 
@@ -2035,7 +2034,7 @@ function rtlFileLineInput _
 	end if
 
 	'' only use maxlenexpr if the size of the string is unknown
-	if( lgt = 0 and maxlenexpr <> NULL ) then
+	if( lgt = 0 andalso maxlenexpr <> NULL ) then
 		'' byval dstlen as integer
 		if( astNewARG( proc, maxlenexpr ) = NULL ) then
 			exit function
@@ -2099,7 +2098,7 @@ function rtlFileLineInputWstr _
 	proc = astNewCALL( f )
 
 	'' "byval filenum as integer" or "byval text as wstring ptr"
-	if( (isfile = FALSE) and (expr = NULL) ) then
+	if( (isfile = FALSE) andalso (expr = NULL) ) then
 		expr = astNewVAR( symbAllocWStrConst( "", 0 ) )
 	end if
 
@@ -2117,7 +2116,7 @@ function rtlFileLineInputWstr _
 	end if
 
 	'' only use maxlenexpr if the size of the string is unknown
-	if( lgt = 0 and maxlenexpr <> NULL ) then
+	if( lgt = 0 andalso maxlenexpr <> NULL ) then
 		'' byval max_chars as integer
 		if( astNewARG( proc, maxlenexpr ) = NULL ) then
 			exit function
@@ -2179,7 +2178,7 @@ function rtlFileInput _
 	proc = astNewCALL( f )
 
 	'' "byval filenum as integer" or "text as string "
-	if( (isfile = FALSE) and (expr = NULL) ) then
+	if( (isfile = FALSE) andalso (expr = NULL) ) then
 		expr = astNewVAR( symbAllocStrConst( "", 0 ) )
 	end if
 
@@ -2223,8 +2222,6 @@ function rtlFileInputGet _
 	const INPUT_WSTRING_ARGUMENT_COUNT = 2
 	const INPUT_STRING_ARGUMENT_COUNT = 3
 
-	function = FALSE
-
 	''
 	args = INPUT_VALUE_ARGUMENT_COUNT
 	dtype = astGetDataType( dstexpr )
@@ -2261,7 +2258,7 @@ function rtlFileInputGet _
 		case else
 			 '' No runtime entry point exists for an unsupported integer width.
 			errReport( FB_ERRMSG_INVALIDDATATYPES )
-			exit function
+			return FALSE
 		end select
 
 	case FB_DATATYPE_SINGLE
@@ -2272,7 +2269,7 @@ function rtlFileInputGet _
 
 	case else
 		errReport( FB_ERRMSG_INVALIDDATATYPES )
-		exit function
+		return FALSE
 	end select
 
 	proc = astNewCALL( f )
@@ -2282,33 +2279,33 @@ function rtlFileInputGet _
 		lgt = rtlCalcStrLen( dstexpr, dtype )
 	else
 		'' Scalar input has no length argument; finish it on this path.
-		if( astNewARG( proc, dstexpr ) = NULL ) then exit function
+		if( astNewARG( proc, dstexpr ) = NULL ) then return FALSE
 		astAdd( rtlUStrFinishWrite( before, proc, after ) )
 		return TRUE
 	end if
 
 	'' byref dst as any | byval dst as wstring ptr
 	if( astNewARG( proc, dstexpr ) = NULL ) then
-		exit function
+		return FALSE
 	end if
 
 	if( args > INPUT_VALUE_ARGUMENT_COUNT ) then
 		'' byval dstlen as integer
 		if( astNewARG( proc, astNewCONSTi( lgt ) ) = NULL ) then
-			exit function
+			return FALSE
 		end if
 
 		if( args > INPUT_WSTRING_ARGUMENT_COUNT ) then
 			'' byval fillrem as integer
 			if( astNewARG( proc, astNewCONSTi( dtype = FB_DATATYPE_FIXSTR ) ) = NULL ) then
-				exit function
+				return FALSE
 			end if
 		end if
 	end if
 
 	astAdd( rtlUStrFinishWrite( before, proc, after ) )
 
-	function = TRUE
+	return TRUE
 
 end function
 

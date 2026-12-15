@@ -525,9 +525,10 @@ enum FB_TOKEN
 	FB_TK_SERIALIZE
 	FB_TK_DESERIALIZE
 	FB_TK_THREAD
-
-	FB_TOKENS = FB_TK_THREAD - FB_TK_EOF
 end enum
+
+'' Keep the count separate so the token enum has only its starting value explicit.
+const FB_TOKENS = FB_TK_THREAD - FB_TK_EOF
 
 '' single char tokens
 const FB_TK_DIRECTIVECHAR       = CHAR_DOLAR    '' $
@@ -569,8 +570,10 @@ enum FBFILE_FORMAT
 	FBFILE_FORMAT_UTF32BE
 end enum
 
+'' FREEFILE and the file I/O intrinsics use LONG handles even on a
+'' 64-bit compiler host. File positions are independent of that width.
 type FBFILE
-	num             as integer
+	num             as long
 	name            as zstring * FB_MAXPATHLEN+1
 	incfile         as zstring ptr
 	ismain          as integer
@@ -667,7 +670,7 @@ type FBENV
 	inf             as FBFILE                   '' source file
 	outf            as FBFILE                   '' destine file
 
-	ppfile_num      as integer                  '' -pp output file
+	ppfile_num      as long                     '' -pp output file
 
 	'' include files
 	filenamehash    as THASH

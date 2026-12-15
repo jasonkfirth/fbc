@@ -37,15 +37,23 @@ sub poolInit _
 		byval maxlen as integer _
 	)
 
+	if( pool = NULL ) then exit sub
 	minlen = xcheckedAlign(minlen, MIN_SIZE)
 	maxlen = xcheckedAlign(maxlen, MIN_SIZE)
 
+	'' A zero size class cannot be indexed. Reject it before division.
+	if( minlen = 0 ) then
+		const INVALID_SIZE = 5  '' Illegal function call
+		error( INVALID_SIZE )
+	end if
 	pool->chunks = xcheckedAdd(maxlen, minlen-1) \ minlen
 	pool->chunksize = minlen
 
 	pool->chunktb = xallocate( xcheckedMultiply(len(TLIST), pool->chunks) )
 
-	dim as integer len_ = minlen
+	'' Free nodes reuse the payload for their links. A live item needs
+	'' its size-class index in addition to the requested client bytes.
+	dim as integer len_ = xcheckedAdd( minlen, sizeof( TPOOLITEM ) )
 	for i as integer = 0 to pool->chunks-1
 		listInit( @pool->chunktb[i], items, len_, LIST_FLAGS_LINKFREENODES )
 		if( i < pool->chunks-1 ) then
@@ -56,10 +64,14 @@ sub poolInit _
 end sub
 
 sub poolEnd(byval pool as TPOOL ptr)
+	if( (pool = NULL) orelse (pool->chunktb = NULL) ) then exit sub
 	for i as integer = 0 to pool->chunks-1
 		listEnd( @pool->chunktb[i] )
 	next
 	deallocate( pool->chunktb )
+	pool->chunktb = NULL
+	pool->chunks = 0
+	pool->chunksize = 0
 end sub
 
 '':::::
@@ -67,12 +79,12 @@ function poolNewItem _
 	( _
 		byval pool as TPOOL ptr, _
 		byval len_ as integer _
-	) as any ptr static
+	) as any ptr
 
 	dim as TPOOLITEM ptr item
 	dim as integer idx
 
-	if( len_ <= 0 ) then
+	if( (pool = NULL) orelse (pool->chunksize <= 0) orelse (len_ <= 0) ) then
 		return NULL
 	end if
 
@@ -86,7 +98,7 @@ function poolNewItem _
 
 	item->idx = idx
 
-	function = cast( byte ptr, item ) + len( TPOOLITEM )
+	return item + 1
 
 end function
 
@@ -95,20 +107,19 @@ sub poolDelItem _
 	( _
 		byval pool as TPOOL ptr, _
 		byval node as any ptr _
-	)  static
+	)
 
-	dim as TPOOLITEM ptr item
-
-	if( node = NULL ) then
+	if( (node = NULL) orelse (pool = NULL) ) then
 		exit sub
 	end if
 
-	item = cast( TPOOLITEM ptr, cast( byte ptr, node ) - len( TPOOLITEM ) )
-
-	if( item->idx >= pool->chunks ) then
-		deallocate( item )
+	'' The size-class index immediately precedes the payload.
+	dim byref item as TPOOLITEM = cast( TPOOLITEM ptr, node )[-1]
+	if( item.idx >= pool->chunks ) then
+		deallocate( @item )
 	else
-		listDelNode( @pool->chunktb[item->idx], item )
+		assert( item.idx >= 0 )
+		if( item.idx >= 0 ) then listDelNode( @pool->chunktb[item.idx], @item )
 	end if
 
 end sub

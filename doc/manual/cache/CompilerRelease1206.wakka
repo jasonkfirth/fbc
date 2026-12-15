@@ -1,0 +1,41 @@
+{{fbdoc item="title" value="What's new in FreeBASIC 1.20.6"}}----
+Summary of the 1.20.6 changes following the 1.20.5 development line.
+
+{{fbdoc item="desc"}}
+	These notes group the main language, compiler, runtime, graphics, target and package changes. The complete per-change records for both versions are in [[https://deb.fbxl.net/docs/1.20.6/changelog.txt|changelog.txt]].
+
+{{fbdoc item="section" value="Language and compiler"}}
+	- Fixed default initialization of fixed-length string fields inside nested UDT fields and arrays, while adjacent scalar fields retain their zero initialization.
+	- Added ##ByVal## array parameters with independent bounds and copied element storage. Explicit ##ByVal## is accepted on grouped value parameters; explicit ##ByRef## on arrays uses the existing descriptor-passing convention.
+	- Improved UDT copying for scalar ##ByVal## arguments and generated member copies, including types with accessible const copy constructors and destructors.
+	- Hardened compiler error recovery, generated-C allocations, and semantic-flow lookups so malformed or incomplete source does not lead to invalid compiler state.
+	- Improved backend ABI handling, including LLVM aggregate calls and debug information, generated C layouts, and target-specific floating-point and standard I/O conventions.
+
+{{fbdoc item="section" value="Runtime and libraries"}}
+	- Improved browser and Node.js command arguments, browser line input and ##GETKEY##, virtual-filesystem directory enumeration, keyboard routing, terminal behavior, and WebGL procedure lookup.
+	- Added a bounded Android JNI service callback with exception handling, passed the system Back key to the Activity after IME handling, and applied the requested optimization level to APK-generated C.
+	- Improved joystick reconnection and device enumeration across desktop, mobile, console, and browser backends, with bounded retry behavior for unavailable devices.
+	- Continued runtime safety and ABI work across Linux, BSD, Haiku, ARM32, RISC-V, s390x, PowerPC, Android, and JavaScript targets.
+
+{{fbdoc item="section" value="Graphics and target support"}}
+	- Added resizable native gfxlib2 windows on AmigaOS, AROS, RISC OS, and Windows CE, with client-size reporting, resize events, and checked presentation-buffer replacement. These targets also gained native pointer hiding; RISC OS gained title updates and optional wheel events.
+	- Improved AmigaOS native builds and runtime shell execution, Windows CE system imports and optional console launching, and Windows 95/98/ME runtime and filesystem compatibility.
+	- Improved gfxlib3 on macOS through MoltenVK and Cocoa, and added the iOS Simulator target with UIKit, MoltenVK, touch mapping, mobile controls, and audio playback. Physical iOS signing and installation are still separate device-specific steps.
+	- Extended the Tiko Editor target work and package builders for Linux, macOS, AmigaOS, AROS, RISC OS, and Windows CE.
+
+{{fbdoc item="section" value="Packages and qualification"}}
+	- Expanded package builds and validation across Linux distributions and architectures, FreeBSD, Haiku, NetBSD, DragonFly BSD, macOS, Windows, Android, JavaScript, Wii, Xbox, AmigaOS, AROS, RISC OS, and Windows CE. A package's presence does not imply that every hardware path is qualified.
+	- The Windows Win32/Win64 package includes ##libsfx.a## and ##libsfxmt.a## for both architectures, together with the SFX headers and examples. It also includes PCRE 8.45 and TRE 0.9.0 libraries and DLLs.
+	- End-to-end checks reached gameplay or interactive simulation with both Apple silicon OMA sets, covering 12 games and demo variants, and with four macOS corpus games. iOS Simulator checks exercised OMA startup and touch-controlled Open Slicks in landscape. The macOS Tiko Editor also compiled and ran a BASIC program through F5.
+	- The package guide lists current installer families, Tiko target packages, and checksum locations. The changelog records test counts, reached gameplay, and target-specific limits for each qualification run.
+
+{{fbdoc item="see"}}
+	- ##[[CompilerRelease1205|What's new in FreeBASIC 1.20.5]]##
+	- ##[[CompilerRelease120History|FreeBASIC 1.10 to 1.20 development history]]##
+	- ##[[CompilerInstalling|Installing FreeBASIC]]##
+	- ##[[GfxLib3|gfxlib3 overview]]##
+	- ##[[CatPgSfx|Sound Library Reference]]##
+	- [[https://deb.fbxl.net/docs/1.20.6/packages.md|FBXL package repository guide]]
+	- [[https://github.com/jasonkfirth/fbc/blob/master/changelog.txt|Complete per-change changelog]]
+
+{{fbdoc item="back" value="DocToc|Table of Contents"}}

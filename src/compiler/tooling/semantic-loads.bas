@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - semantic AST loading observations
 '' File: tooling/semantic-loads.bas
+'' The module owns the nested load frames. A child inherits its parent's origin
+'' until its own load ends.
 '' Purpose: Preserve actual load order, inherited origins and late semantic actions.
 '' Responsibilities: Bounded serial load intervals and copied call/check choices.
 '' This file intentionally does NOT contain: AST loading or IR emission decisions.
@@ -25,7 +27,7 @@ private dim shared as longint shape_count, payload_count, argument_count, jump_c
 private dim shared as longint assembly_output_count, assembly_output_tokens
 
 function fbSemanticModelCurrentLoad( ) as longint
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (depth = 0) ) then return 0
+	if( (fbSemanticModelFullEnabled( ) = FALSE) orelse (depth = 0) ) then return 0
 	return frames(depth - 1).identity
 end function
 
@@ -70,50 +72,51 @@ end function
 '' Active payloads before the loader consumes child nodes
 '' -------------------------------------------------------------------------
 
-private sub hPayload( byval node as ASTNODE ptr, byval identity as longint )
+private sub hPayload( byref node as ASTNODE, byval identity as longint )
 	if( hNext(shape_count) = 0 ) then exit sub
-	hProperty("native-load-shape:" + fbSemanticModelNumber(identity), fbSemanticModelTypeNumber(culng(node->dtype)) + _
-		TABCHAR + fbSemanticModelNumber(hSymbol(node->subtype)) + TABCHAR + fbSemanticModelNumber(hSymbol(node->sym)) + _
-		TABCHAR + fbSemanticModelNumber(node->vector) + TABCHAR + fbSemanticModelNumber(abs(node->l <> NULL)) + _
-		TABCHAR + fbSemanticModelNumber(abs(node->r <> NULL)))
-	dim as string kind = "none", fields
-	select case node->class
+	hProperty("native-load-shape:" + fbSemanticModelNumber(identity), fbSemanticModelTypeNumber(culng(node.dtype)) + _
+		TABCHAR + fbSemanticModelNumber(hSymbol(node.subtype)) + TABCHAR + fbSemanticModelNumber(hSymbol(node.sym)) + _
+		TABCHAR + fbSemanticModelNumber(node.vector) + TABCHAR + fbSemanticModelNumber(abs(node.l <> NULL)) + _
+		TABCHAR + fbSemanticModelNumber(abs(node.r <> NULL)))
+	dim as string kind = "none"
+	dim as string fields
+	select case node.class
 	case AST_NODECLASS_CONST
 		kind = "constant"
 		dim as string value_kind, value_text
-		if( fbSemanticModelFormatValue(node->dtype, @node->val.value, value_kind, value_text) = FALSE ) then
+		if( fbSemanticModelFormatValue(node.dtype, @node.val.value, value_kind, value_text) = FALSE ) then
 			value_kind = "unavailable"
 			value_text = ""
 		end if
-		fields = value_kind + TABCHAR + value_text + TABCHAR + fbSemanticModelNumber(abs(node->val.hassuffix <> FALSE))
+		fields = value_kind + TABCHAR + value_text + TABCHAR + fbSemanticModelNumber(abs(node.val.hassuffix <> FALSE))
 	case AST_NODECLASS_LOAD
 		kind = "result-load"
-		fields = fbSemanticModelNumber(abs(node->lod.isres <> FALSE))
+		fields = fbSemanticModelNumber(abs(node.lod.isres <> FALSE))
 	case AST_NODECLASS_ASSIGN
 		kind = "assignment"
-		fields = fbSemanticModelNumber(node->op.options)
+		fields = fbSemanticModelNumber(node.op.options)
 	case AST_NODECLASS_BOP, AST_NODECLASS_UOP, AST_NODECLASS_BRANCH
 		kind = "operator"
-		fields = fbSemanticModelNumber(node->op.op) + TABCHAR + fbSemanticModelOperatorCode(node->op.op) + _
-			TABCHAR + fbSemanticModelNumber(node->op.options) + TABCHAR + fbSemanticModelNumber(hSymbol(node->op.ex))
+		fields = fbSemanticModelNumber(node.op.op) + TABCHAR + fbSemanticModelOperatorCode(node.op.op) + _
+			TABCHAR + fbSemanticModelNumber(node.op.options) + TABCHAR + fbSemanticModelNumber(hSymbol(node.op.ex))
 	case AST_NODECLASS_ADDROF
 		'' Only the opcode is initialized for this class. Options/ex can be
 		'' stale union storage and must not be inspected as operator payload.
 		kind = "address-of"
-		fields = fbSemanticModelNumber(node->op.op)
+		fields = fbSemanticModelNumber(node.op.op)
 	case AST_NODECLASS_CALL
 		kind = "call"
-		if( (node->call.args < 0) or (node->call.args > LOAD_LIMIT) ) then
+		if( (node.call.args < 0) or (node.call.args > LOAD_LIMIT) ) then
 			fbSemanticModelFailAt("load-time call argument count exceeds its bound")
 			exit sub
 		end if
-		fields = fbSemanticModelNumber(node->call.args) + TABCHAR + fbSemanticModelNumber(abs(node->call.isrtl <> FALSE)) + _
-			TABCHAR + fbSemanticModelNumber(hSymbol(node->call.tmpres)) + TABCHAR + fbSemanticModelNumber(hSymbol(node->call.semantic_target)) + _
-			TABCHAR + fbSemanticModelNumber(abs(node->l <> NULL))
-		dim as ASTNODE ptr arg = node->r
+		fields = fbSemanticModelNumber(node.call.args) + TABCHAR + fbSemanticModelNumber(abs(node.call.isrtl <> FALSE)) + _
+			TABCHAR + fbSemanticModelNumber(hSymbol(node.call.tmpres)) + TABCHAR + fbSemanticModelNumber(hSymbol(node.call.semantic_target)) + _
+			TABCHAR + fbSemanticModelNumber(abs(node.l <> NULL))
+		dim as ASTNODE ptr arg = node.r
 		dim as integer ordinal = 0
 		while( arg <> NULL )
-			if( (ordinal >= node->call.args) orElse (arg->class <> AST_NODECLASS_ARG) ) then
+			if( (ordinal >= node.call.args) orElse (arg->class <> AST_NODECLASS_ARG) ) then
 				fbSemanticModelFailAt("load-time call has another argument chain")
 				exit sub
 			end if
@@ -134,72 +137,72 @@ private sub hPayload( byval node as ASTNODE ptr, byval identity as longint )
 			ordinal += 1
 			arg = arg->r
 		wend
-		if( ordinal <> node->call.args ) then
+		if( ordinal <> node.call.args ) then
 			fbSemanticModelFailAt("load-time call argument chain is incomplete")
 			exit sub
 		end if
 	case AST_NODECLASS_CONV
 		kind = "conversion"
-		fields = fbSemanticModelNumber(abs(node->cast.doconv <> FALSE)) + TABCHAR + fbSemanticModelNumber(abs(node->cast.do_convfd2fs <> FALSE)) + _
-			TABCHAR + fbSemanticModelNumber(abs(node->cast.convconst <> FALSE))
+		fields = fbSemanticModelNumber(abs(node.cast.doconv <> FALSE)) + TABCHAR + fbSemanticModelNumber(abs(node.cast.do_convfd2fs <> FALSE)) + _
+			TABCHAR + fbSemanticModelNumber(abs(node.cast.convconst <> FALSE))
 	case AST_NODECLASS_VAR
 		kind = "offset"
-		fields = fbSemanticModelNumber(node->var_.ofs)
+		fields = fbSemanticModelNumber(node.var_.ofs)
 	case AST_NODECLASS_IDX
 		kind = "index"
-		fields = fbSemanticModelNumber(node->idx.ofs) + TABCHAR + fbSemanticModelNumber(node->idx.mult)
+		fields = fbSemanticModelNumber(node.idx.ofs) + TABCHAR + fbSemanticModelNumber(node.idx.mult)
 	case AST_NODECLASS_DEREF
 		kind = "offset"
-		fields = fbSemanticModelNumber(node->ptr.ofs)
+		fields = fbSemanticModelNumber(node.ptr.ofs)
 	case AST_NODECLASS_OFFSET
 		kind = "offset"
-		fields = fbSemanticModelNumber(node->ofs.ofs)
+		fields = fbSemanticModelNumber(node.ofs.ofs)
 	case AST_NODECLASS_LABEL
 		kind = "label"
-		fields = fbSemanticModelNumber(abs(node->lbl.flush <> FALSE))
+		fields = fbSemanticModelNumber(abs(node.lbl.flush <> FALSE))
 	case AST_NODECLASS_IIF
 		kind = "conditional"
-		fields = fbSemanticModelNumber(hSymbol(node->iif.falselabel))
+		fields = fbSemanticModelNumber(hSymbol(node.iif.falselabel))
 	case AST_NODECLASS_LINK
 		kind = "sequence"
-		select case node->link.ret
+		select case node.link.ret
 		case AST_LINK_RETURN_LEFT: fields = "left"
 		case AST_LINK_RETURN_RIGHT: fields = "right"
 		case else: fields = "none"
 		end select
 	case AST_NODECLASS_MEM
 		kind = "memory"
-		fields = fbSemanticModelNumber(node->mem.op) + TABCHAR + fbSemanticModelOperatorCode(node->mem.op) + _
-			TABCHAR + fbSemanticModelNumber(node->mem.bytes) + TABCHAR + fbSemanticModelNumber(node->mem.fillchar)
+		fields = fbSemanticModelNumber(node.mem.op) + TABCHAR + fbSemanticModelOperatorCode(node.mem.op) + _
+			TABCHAR + fbSemanticModelNumber(node.mem.bytes) + TABCHAR + fbSemanticModelNumber(node.mem.fillchar)
 	case AST_NODECLASS_STACK
 		kind = "stack"
-		fields = fbSemanticModelNumber(node->stack.op) + TABCHAR + fbSemanticModelOperatorCode(node->stack.op)
+		fields = fbSemanticModelNumber(node.stack.op) + TABCHAR + fbSemanticModelOperatorCode(node.stack.op)
 	case AST_NODECLASS_MACRO
 		kind = "runtime-macro"
-		fields = fbSemanticModelNumber(node->op.op) + TABCHAR + fbSemanticModelOperatorCode(node->op.op)
+		fields = fbSemanticModelNumber(node.op.op) + TABCHAR + fbSemanticModelOperatorCode(node.op.op)
 	case AST_NODECLASS_LOOP
 		kind = "loop"
-		fields = fbSemanticModelNumber(node->op.op) + TABCHAR + fbSemanticModelNumber(hSymbol(node->op.ex))
+		fields = fbSemanticModelNumber(node.op.op) + TABCHAR + fbSemanticModelNumber(hSymbol(node.op.ex))
 	case AST_NODECLASS_JMPTB
 		kind = "jump-table"
-		if( (node->jmptb.labelcount < 0) or (node->jmptb.labelcount > LOAD_LIMIT) ) then
+		if( (node.jmptb.labelcount < 0) or (node.jmptb.labelcount > LOAD_LIMIT) ) then
 			fbSemanticModelFailAt("load-time jump table exceeds its bound")
 			exit sub
 		end if
-		if( (node->jmptb.labelcount > 0) and ((node->jmptb.values = NULL) or (node->jmptb.labels = NULL)) ) then
+		if( (node.jmptb.labelcount > 0) and ((node.jmptb.values = NULL) or (node.jmptb.labels = NULL)) ) then
 			fbSemanticModelFailAt("load-time jump table has no native storage")
 			exit sub
 		end if
-		fields = fbSemanticModelNumber(node->jmptb.labelcount) + TABCHAR + ltrim(str(node->jmptb.bias)) + _
-			TABCHAR + ltrim(str(node->jmptb.span)) + TABCHAR + fbSemanticModelNumber(hSymbol(node->jmptb.deflabel))
-		for index as integer = 0 to node->jmptb.labelcount - 1
+		fields = fbSemanticModelNumber(node.jmptb.labelcount) + TABCHAR + ltrim(str(node.jmptb.bias)) + _
+			TABCHAR + ltrim(str(node.jmptb.span)) + TABCHAR + fbSemanticModelNumber(hSymbol(node.jmptb.deflabel))
+		for index as integer = 0 to node.jmptb.labelcount - 1
 			if( hNext(jump_count) = 0 ) then exit sub
 			hProperty("native-load-jump:" + fbSemanticModelNumber(identity) + ":" + fbSemanticModelNumber(index), _
-				ltrim(str(node->jmptb.values[index])) + TABCHAR + fbSemanticModelNumber(hSymbol(node->jmptb.labels[index])))
+				ltrim(str(node.jmptb.values[index])) + TABCHAR + fbSemanticModelNumber(hSymbol(node.jmptb.labels[index])))
 		next
 	case AST_NODECLASS_ASM
 		kind = "assembly"
-		dim as ASTASMTOK ptr token = node->asm.tokhead
+		dim as ASTASMTOK ptr token = node.asm.tokhead
 		dim as integer ordinal = 0
 		while( token <> NULL )
 			if( hNext(assembly_count) = 0 ) then exit sub
@@ -224,12 +227,12 @@ private sub hPayload( byval node as ASTNODE ptr, byval identity as longint )
 		fields = fbSemanticModelNumber(ordinal) + TABCHAR + "unknown-memory-registers-control"
 	case AST_NODECLASS_LIT
 		kind = "text"
-		if( node->lit.text <> NULL ) then fields = *node->lit.text
+		if( node.lit.text <> NULL ) then fields = *node.lit.text
 	case AST_NODECLASS_DBG
 		kind = "debug"
-		fields = fbSemanticModelNumber(node->dbg.op) + TABCHAR + fbSemanticModelNumber(node->dbg.ex)
-		if( node->dbg.filename <> NULL ) then
-			fields += TABCHAR + *node->dbg.filename
+		fields = fbSemanticModelNumber(node.dbg.op) + TABCHAR + fbSemanticModelNumber(node.dbg.ex)
+		if( node.dbg.filename <> NULL ) then
+			fields += TABCHAR + *node.dbg.filename
 		else
 			fields += TABCHAR
 		end if
@@ -240,7 +243,7 @@ end sub
 
 sub fbSemanticModelLoadOrigin( byval node as ASTNODE ptr, byval identity as longint )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (node = NULL) or (identity < 1) ) then
+	if( (node = NULL) orelse (identity < 1) ) then
 		fbSemanticModelFailAt("semantic load origin has unavailable inputs")
 		exit sub
 	end if
@@ -283,7 +286,7 @@ function fbSemanticModelLoadBegin( byval node as ASTNODE ptr ) as longint
 		TABCHAR + fbSemanticModelNumber(node->semantic_statement) + TABCHAR + fbSemanticModelNumber(node->semantic_source) + _
 		TABCHAR + fbSemanticModelNumber(node->semantic_context) + TABCHAR + fbSemanticModelNumber(abs(ast.doemit <> FALSE)) + _
 		TABCHAR + fbSemanticModelNumber(depth))
-	hPayload(node, identity)
+	hPayload(*node, identity)
 	return identity
 end function
 
@@ -300,7 +303,7 @@ end sub
 
 sub fbSemanticModelLoadCall( byval callee as FBSYMBOL ptr, byval indirect as integer, byref role as const string )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (depth < 1) or (callee = NULL) ) then
+	if( (depth < 1) orelse (callee = NULL) ) then
 		fbSemanticModelFailAt("semantic emitted call has no load or callee")
 		exit sub
 	end if
@@ -320,7 +323,7 @@ end sub
 
 sub fbSemanticModelLoadCheck( byref kind as const string, byval continuation as FBSYMBOL ptr )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (depth < 1) or (continuation = NULL) ) then
+	if( (depth < 1) orelse (continuation = NULL) ) then
 		fbSemanticModelFailAt("semantic check transfer has no load or continuation")
 		exit sub
 	end if
@@ -337,7 +340,7 @@ end sub
 
 sub fbSemanticModelLoadAssembly( byval head as ASTASMTOK ptr )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (depth < 1) or (head = NULL) ) then
+	if( (depth < 1) orelse (head = NULL) ) then
 		fbSemanticModelFailAt("emitted assembly has no native load or token stream")
 		exit sub
 	end if

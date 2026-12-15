@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - default type policy observations
 '' File: tooling/semantic-default-types.bas
+'' Module state distinguishes the initial DEF ranges from later assignments.
+'' Reset the start flag along with the event count.
 '' Purpose: Preserve native DEF initialization and actual range assignments.
 '' Responsibilities: Initial table, native clamping, committed changes and provenance.
 '' This file intentionally does NOT contain: DEF parsing or symbol lookup.
@@ -44,35 +46,35 @@ sub fbSemanticModelBeginDefaultTypes( )
 	dim as string raw_types, wire_types
 	dim as zstring * 2 default_name
 	default_name[1] = 0
-	for code as integer = asc("A") to asc("_") + 1
+	for code as integer = CHAR_AUPP to CHAR_UNDER + 1
 		'' The final slot records the native fallback outside the table.
-		default_name[0] = iif(code > asc("_"), asc("@"), code)
+		default_name[0] = cubyte(iif(code > CHAR_UNDER, CHAR_AT, code))
 		dim as integer dtype = symbGetDefType(@default_name)
 		if( hKnownType(dtype) = FALSE ) then fbSemanticModelFailAt("invalid initial default type policy"): exit sub
 		raw_types += TABCHAR + fbSemanticModelNumber(dtype)
-		wire_types += TABCHAR + fbSemanticModelTypeNumber(dtype)
+		wire_types += TABCHAR + fbSemanticModelTypeNumber(culng(dtype))
 	next
 	default_type_started = TRUE
-	hProperty("native-default-type-initial", fbSemanticModelNumber(asc("A")) + TABCHAR + _
-		fbSemanticModelNumber(asc("_")) + raw_types + wire_types)
+	hProperty("native-default-type-initial", fbSemanticModelNumber(CHAR_AUPP) + TABCHAR + _
+		fbSemanticModelNumber(CHAR_UNDER) + raw_types + wire_types)
 end sub
 
 sub fbSemanticModelDefaultTypeRange _
 	( byval raw_first as integer, byval raw_last as integer, byval first as integer, byval last as integer, _
 	  byval dtype as integer, byval changed as integer, byval entry_context as longint )
 	if( changed ) then fbSemanticModelDefaultTypesChanged( )
-	if( fbSemanticModelTypedExpressionsEnabled( ) = FALSE or lex.ctx = NULL ) then exit sub
-	if( lex.ctx->semantic_probe or fbGetIsPP( ) ) then exit sub
-	if( default_type_started = FALSE or default_type_count >= DEFAULT_TYPE_LIMIT or _
-		first < asc("A") or last > asc("_") or first > last or hKnownType(dtype) = FALSE or _
-		entry_context < 0 or (entry_context = 0 and fbSemanticModelFullEnabled( )) ) then
+	if( (fbSemanticModelTypedExpressionsEnabled( ) = FALSE) orelse (lex.ctx = NULL) ) then exit sub
+	if( lex.ctx->semantic_probe orelse fbGetIsPP( ) ) then exit sub
+	if( default_type_started = FALSE orelse default_type_count >= DEFAULT_TYPE_LIMIT orelse _
+		first < CHAR_AUPP orelse last > CHAR_UNDER orelse first > last orelse hKnownType(dtype) = FALSE orelse _
+		entry_context < 0 orelse (entry_context = 0 andalso fbSemanticModelFullEnabled( )) ) then
 		fbSemanticModelFailAt("invalid native default type range")
 		exit sub
 	end if
 	dim as LEX_LOCATION source = lexGetLastLocation( )
 	dim as longint macro_identity, macro_start
 	dim as integer macro_valid
-	if( fbSemanticModelMacroProvenanceEnabled( ) and source.macro_identity > 0 ) then
+	if( fbSemanticModelMacroProvenanceEnabled( ) andalso source.macro_identity > 0 ) then
 		macro_identity = source.macro_identity
 		macro_start = source.macro_start_unit
 		macro_valid = abs(source.macro_unit_valid <> FALSE)
@@ -80,7 +82,7 @@ sub fbSemanticModelDefaultTypeRange _
 	default_type_count += 1
 	dim as string value = fbSemanticModelNumber(raw_first) + TABCHAR + fbSemanticModelNumber(raw_last) + TABCHAR + _
 		fbSemanticModelNumber(first) + TABCHAR + fbSemanticModelNumber(last) + TABCHAR + _
-		fbSemanticModelNumber(dtype) + TABCHAR + fbSemanticModelTypeNumber(dtype) + TABCHAR + fbSemanticModelNumber(abs(changed <> FALSE)) + TABCHAR + _
+		fbSemanticModelNumber(dtype) + TABCHAR + fbSemanticModelTypeNumber(culng(dtype)) + TABCHAR + fbSemanticModelNumber(abs(changed <> FALSE)) + TABCHAR + _
 		fbSemanticModelNumber(entry_context) + TABCHAR + fbSemanticModelNumber(fbSemanticModelCurrentContext( )) + TABCHAR + _
 		fbSemanticModelNumber(fbSemanticModelCurrentStatement( )) + TABCHAR + fbSemanticModelNumber(fbSemanticModelCurrentSource( )) + TABCHAR + _
 		fbSemanticModelEscape(source.source_file) + TABCHAR + fbSemanticModelNumber(source.start_line) + TABCHAR + _

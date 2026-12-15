@@ -1,4 +1,4 @@
-'' FreeBASIC binding for pcre-8.37
+'' FreeBASIC binding for pcre-8.45
 '' File: pcre-common.bi
 '' Purpose: Declare the shared 8/16/32-bit PCRE APIs.
 '' Responsibilities: C layouts, constants and DLL/static data imports.
@@ -50,9 +50,10 @@ extern "C"
 
 #define _PCRE_H
 const PCRE_MAJOR = 8
-const PCRE_MINOR = 37
+const PCRE_MINOR = 45
 #define PCRE_PRERELEASE
-const PCRE_DATE = (2015 - &o4) - 28
+'' Upstream's release date as a numeric YYYYMMDD constant.
+const PCRE_DATE = 20210615
 const PCRE_CASELESS = &h00000001
 const PCRE_MULTILINE = &h00000002
 const PCRE_DOTALL = &h00000004
@@ -215,6 +216,12 @@ const PCRE_EXTRA_TABLES = &h0008
 const PCRE_EXTRA_MATCH_LIMIT_RECURSION = &h0010
 const PCRE_EXTRA_MARK = &h0020
 const PCRE_EXTRA_EXECUTABLE_JIT = &h0040
+
+type PCRE_UCHAR16 as ushort
+type PCRE_UCHAR32 as ulong
+type PCRE_SPTR as const zstring ptr
+type PCRE_SPTR16 as const PCRE_UCHAR16 ptr
+type PCRE_SPTR32 as const PCRE_UCHAR32 ptr
 
 type pcre as real_pcre
 type pcre16 as real_pcre16

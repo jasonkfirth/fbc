@@ -31,31 +31,34 @@
 
 '' const = 0?
 function astConstEqZero( byval n as ASTNODE ptr ) as integer
+	if( n = NULL ) then return FALSE
 	assert( astIsCONST( n ) )
 	if( typeGetClass( n->dtype ) = FB_DATACLASS_FPOINT ) then
-		function = fbHostFloatIsZero( n->val.f )
+		return fbHostFloatIsZero( n->val.f )
 	else
-		function = (n->val.i = 0)
+		return (n->val.i = 0)
 	end if
 end function
 
 '' const >= 0?
 function astConstGeZero( byval n as ASTNODE ptr ) as integer
+	if( n = NULL ) then return FALSE
 	assert( astIsCONST( n ) )
 	if( typeGetClass( n->dtype ) = FB_DATACLASS_FPOINT ) then
-		function = fbHostFloatGeZero( n->val.f )
+		return fbHostFloatGeZero( n->val.f )
 	elseif( typeIsSigned( n->dtype ) ) then
-		function = (n->val.i >= 0)
+		return (n->val.i >= 0)
 	else
 		'' Unsigned always is >= 0
-		function = TRUE
+		return TRUE
 	end if
 end function
 
 function astIsConst0OrMinus1( byval n as ASTNODE ptr ) as integer
+	if( n = NULL ) then return FALSE
 	if( astIsCONST( n ) ) then
 		dim value as longint = astConstGetAsInt64( n )
-		if( (value = 0) or (value = -1) ) then
+		if( (value = 0) orelse (value = -1) ) then
 			return TRUE
 		end if
 	end if
@@ -192,19 +195,20 @@ function astNewCONSTz _
 
 end function
 
-function astLoadCONST( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadCONST( byref n as ASTNODE ) as IRVREG ptr
 	dim as integer dtype = any
 
 	if( ast.doemit ) then
 		'' Keep C builtin aliases such as CLong on immediate values. The C
 		'' backend needs that spelling when a constant crosses a variadic call.
-		dtype = astGetFullType( n )
+		dtype = n.dtype
 		if( typeGetClass( dtype ) = FB_DATACLASS_FPOINT ) then
-			function = irAllocVrImmF( dtype, n->subtype, n->val.f )
+			return irAllocVrImmF( dtype, n.subtype, n.val.f )
 		else
-			function = irAllocVrImm( dtype, n->subtype, n->val.i )
+			return irAllocVrImm( dtype, n.subtype, n.val.i )
 		end if
 	end if
+	return NULL
 end function
 
 function astConstFlushToInt _
@@ -213,15 +217,28 @@ function astConstFlushToInt _
 		byval dtype as integer _
 	) as longint
 
+	'' A failed conversion leaves ownership of the source tree here.
+	dim as ASTNODE ptr original = n
 	n = astNewCONV( dtype, NULL, n )
 
+	if( n = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		astDelTree( original )
+		return 0
+	end if
 	assert( astIsCONST( n ) )
-	function = n->val.i
+	var value = n->val.i
 
 	astDelNode( n )
+	return value
 end function
 
 function astConstFlushToStr( byval n as ASTNODE ptr ) as string
+	if( n = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		function = ""
+		exit function
+	end if
 	assert( astIsCONST( n ) )
 
 	if( typeGetClass( n->dtype ) = FB_DATACLASS_FPOINT ) then
@@ -242,8 +259,15 @@ function astConstFlushToStr( byval n as ASTNODE ptr ) as string
 end function
 
 function astConstFlushToWstr( byval n as ASTNODE ptr ) as wstring ptr
-	static as wstring * 64+1 w
+	'' Allow room for the sign, digits and exponent, plus the terminator.
+	const NUMBER_CHARS = 64
+	static as wstring * (NUMBER_CHARS + 1) w
 
+	if( n = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		w = ""
+		return @w
+	end if
 	assert( astIsCONST( n ) )
 
 	if( typeGetClass( n->dtype ) = FB_DATACLASS_FPOINT ) then
@@ -261,26 +285,34 @@ function astConstFlushToWstr( byval n as ASTNODE ptr ) as wstring ptr
 	end if
 
 	astDelNode( n )
-	function = @w
+	return @w
 end function
 
 function astConstGetAsInt64( byval n as ASTNODE ptr ) as longint
+	if( n = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return 0
+	end if
 	assert( astIsCONST( n ) )
 	if( typeGetClass( n->dtype ) = FB_DATACLASS_FPOINT ) then
-		function = clngint( n->val.f )
+		return clngint( n->val.f )
 	else
-		function = n->val.i
+		return n->val.i
 	end if
 end function
 
 function astConstGetAsDouble( byval n as ASTNODE ptr ) as double
+	if( n = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return 0
+	end if
 	assert( astIsCONST( n ) )
 	if( typeGetClass( n->dtype ) = FB_DATACLASS_FPOINT ) then
-		function = n->val.f
+		return n->val.f
 	elseif( typeIsSigned( n->dtype ) ) then
-		function = cdbl( n->val.i )
+		return cdbl( n->val.i )
 	else
-		function = cdbl( cunsg( n->val.i ) )
+		return cdbl( cunsg( n->val.i ) )
 	end if
 end function
 
@@ -288,6 +320,7 @@ function astBuildConst( byval sym as FBSYMBOL ptr ) as ASTNODE ptr
 	dim as integer dtype = any
 	dim as FBSYMBOL ptr subtype = any
 
+	if( sym = NULL ) then return NULL
 	assert( symbIsConst( sym ) )
 	dtype = symbGetFullType( sym )
 	subtype = symbGetSubType( sym )
@@ -298,11 +331,11 @@ function astBuildConst( byval sym as FBSYMBOL ptr ) as ASTNODE ptr
 		'' a temporary descriptor, with normal runtime ownership and constness.
 		var text = rtlToUstr( astNewVAR( symbGetConstStr( sym ) ) )
 		astSetType( text, typeSetIsConst( FB_DATATYPE_USTRING ), NULL )
-		function = text
+		return text
 	case FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR
-		function = astNewVAR( symbGetConstStr( sym ) )
+		return astNewVAR( symbGetConstStr( sym ) )
 	case else
-		function = astNewCONST( symbGetConstVal( sym ), dtype, subtype )
+		return astNewCONST( symbGetConstVal( sym ), dtype, subtype )
 	end select
 end function
 
@@ -313,6 +346,7 @@ function astConvertRawCONSTi _
 		byval l as ASTNODE ptr _
 	) as ASTNODE ptr
 
+	if( l = NULL ) then return NULL
 	assert( typeGetClass( l->dtype ) = FB_DATACLASS_INTEGER )
 
 	'' Pretend the CONST is a 64bit value for a moment, then do a CONV to
@@ -338,7 +372,7 @@ function astConvertRawCONSTi _
 	l = astNewCONV( dtype, subtype, l, AST_CONVOPT_DONTCHKPTR )
 	astEndHideWarnings( )
 
-	function = l
+	return l
 end function
 
 '' end of ast/nodes/ast-node-const.bas

@@ -472,8 +472,10 @@ declare function symbIsDefineSet _
 type LEXPP_ARGTB_ as LEXPP_ARGTB ptr
 
 type FBS_DEFINE_PROCZ as function( ) as string
-type FBS_MACRO_PROCZ as function( byval argtb as LEXPP_ARGTB_, byval errnum as integer ptr ) as string
-type FBS_MACRO_PROCW as function( byval argtb as LEXPP_ARGTB_, byval errnum as integer ptr ) as wstring ptr
+'' Both scanners supply the invocation's error number. A callback may
+'' update it while evaluating nested macro arguments.
+type FBS_MACRO_PROCZ as function( byval argtb as LEXPP_ARGTB_, byref errnum as integer ) as string
+type FBS_MACRO_PROCW as function( byval argtb as LEXPP_ARGTB_, byref errnum as integer ) as wstring ptr
 
 type FBS_DEFINE
 	params          as integer
@@ -1035,6 +1037,8 @@ declare sub symbEnd _
 		_
 	)
 
+declare sub symbHashTbInit( byref hashtb as FBHASHTB, byval owner as FBSYMBOL ptr, byval nodes as integer )
+
 declare sub symbDataInit( )
 
 declare function symbNewChainpool _
@@ -1085,15 +1089,15 @@ declare function symbFindByClassAndType _
 declare function symbLookupByNameAndClass _
 	( _
 		byval ns as FBSYMBOL ptr, _
-		byval symbol as const zstring ptr, _
+		byval id as const zstring ptr, _
 		byval class as integer, _
-		byval preservecase as integer = FALSE, _
+		byval preserve_case as integer = FALSE, _
 		byval search_imports as integer = TRUE _
 	) as FBSYMBOL ptr
 
 declare function symbFindOverloadProc _
 	( _
-		byval parent as FBSYMBOL ptr, _
+		byval ovl_head_proc as FBSYMBOL ptr, _
 		byval proc as FBSYMBOL ptr, _
 		byval options as FB_SYMBFINDOPT = FB_SYMBFINDOPT_NONE _
 	) as FBSYMBOL ptr
@@ -1101,14 +1105,14 @@ declare function symbFindOverloadProc _
 declare function symbFindOpOvlProc _
 	( _
 		byval op as AST_OP, _
-		byval parent as FBSYMBOL ptr, _
+		byval ovl_head_proc as FBSYMBOL ptr, _
 		byval proc as FBSYMBOL ptr _
 	) as FBSYMBOL ptr
 
 declare function symbFindClosestOvlProc _
 	( _
 		byval proc as FBSYMBOL ptr, _
-		byval params as integer, _
+		byval args as integer, _
 		byval arg_head as FB_CALL_ARG ptr, _
 		byval err_num as FB_ERRMSG ptr, _
 		byval options as FB_SYMBFINDOPT = FB_SYMBFINDOPT_NONE _
@@ -1148,7 +1152,7 @@ declare function symbFindCastOvlProc _
 	( _
 		byval to_dtype as integer, _
 		byval to_subtype as FBSYMBOL ptr, _
-		byval expr as ASTNODE ptr, _
+		byval l as ASTNODE ptr, _
 		byval err_num as FB_ERRMSG ptr, _
 		byval options as FB_SYMBFINDOPT = FB_SYMBFINDOPT_NONE _
 	) as FBSYMBOL ptr
@@ -1241,7 +1245,7 @@ declare function symbAddDefineMacro _
 declare function symbAddDefineParam _
 	( _
 		byval lastparam as FB_DEFPARAM ptr, _
-		byval symbol as const zstring ptr _
+		byval id as const zstring ptr _
 	) as FB_DEFPARAM ptr
 
 declare function symbAddDefineTok _
@@ -1320,8 +1324,8 @@ declare sub symbVarInitArrayDimensions _
 
 declare function symbAddVar _
 	( _
-		byval symbol as const zstring ptr, _
-		byval aliasname as const zstring ptr, _
+		byval id as const zstring ptr, _
+		byval id_alias as const zstring ptr, _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr, _
 		byval lgt as longint, _
@@ -1349,7 +1353,7 @@ declare function symbAddArrayDesc( byval array as FBSYMBOL ptr ) as FBSYMBOL ptr
 
 declare function symbAddConst _
 	( _
-		byval id as zstring ptr, _
+		byval symbol as zstring ptr, _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr, _
 		byval value as FBVALUE ptr, _
@@ -1413,7 +1417,7 @@ declare sub symbInsertInnerUDT _
 
 declare sub symbStructEnd _
 	( _
-		byval t as FBSYMBOL ptr, _
+		byval sym as FBSYMBOL ptr, _
 		byval isnested as integer = FALSE _
 	)
 
@@ -1429,7 +1433,7 @@ declare function symbAddEnumElement _
 	( _
 		byval parent as FBSYMBOL ptr, _
 		byval id as zstring ptr, _
-		byval value as longint, _
+		byval intval as longint, _
 		byval attrib as FB_SYMBATTRIB _
 	) as FBSYMBOL ptr
 
@@ -1536,7 +1540,7 @@ declare sub symbGetRealParamDtype overload _
 
 declare function symbAddVarForParam( byval param as FBSYMBOL ptr ) as FBSYMBOL ptr
 declare function symbAddVarForProcResultParam( byval proc as FBSYMBOL ptr ) as FBSYMBOL ptr
-declare function symbAddProcResultVar( byval f as FBSYMBOL ptr ) as FBSYMBOL ptr
+declare function symbAddProcResultVar( byval proc as FBSYMBOL ptr ) as FBSYMBOL ptr
 
 declare sub symbAddProcInstanceParam _
 	( _
@@ -1727,13 +1731,13 @@ declare function symbAllocIntConst _
 declare function symbAllocStrConst _
 	( _
 		byval sname as const zstring ptr, _
-		byval lgt as integer _
+		byval strlength as integer _
 	) as FBSYMBOL ptr
 
 declare function symbAllocWstrConst _
 	( _
 		byval sname as const wstring ptr, _
-		byval lgt as integer _
+		byval strlength as integer _
 	) as FBSYMBOL ptr
 
 declare function symbGetRealSize( byval sym as FBSYMBOL ptr ) as longint
@@ -1780,7 +1784,7 @@ declare function symbIsEqual _
 declare function symbIsProcOverloadOf _
 	( _
 		byval proc as FBSYMBOL ptr, _
-		byval parent as FBSYMBOL ptr _
+		byval head_proc as FBSYMBOL ptr _
 	) as integer
 
 declare sub symbCheckChainForTypesAndOthers _
@@ -1922,7 +1926,7 @@ declare function symbNamespaceImportEx _
 
 declare sub symbNamespaceRemove _
 	( _
-		byval sym as FBSYMBOL ptr, _
+		byval imp_ as FBSYMBOL ptr, _
 		byval hashonly as integer _
 	)
 
@@ -1990,7 +1994,7 @@ declare sub symbSetDefType _
 	( _
 		byval ichar as integer, _
 		byval echar as integer, _
-		byval typ as integer _
+		byval dtype as integer _
 	)
 
 declare sub symbUdtAllocExt( byval udt as FBSYMBOL ptr )
@@ -2169,17 +2173,6 @@ declare function symbCloneSimpleStruct( byval sym as FBSYMBOL ptr ) as FBSYMBOL 
 ''
 '' macros
 ''
-
-#macro symbHashTbInit( _hashtb, _owner, _nodes )
-	_hashtb.owner = _owner
-	_hashtb.prev = NULL
-	_hashtb.next = NULL
-	if( (_nodes) <> 0 ) then
-		hashInit( @_hashtb.tb, _nodes )
-	else
-		clear( _hashtb.tb, 0, sizeof( _hashtb.tb ) )
-	end if
-#endmacro
 
 #macro symbSymbTbInit( _symtb, _owner )
 	_symtb.owner = _owner
@@ -2414,7 +2407,7 @@ declare function symbGetWstrLength( byval sym as FBSYMBOL ptr ) as longint
 
 #define symbGetVarStmt(s) ((s)->var_.stmtnum)
 
-#define symbSetTypeIniTree(s, t) s->var_.initree = t
+#define symbSetTypeIniTree(s, t) (s)->var_.initree = (t)
 #define symbGetTypeIniTree(s) ((s)->var_.initree)
 
 #define symbGetArrayDimensions( s )  ((s)->var_.array.dimensions)
@@ -2740,20 +2733,25 @@ declare function symbByvalArrayNeedsMutableSource( byval param as FBSYMBOL ptr )
 declare function symbGetDatatypeInfo _
 	( byval dtype as integer ) byref as const SYMB_DATATYPE
 
-#define typeGetClass( dt ) symbGetDatatypeInfo(typeGet( dt )).class
-#define typeGetSize( dt ) symbGetDatatypeInfo(typeGet( dt )).size
+'' Accessors take a full dtype, including pointer and qualifier bits.
+'' Use symbGetDatatypeInfo() directly only with a table index.
+declare function symbGetFullTypeInfo _
+	( byval dtype as integer ) byref as const SYMB_DATATYPE
+
+#define typeGetClass( dt ) symbGetFullTypeInfo( dt ).class
+#define typeGetSize( dt ) symbGetFullTypeInfo( dt ).size
 #define typeGetBits( dt ) (typeGetSize( dt ) * 8)
-#define typeIsSigned( dt ) symbGetDatatypeInfo(typeGet( dt )).signed
-#define typeGetIntRank( dt ) symbGetDatatypeInfo(typeGet( dt )).intrank
-#define typeGetRemapType( dt ) symbGetDatatypeInfo(typeGet( dt )).remaptype
-#define typeGetSizeType( dt ) symbGetDatatypeInfo(typeGet( dt )).sizetype
+#define typeIsSigned( dt ) symbGetFullTypeInfo( dt ).signed
+#define typeGetIntRank( dt ) symbGetFullTypeInfo( dt ).intrank
+#define typeGetRemapType( dt ) symbGetFullTypeInfo( dt ).remaptype
+#define typeGetSizeType( dt ) symbGetFullTypeInfo( dt ).sizetype
 
 #define typeRemap( dtype ) typeJoin( dtype, symbGetDatatypeInfo(dtype).remaptype )
 
-#define typeGet( dt ) iif( dt and FB_DT_PTRMASK, FB_DATATYPE_POINTER, dt and FB_DT_TYPEMASK )
+#define typeGet( dt ) iif( (dt) and FB_DT_PTRMASK, FB_DATATYPE_POINTER, (dt) and FB_DT_TYPEMASK )
 '' STRING and USTRING share the descriptor ABI, but have distinct text semantics.
 #define typeIsDynamicString( dt ) _
-	((typeGetDtAndPtrOnly( dt ) = FB_DATATYPE_STRING) or _
+	((typeGetDtAndPtrOnly( dt ) = FB_DATATYPE_STRING) orelse _
 	 (typeGetDtAndPtrOnly( dt ) = FB_DATATYPE_USTRING))
 
 #define typeGetDtOnly( dt ) ((dt) and FB_DT_TYPEMASK)
@@ -2763,34 +2761,33 @@ declare function symbGetDatatypeInfo _
 #define typeJoinDtOnly( dt, ndt ) (((dt) and (not FB_DT_TYPEMASK)) or ((ndt) and FB_DT_TYPEMASK))
 
 #define typeAddrOf( dt ) _
-	((dt and FB_DT_TYPEMASK) or _
-	((dt and FB_DT_PTRMASK) + (1 shl FB_DT_PTRPOS)) or _
-	((dt and FB_DT_CONSTMASK) shl 1) or _
-	(dt and FB_DT_MANGLEMASK))
+	(((dt) and FB_DT_TYPEMASK) or _
+	(((dt) and FB_DT_PTRMASK) + (1 shl FB_DT_PTRPOS)) or _
+	(((dt) and FB_DT_CONSTMASK) shl 1) or _
+	((dt) and FB_DT_MANGLEMASK))
 
 #define typeMultAddrOf( dt, cnt ) _
-	((dt and FB_DT_TYPEMASK) or _
-	((dt and FB_DT_PTRMASK) + (cnt shl FB_DT_PTRPOS)) or _
-	((dt and FB_DT_CONSTMASK) shl cnt) or _
-	(dt and FB_DT_MANGLEMASK))
+	(((dt) and FB_DT_TYPEMASK) or _
+	(((dt) and FB_DT_PTRMASK) + ((cnt) shl FB_DT_PTRPOS)) or _
+	(((dt) and FB_DT_CONSTMASK) shl (cnt)) or _
+	((dt) and FB_DT_MANGLEMASK))
 
 #define typeDeref( dt ) _
-	((dt and FB_DT_TYPEMASK) or _
-	((dt and FB_DT_PTRMASK) - (1 shl FB_DT_PTRPOS)) or _
-	(((dt and FB_DT_CONSTMASK) shr 1) and FB_DT_CONSTMASK) or _
-	(dt and FB_DT_MANGLEMASK))
+	(((dt) and FB_DT_TYPEMASK) or _
+	(((dt) and FB_DT_PTRMASK) - (1 shl FB_DT_PTRPOS)) or _
+	((((dt) and FB_DT_CONSTMASK) shr 1) and FB_DT_CONSTMASK) or _
+	((dt) and FB_DT_MANGLEMASK))
 
 #define typeMultDeref( dt, cnt ) _
-	((dt and FB_DT_TYPEMASK) or _
-	((dt and FB_DT_PTRMASK) - (cnt shl FB_DT_PTRPOS)) or _
-	(((dt and FB_DT_CONSTMASK) shr cnt) and FB_DT_CONSTMASK) or _
-	(dt and FB_DT_MANGLEMASK))
+	(((dt) and FB_DT_TYPEMASK) or _
+	(((dt) and FB_DT_PTRMASK) - ((cnt) shl FB_DT_PTRPOS)) or _
+	((((dt) and FB_DT_CONSTMASK) shr (cnt)) and FB_DT_CONSTMASK) or _
+	((dt) and FB_DT_MANGLEMASK))
 
 #define typeIsPtr( dt ) ((((dt) and FB_DT_PTRMASK) <> 0))
 #define typeIsInteger128Scalar( dt ) _
-	((typeIsPtr( dt ) = FALSE) and _
-	 ((typeGetDtOnly( dt ) = FB_DATATYPE_INTEGER128) or _
-	  (typeGetDtOnly( dt ) = FB_DATATYPE_UINTEGER128)))
+	((typeGetDtAndPtrOnly( dt ) = FB_DATATYPE_INTEGER128) orelse _
+	 (typeGetDtAndPtrOnly( dt ) = FB_DATATYPE_UINTEGER128))
 #define typeGetPtrCnt( dt ) (((dt) and FB_DT_PTRMASK) shr FB_DT_PTRPOS)
 
 #define typeIsConstAt( dt, at ) (((dt) and (1 shl (FB_DT_CONSTPOS + (at)))) <> 0)
@@ -2807,7 +2804,8 @@ declare function symbGetDatatypeInfo _
 
 #define typeHasMangleDt( dt ) ((((dt) and FB_DT_MANGLEMASK) <> 0))
 #define typeGetMangleDt( dt ) (((dt) and FB_DT_MANGLEMASK) shr FB_DT_MANGLEPOS)
-#define typeSetMangleDt( dt, mangle_dt ) (((dt) and not FB_DT_MANGLEMASK) or (((mangle_dt) shl FB_DT_MANGLEPOS) and FB_DT_MANGLEMASK ))
+#define typeUnsetMangleDt( dt ) ((dt) and not FB_DT_MANGLEMASK)
+#define typeSetMangleDt( dt, mangle_dt ) (typeUnsetMangleDt( dt ) or (((mangle_dt) shl FB_DT_MANGLEPOS) and FB_DT_MANGLEMASK ))
 
 declare sub symbForEachGlobal _
 	( _

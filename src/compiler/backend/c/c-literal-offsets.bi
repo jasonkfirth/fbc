@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-literal-offsets.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Retain bounded literal suffix choices in emitted C expressions.
 	Responsibilities: Prove a zero-or-one byte offset and preserve its evaluation.
 	This file intentionally does NOT contain general pointer arithmetic or mutable-storage lowering.
@@ -9,8 +10,8 @@
 private function hCLiteralOffsetRange _
 	( byval value as EXPRNODE ptr, byval depth as integer = 0 ) as integer
 
-	if( value = NULL or depth >= 64 ) then return 0
-	if( typeIsPtr(value->dtype) or typeGetClass(value->dtype) <> FB_DATACLASS_INTEGER ) then return 0
+	if( value = NULL orelse depth >= C_ADDRESS_DEPTH ) then return 0
+	if( typeIsPtr(value->dtype) orelse typeGetClass(value->dtype) <> FB_DATACLASS_INTEGER ) then return 0
 
 	'' A positive result denotes {0, 1}; a negative result denotes {0, -1}.
 	'' Every accepted cast preserves that set. In particular, an unsigned
@@ -40,11 +41,11 @@ end function
 
 private function hCLiteralOffsetOrigin(byval value as EXPRNODE ptr) as FBSYMBOL ptr
 	if( value = NULL orelse value->class <> EXPRCLASS_CAST ) then return NULL
-	if( typeIsPtr(value->dtype) or typeGetClass(value->dtype) <> FB_DATACLASS_INTEGER ) then return NULL
-	if( typeGetSize(value->dtype) <> env.pointersize or typeIsSigned(value->dtype) ) then return NULL
+	if( typeIsPtr(value->dtype) orelse typeGetClass(value->dtype) <> FB_DATACLASS_INTEGER ) then return NULL
+	if( typeGetSize(value->dtype) <> env.pointersize orelse typeIsSigned(value->dtype) ) then return NULL
 	var origin = value->l
 	if( origin = NULL ) then return NULL
-	for depth as integer = 0 to 63
+	for depth as integer = 0 to C_ADDRESS_DEPTH - 1
 		if( origin->class <> EXPRCLASS_CAST ) then return hCLiteralAddressSymbol(origin)
 		if( typeIsPtr(origin->dtype) = FALSE or typeIsConstAt(origin->dtype, 1) = FALSE ) then return NULL
 		origin = origin->l
@@ -64,9 +65,9 @@ private function hCLiteralOffsetChoice _
 	end select
 	var address = value->l
 	if( address = NULL orelse address->class <> EXPRCLASS_BOP ) then return NULL
-	if( address->op <> AST_OP_ADD or typeIsPtr(address->dtype) ) then return NULL
+	if( address->op <> AST_OP_ADD orelse typeIsPtr(address->dtype) ) then return NULL
 	if( typeGetClass(address->dtype) <> FB_DATACLASS_INTEGER ) then return NULL
-	if( typeGetSize(address->dtype) <> env.pointersize or typeIsSigned(address->dtype) ) then return NULL
+	if( typeGetSize(address->dtype) <> env.pointersize orelse typeIsSigned(address->dtype) ) then return NULL
 
 	var literal = hCLiteralOffsetOrigin(address->l)
 	var candidate_offset = address->r

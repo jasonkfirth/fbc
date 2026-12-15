@@ -95,8 +95,14 @@ Private Function shell_child_command( _
 	   quoted_switch = "" OrElse quoted_marker = "" OrElse _
 	   quoted_spaced_argument = "" Then Return ""
 
-	Return quoted_executable & " " & quoted_switch & " " & quoted_marker & _
+	Dim As String command_line = quoted_executable & " " & quoted_switch & " " & quoted_marker & _
 		" " & quoted_spaced_argument & " " & child_mode
+	#if defined( __FB_WIN32__ ) and not defined( __FB_WINCE__ )
+	'' The desktop runtime calls system(). With multiple quoted arguments,
+	'' cmd /c removes the outer pair before parsing the executable and arguments.
+	command_line = Chr( 34 ) & command_line & Chr( 34 )
+	#endif
+	Return command_line
 
 End Function
 

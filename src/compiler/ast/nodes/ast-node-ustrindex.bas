@@ -12,14 +12,15 @@
 
 '' An indexed scalar has no stable address. Changing its encoded width can
 '' reallocate the descriptor's buffer, so it must never become a byte lvalue.
-function astLoadUstrIndex( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadUstrIndex( byref n as ASTNODE ) as IRVREG ptr
 	var proc = astNewCALL( PROCLOOKUP( USTRINDEXGET ) )
-	if( astNewARG( proc, n->l ) = NULL ) then return NULL
-	if( astNewARG( proc, n->r ) = NULL ) then return NULL
-	n->l = NULL
-	n->r = NULL
-	function = astLoad( proc )
+	if( astNewARG( proc, n.l ) = NULL ) then return NULL
+	if( astNewARG( proc, n.r ) = NULL ) then return NULL
+	n.l = NULL
+	n.r = NULL
+	var loaded = astLoad( proc )
 	astDelNode( proc )
+	return loaded
 end function
 
 function astBuildUstrIndexAssign( byval n as ASTNODE ptr, byval value as ASTNODE ptr ) as ASTNODE ptr

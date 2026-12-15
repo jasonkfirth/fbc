@@ -23,7 +23,7 @@ FreeBASIC's requirements depend on whether the compiler runs natively on the hos
 	- The DOS compiler and generated programs are 32-bit protected-mode DJGPP applications.  A 80386 or newer CPU and a DPMI server such as CWSDPMI or HDPMI are required.
 	- About 4 MiB of memory is a practical minimum for small programs; compiler and graphics workloads need more.  Floating-point code needs a hardware FPU or a compatible emulator.
 	- Long filenames require the Windows 95 LFN API or a DOS LFN provider.  Otherwise the package and working directory must remain valid under 8.3 filename rules.
-	- DOS graphics and Sound Blaster, MIDI, serial, and PC-speaker behavior depend on the emulator or hardware configuration.  See the ##[[FaqDOS|DOS FAQ]]##.
+	- DOS graphics, Sound Blaster and Intel ICH AC'97 audio, MIDI, serial, and PC-speaker behavior depend on the emulator or hardware configuration. See the ##[[FaqDOS|DOS FAQ]]##.
 
 {{fbdoc item="section" value="Cross and experimental targets"}}
 	- Android APK creation needs the matching Android SDK, NDK, platform jar, resource packager, dexer, Java tools, and signing tool.  The packaged ##fbc-android## wrapper checks these components.
@@ -39,8 +39,9 @@ FreeBASIC's requirements depend on whether the compiler runs natively on the hos
 	- ##[[CompilerInstalling|Installing FreeBASIC]]##
 	- ##[[CompilerOpttarget|Compiler Option: -target]]##
 	- ##[[DevBuild|Building FreeBASIC from source]]##
+	- ##[[CompilerRelease1206|What's new in FreeBASIC 1.20.6]]##
 	- ##[[CompilerRelease1205|What's new in FreeBASIC 1.20.5]]##
 	- ##[[CompilerRelease120History|FreeBASIC 1.10 to 1.20 development history]]##
-	- [[https://deb.fbxl.net/docs/guides/packages.md|FBXL package repository guide]]
+	- [[https://deb.fbxl.net/docs/1.20.6/packages.md|FBXL package repository guide]]
 
 {{fbdoc item="back" value="DocToc|Table of Contents"}}

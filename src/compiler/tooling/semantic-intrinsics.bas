@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - semantic intrinsic dispatch
 '' File: tooling/semantic-intrinsics.bas
+'' The module owns the dispatch count. Nested intrinsic calls contribute to the
+'' same module total.
 '' Purpose: Preserve native grammar selections before intrinsic lowering erases them.
 '' Responsibilities: Copy parser contexts, return outcomes and bounded root snapshots.
 '' This file intentionally does NOT contain: intrinsic resolution or runtime effect inference.
@@ -61,8 +63,8 @@ sub fbSemanticModelIntrinsicEnd( byref site as SEMANTIC_INTRINSIC_SITE, _
 	'' actual switch arm names a route; fallthrough is not a selected builtin.
 	if( len(route) = 0 ) then exit sub
 	if( fbSemanticModelEnabled( ) = FALSE ) then exit sub
-	if( (intrinsic_dispatch_count >= INTRINSIC_DISPATCH_LIMIT) or _
-		(token < 0) or (token > FB_TK_THREAD) or (site.errors_before < 0) or _
+	if( (intrinsic_dispatch_count >= INTRINSIC_DISPATCH_LIMIT) orelse _
+		(token < 0) orelse (token > FB_TK_THREAD) orelse (site.errors_before < 0) orelse _
 		(errGetCount( ) < site.errors_before) ) then
 		fbSemanticModelFailAt("invalid native intrinsic dispatch observation")
 		exit sub
@@ -71,8 +73,8 @@ sub fbSemanticModelIntrinsicEnd( byref site as SEMANTIC_INTRINSIC_SITE, _
 		fbSemanticModelFailAt("unknown native intrinsic dispatch kind")
 		exit sub
 	end if
-	if( (kind = "statement" and node <> NULL) or _
-		(kind = "function" and ((node <> NULL) <> (accepted <> FALSE))) ) then
+	if( (kind = "statement" andalso node <> NULL) orelse _
+		(kind = "function" andalso ((node <> NULL) <> (accepted <> FALSE))) ) then
 		fbSemanticModelFailAt("contradictory native intrinsic dispatch result")
 		exit sub
 	end if
@@ -81,7 +83,7 @@ sub fbSemanticModelIntrinsicEnd( byref site as SEMANTIC_INTRINSIC_SITE, _
 	if( node <> NULL ) then
 		root_class = node->class
 		dtype = culng(node->dtype)
-		if( (root_class < 0) or (root_class >= AST_CLASSES) ) then
+		if( (root_class < 0) orelse (root_class >= AST_CLASSES) ) then
 			fbSemanticModelFailAt("invalid native intrinsic result class")
 			exit sub
 		end if

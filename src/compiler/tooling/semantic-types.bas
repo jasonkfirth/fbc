@@ -25,10 +25,10 @@ function fbSemanticModelTypeFact _
 	( byref domain as const string, byval identity as longint, byval dtype as integer, _
 	  byval subtype as FBSYMBOL ptr, byval storage_bytes as longint, byref role as const string ) as string
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then return ""
-	if( (identity = 0) or (dtype = FB_DATATYPE_INVALID) ) then return ""
+	if( (identity = 0) orelse (dtype = FB_DATATYPE_INVALID) ) then return ""
 	dim as integer base_dtype = typeGetDtOnly(dtype)
 	dim as integer pointers = typeGetPtrCnt(dtype)
-	if( (base_dtype < 0) or (base_dtype >= FB_DATATYPES) ) then
+	if( (base_dtype < 0) orelse (base_dtype >= FB_DATATYPES) ) then
 		fbSemanticModelFailAt("semantic-types.bas:17")
 		return ""
 	end if
@@ -43,7 +43,7 @@ function fbSemanticModelTypeFact _
 	dim as string modifier
 	if( typeHasMangleDt(dtype) ) then
 		dim as integer mangle = typeGetMangleDt(dtype)
-		if( (mangle >= 0) and (mangle < FB_DATATYPES) ) then modifier = *symbGetDatatypeInfo(mangle).name
+		if( (mangle >= 0) andalso (mangle < FB_DATATYPES) ) then modifier = *symbGetDatatypeInfo(mangle).name
 	end if
 	dim as string size
 	if( pointers > 0 ) then

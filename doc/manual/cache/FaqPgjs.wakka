@@ -1,0 +1,83 @@
+{{fbdoc item="title" value="JavaScript target FAQ"}}----
+
+This page covers the browser-oriented JavaScript target, which uses the
+Emscripten toolchain.
+
+**JavaScript target questions:**
+	==- Is this a native target or a browser target?==
+	==- How do I build a browser program and include assets?==
+	==- Can every native FreeBASIC program run in a browser?==
+	==- Can I use FreeBASIC threads on the JavaScript target?==
+	==- Can I use ordinary TCP sockets?==
+	==- Can I call browser JavaScript or save data in localStorage?==
+	==- How do I get text input from a phone's on-screen keyboard?==
+	==- Can I use SDL on FreeBASIC JS?==
+	==- Can I use raylib on FreeBASIC JS?==
+
+{{fbdoc item="back" value="DocToc|Table of Contents"}}
+
+----
+
+==Is this a native target or a browser target?==
+	It is a browser target. Use the compiler's JavaScript target through Emscripten; this is a compiled browser build, not a line-by-line converter that turns each BASIC statement into readable JavaScript. Use the packaged ##fbc-js## driver so the expected compiler and Emscripten settings are selected. The target define ##[[KeyPgDdfbjs|__FB_JS__]]## can guard browser-specific code. Browser graphics, audio, input, WebSockets, and asynchronous sleep should be tested in a browser, not only under Node.js.
+
+==How do I build a browser program and include assets?==
+	For a single HTML output, compile with ##fbc-js##:
+
+%%(sh)
+fbc-js program.bas -x program.html
+%%
+
+	For a browser app directory with preloaded files, use ##fbc-js-app##:
+
+%%(sh)
+fbc-js-app program.bas --assets game-data
+%%
+
+	Serve the generated output over HTTP before opening it in a browser. See [[DevBuildEmscripten|Building for JavaScript]] for the build and test scripts.
+
+==Can every native FreeBASIC program run in a browser?==
+	No. Many games and utilities can be built for the browser, but programs that depend on unsupported operating-system APIs, desktop-only libraries, or native networking and threading need changes. The [[https://fbxl.net/fb_corpus/|FreeBASIC browser corpus]] shows examples that have been ported and run; it is a set of examples, not a guarantee that every native program will work unchanged. The forum's [[https://freebasic.net/forum/viewtopic.php?p=312703|browser showcase discussion]] also highlights the range of programs people are trying on this target.
+
+==Can I use FreeBASIC threads on the JavaScript target?==
+	No. The current JavaScript runtime does not start FreeBASIC threads; its thread creation, mutex, and condition-variable functions are stubs. Write browser work as event-driven code on the main thread and yield to the browser event loop where needed, for example with ##SLEEP##. Use a native target if the program requires FreeBASIC threads or synchronization.
+
+==Can I use ordinary TCP sockets?==
+	No. The browser target does not provide FreeBASIC's stream-based ##[[KeyPgOpenTcp|OPEN TCP]]## interface. Browser applications can use the separate asynchronous Emscripten WebSocket interface instead. It uses callbacks and requires the program to keep yielding to the browser event loop; it is not a general TCP socket API. See ##[[ProPgEmscriptenWebsocket|emscripten_websocket.bi]]## for its options and example.
+
+==Can I call browser JavaScript or save data in localStorage?==
+	Yes. Under ##__FB_JS__##, a FreeBASIC program can call Emscripten's ##emscripten_run_script## API. For example:
+
+%%(freebasic)
+#ifdef __FB_JS__
+extern "C"
+	declare sub emscripten_run_script alias "emscripten_run_script" _
+		(byval script as const zstring ptr)
+end extern
+
+emscripten_run_script(@"localStorage.setItem('level-code', 'A1B2C3');")
+#endif
+%%
+
+	The ##emscripten_run_script_int## API can return a numeric result. The 1.20.6 package does not provide a FreeBASIC ##localStorage## wrapper, so use a small, explicit JavaScript bridge for reading or writing save strings. Encode or copy string data safely instead of inserting arbitrary game text into JavaScript source. Browser storage can be disabled or cleared and is scoped to the page's origin. Downloading and uploading save files also needs browser-side handling. The forum's [[https://freebasic.net/forum/viewtopic.php?p=311974|browser JavaScript and local storage question]] describes this use case.
+
+==How do I get text input from a phone's on-screen keyboard?==
+	The JavaScript graphics backend has a software-keyboard bridge for text entry. With ##fbgfx.bi##, publish the active text field's canvas rectangle using ##FB.SET_SOFT_KEYBOARD_REGION##. A user tap in that region lets the browser focus its text editor and open the on-screen keyboard; committed text is delivered to FreeBASIC keyboard input. Browsers require a user gesture, so a request made only at program startup may not open the keyboard. Clear or update the region when the text field moves, and use ##FB.GET_SOFT_KEYBOARD## to check whether the keyboard is available or visible. See ##[[KeyPgScreencontrol|SCREENCONTROL]]## for parameter details.
+
+==Can I use SDL on FreeBASIC JS?==
+	Yes. The packaged JavaScript SDK includes FreeBASIC bindings and Emscripten-built libraries for SDL2 and SDL3; Emscripten's SDL1 compatibility layer is also available. Include ##SDL/SDL.bi##, ##SDL2/SDL.bi##, or ##SDL3/SDL.bi## for the matching SDL generation. Use one generation per program because the C symbol names overlap. This is a browser port: native sockets and desktop-only companion libraries need their own browser ports or transport, and GPU, camera, and physical gamepad behavior need separate qualification.
+
+==Can I use raylib on FreeBASIC JS?==
+	Yes. The packaged JavaScript SDK includes raylib 5.5. On this target ##raylib.bi## selects the matching web declarations, and the compiler adds Emscripten's GLFW 3 support when linking raylib. Build with ##fbc-js-app examples/graphics/raylib/drawing.bas## and serve the output directory over HTTP. Raylib's web ##WindowShouldClose()## yields through Asyncify but does not report a desktop-style close event; handle an explicit exit action or use a bounded frame loop. The package versions and current browser limits are listed in the [[https://deb.fbxl.net/docs/1.20.6/js-external-libraries.md|JavaScript external library guide]].
+
+{{fbdoc item="see"}}
+	- [[DevBuildEmscripten|Building for JavaScript]]
+	- ##[[CompilerOpttarget|-target]]##
+	- ##[[KeyPgDdfbjs|__FB_JS__]]##
+	- ##[[ProPgEmscriptenWebsocket|emscripten_websocket.bi]]##
+	- [[https://deb.fbxl.net/docs/1.20.6/js-external-libraries.md|JavaScript external library guide]]
+	- [[https://freebasic.net/forum/viewtopic.php?p=312703|Forum: What can FreeBASIC do in JS?]]
+	- [[FaqPgwii|Wii port FAQ]]
+	- [[FaqPgandroid|Android port FAQ]]
+
+{{fbdoc item="back" value="DocToc|Table of Contents"}}

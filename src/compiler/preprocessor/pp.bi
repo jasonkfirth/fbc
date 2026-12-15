@@ -21,6 +21,7 @@
 #define __PP_BI__
 
 #include once "support/containers/list.bi"
+#include once "lexer/lex.bi"
 
 enum FB_TOKEN_PP
 	FB_TK_PP_IF                 = FB_TK_IF
@@ -82,14 +83,24 @@ declare sub ppDefineEnd _
 
 declare sub ppDefine( byval ismultiline as integer )
 
+'' Reading the identifier can finish an expansion. Keep the frame's
+'' symbol and resume position together until the lookup has completed.
+type PP_MACROFRAME
+	sym             as FBSYMBOL ptr
+	resume_len      as integer
+end type
+
+type PP_MACROSTACK
+	currmacro       as FBSYMBOL ptr
+	depth           as integer
+	frame(0 to LEX_MAXMACROSTACK-1) as PP_MACROFRAME
+end type
+
 declare function ppDefineLoad _
 	( _
 		byval s as FBSYMBOL ptr, _
-		byval currmacro as FBSYMBOL ptr, _
-		byval macrodepth as integer, _
-		byval macrostack as FBSYMBOL ptr ptr, _
-		byval macroresume as integer ptr, _
-		byval source as LEX_LOCATION ptr _
+		byref saved as const PP_MACROSTACK, _
+		byref source as LEX_LOCATION _
 	) as integer
 
 declare sub ppPragmaInit( )

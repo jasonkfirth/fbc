@@ -292,7 +292,7 @@ function astNewUOP _
 			o = astNewCONV( typeJoin( o->dtype, FB_DATATYPE_INTEGER ), NULL, o )
 		else
 			'' INTEGER < o < UINTEGER?
-			if( (intrank < rank) and (rank < uintrank) ) then
+			if( (intrank < rank) andalso (rank < uintrank) ) then
 				'' Convert to UINTEGER for consistency with
 				'' the above conversion to INTEGER (this can
 				'' happen with ULONG on 32bit, and ULONGINT
@@ -420,37 +420,39 @@ end function
 '':::::
 function astLoadUOP _
 	( _
-		byval n as ASTNODE ptr _
+		byref n as ASTNODE _
 	) as IRVREG ptr
 
 	dim as ASTNODE ptr o = any
 	dim as integer op = any
 	dim as IRVREG ptr v1 = any, vr = NULL
 
-	o = n->l
-	op = n->op.op
+	o = n.l
+	op = n.op.op
 
 	if( o = NULL ) then
 		return NULL
 	end if
 
 	if( o->class = AST_NODECLASS_CONV ) then
-		astUpdateCONVFD2FS( o, n->dtype, TRUE )
+		astUpdateCONVFD2FS( o, n.dtype, TRUE )
 	end if
 
 	v1 = astLoad( o )
 
 	if( ast.doemit ) then
-		if( (n->op.options and AST_OPOPT_ALLOCRES) <> 0 ) then
+		if( v1 = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			astDelNode( o )
+			return NULL
+		end if
+		v1->vector = n.vector
+		if( (n.op.options and AST_OPOPT_ALLOCRES) <> 0 ) then
 			'' Negation and SGN can produce a signed result from an unsigned
 			'' operand. Preserve the operator's type at the IR boundary so
 			'' consumers do not recover the operand's unsigned arithmetic.
-			vr = irAllocVREG( astGetFullType( n ), n->subtype )
-			v1->vector = n->vector
-			vr->vector = n->vector
-		else
-			vr = NULL
-			v1->vector = n->vector
+			vr = irAllocVREG( n.dtype, n.subtype )
+			vr->vector = n.vector
 		end if
 
 		irEmitUOP( op, v1, vr )
@@ -463,7 +465,7 @@ function astLoadUOP _
 
 	astDelNode( o )
 
-	function = vr
+	return vr
 
 end function
 

@@ -283,6 +283,7 @@ BUILDROOT="${BUILDROOT:-/tmp/freebasic-xbox-build}"
 WORKROOT="$BUILDROOT/work"
 DISTROOT_BASE="$BUILDROOT/dist"
 OUT="${OUT:-$ROOT/out/mingw32-xbox}"
+BUILD_TMP_DIR="${TMPDIR:-$BUILDROOT/tmp}"
 INSTALL_DIR_WIN="${INSTALL_DIR_WIN:-C:\\freebasic-xbox}"
 INSTALL_SUBDIR="${INSTALL_SUBDIR:-freebasic-xbox}"
 MINGW64_ROOT="${MINGW64_ROOT:-/mingw64}"
@@ -306,6 +307,8 @@ DISTNAME="FreeBASIC-${FBVERSION}-fbc-xbox"
 DISTROOT="$DISTROOT_BASE/$DISTNAME"
 
 mkdir -p "$BUILDROOT" "$WORKROOT" "$DISTROOT_BASE" "$OUT"
+mkdir -p "$BUILD_TMP_DIR"
+BUILD_TMP_DIR_WIN="$(cygpath -aw "$BUILD_TMP_DIR")"
 
 cleanup() {
 	if [ "$KEEP_BUILDROOT" -eq 0 ]; then
@@ -410,7 +413,9 @@ ensure_nxdk_tools() {
 
 	if [ ! -f "$NXDK_DIR/tools/cxbe/cxbe.exe" ] && [ ! -f "$NXDK_DIR/tools/cxbe/cxbe" ]; then
 		[ -f "$NXDK_DIR/Makefile" ] || fail "nxdk cxbe is missing and nxdk Makefile was not found: $NXDK_DIR"
-		run env MSYSTEM=MINGW64 PATH="$MINGW64_ROOT/bin:/usr/bin:$PATH" make -C "$NXDK_DIR" cxbe
+		run env MSYSTEM=MINGW64 PATH="$MINGW64_ROOT/bin:/usr/bin:$PATH" \
+			make TMP="$BUILD_TMP_DIR_WIN" TEMP="$BUILD_TMP_DIR_WIN" TMPDIR="$BUILD_TMP_DIR_WIN" \
+			-C "$NXDK_DIR" cxbe
 	fi
 
 	if [ ! -f "$NXDK_DIR/tools/cxbe/cxbe.exe" ] && [ ! -f "$NXDK_DIR/tools/cxbe/cxbe" ]; then
@@ -420,7 +425,9 @@ ensure_nxdk_tools() {
 	if [ ! -f "$NXDK_DIR/tools/extract-xiso/build/extract-xiso.exe" ] && \
 	   [ ! -f "$NXDK_DIR/tools/extract-xiso/build/extract-xiso" ]; then
 		[ -f "$NXDK_DIR/Makefile" ] || fail "nxdk extract-xiso is missing and nxdk Makefile was not found: $NXDK_DIR"
-		run env MSYSTEM=MINGW64 PATH="$MINGW64_ROOT/bin:/usr/bin:$PATH" make -C "$NXDK_DIR" extract-xiso
+		run env MSYSTEM=MINGW64 PATH="$MINGW64_ROOT/bin:/usr/bin:$PATH" \
+			make TMP="$BUILD_TMP_DIR_WIN" TEMP="$BUILD_TMP_DIR_WIN" TMPDIR="$BUILD_TMP_DIR_WIN" \
+			-C "$NXDK_DIR" extract-xiso
 	fi
 
 	if [ ! -f "$NXDK_DIR/tools/extract-xiso/build/extract-xiso.exe" ] && \
@@ -441,6 +448,9 @@ build_nxdk_runtime_libs() {
 		NXDK_NET=y \
 		PATH="/usr/bin:$MINGW64_ROOT/bin:$NXDK_DIR/bin:$PATH" \
 		make -C "$NXDK_DIR" \
+		TMP="$BUILD_TMP_DIR_WIN" \
+		TEMP="$BUILD_TMP_DIR_WIN" \
+		TMPDIR="$BUILD_TMP_DIR_WIN" \
 		NXDK_ONLY=1 \
 		main.exe \
 		-j"$JOBS"
@@ -483,7 +493,8 @@ ensure_host_compiler() {
 	echo "==> using build FreeBASIC: $build_fbc"
 
 	msg "Building package compiler"
-	run make TARGET_TRIPLET="$HOST_TRIPLET" TARGET="$HOST_TRIPLET" BUILD_FBC="$build_fbc" compiler -j"$JOBS"
+	run make TMP="$BUILD_TMP_DIR_WIN" TEMP="$BUILD_TMP_DIR_WIN" TMPDIR="$BUILD_TMP_DIR_WIN" \
+		TARGET_TRIPLET="$HOST_TRIPLET" TARGET="$HOST_TRIPLET" BUILD_FBC="$build_fbc" compiler -j"$JOBS"
 	[ -x "./bin/fbc.exe" ] || fail "bootstrap compiler was not built"
 	HOST_FBC="./bin/fbc.exe"
 	PACKAGE_FBC="./bin/fbc.exe"
@@ -514,7 +525,7 @@ build_xbox_target() {
 		cxbe="$NXDK_DIR/tools/cxbe/cxbe"
 	fi
 
-	run make \
+	run make TMP="$BUILD_TMP_DIR_WIN" TEMP="$BUILD_TMP_DIR_WIN" TMPDIR="$BUILD_TMP_DIR_WIN" \
 		TARGET_TRIPLET="$XBOX_TARGET_TRIPLET" \
 		TARGET_OS=xbox \
 		TARGET_ARCH=x86 \
@@ -988,6 +999,8 @@ create_installer() {
 	local installer_nsi="$BUILDROOT/${DISTNAME}.nsi"
 	local installer_exe="$OUT/${DISTNAME}-setup.exe"
 	local installer_payload_zip="$BUILDROOT/${DISTNAME}-installer-payload.zip"
+	local nsis_tmp_dir="$BUILDROOT/nsis-tmp"
+	local nsis_tmp_dir_win
 	local out_win
 	local payload_win
 	local refresh_environment_win
@@ -1142,8 +1155,12 @@ SectionEnd
 EOF
 
 	msg "Creating NSIS installer"
+	mkdir -p "$nsis_tmp_dir"
+	nsis_tmp_dir_win="$(cygpath -aw "$nsis_tmp_dir")"
 	rm -f "$installer_exe"
-	if ! run "$NSIS_EXE" "$installer_nsi"; then
+	# NSIS uses the native Windows temp variables while mapping large payloads.
+	if ! run env TEMP="$nsis_tmp_dir_win" TMP="$nsis_tmp_dir_win" \
+		TMPDIR="$nsis_tmp_dir_win" "$NSIS_EXE" "$installer_nsi"; then
 		rm -f "$installer_payload_zip"
 		fail "makensis failed while creating fbc-xbox installer"
 	fi

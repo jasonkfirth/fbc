@@ -4,11 +4,13 @@ Lightweight, robust, and efficient POSIX compliant regexp matching library
 Website: https://laurikari.net/tre/
 Github: https://github.com/laurikari/tre/
 Platforms supported: Windows, Linux, FreeBSD
-Headers to include: tre/tre.bi, tre/regex.bi
-Header version: 0.8.0
+Headers to include: tre/tre.bi, tre/regex.bi (also available as regex.bi)
+Header version: 0.9.0
 Examples: in examples/regex/TRE/
 
-The Windows examples and their native data layouts were checked with the real TRE 0.9.0 SDK on Win32 and Win64. The binding's version remains 0.8.0. Use a library built for the executable's bitness.
+The Win32/Win64 desktop distribution includes TRE 0.9.0. Put the DLLs from the matching ##bin/win32## or ##bin/win64## directory on ##PATH## before running a DLL-linked program. When distributing it, ship ##libtre-5.dll## and its runtime dependencies beside the executable.
+
+The prefixed byte-oriented functions introduced in 0.9.0, including ##tre_regncompb## and ##tre_regnexecb##, operate on bytes without locale conversion. The length arguments let these functions process embedded NUL bytes.
 
 A successful ##regcomp## acquires resources in ##regex_t##. Call ##regfree## after matching, including when no match is found. ##regmatch_t## offsets are zero-based byte offsets; an unmatched optional capture has negative offsets and must be checked before extracting a substring.
 

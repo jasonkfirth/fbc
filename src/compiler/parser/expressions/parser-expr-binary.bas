@@ -2,6 +2,9 @@
 '' -----------------------------------------
 ''
 '' File: parser/expressions/parser-expr-binary.bas
+'' The module owns the inactive location record. Callers can release ordinary
+'' locations but must leave the shared sentinel intact.
+'' Ownership: The expression parser releases its source locations on success and recovery.
 ''
 '' Purpose:
 ''
@@ -347,7 +350,6 @@ function cBoolExpression( ) as ASTNODE ptr
 		if( export_semantics ) then semantic_operator_count += 1
 	loop
 
-	function = logexpr
 	if( export_semantics andalso (logexpr <> NULL) ) then
 		lexCopyLastLocation( source_end )
 		fbSemanticModelExportParserExpression(logexpr, source_start, source_end, _
@@ -355,6 +357,7 @@ function cBoolExpression( ) as ASTNODE ptr
 			semantic_operator_override)
 	end if
 	hFreeExpressionSources( source_locations )
+	return logexpr
 end function
 
 '':::::
@@ -438,7 +441,6 @@ function cLogExpression _
 
 	loop
 
-	function = logexpr
 	if( export_semantics andalso (logexpr <> NULL) ) then
 		lexCopyLastLocation( source_end )
 		fbSemanticModelExportParserExpression(logexpr, source_start, source_end, _
@@ -446,6 +448,7 @@ function cLogExpression _
 	end if
 
 	hFreeExpressionSources( source_locations )
+	return logexpr
 end function
 
 '':::::
@@ -521,7 +524,6 @@ function cLogOrExpression _
 
 	loop
 
-	function = logexpr
 	if( export_semantics andalso (logexpr <> NULL) ) then
 		lexCopyLastLocation( source_end )
 		fbSemanticModelExportParserExpression(logexpr, source_start, source_end, _
@@ -529,6 +531,7 @@ function cLogOrExpression _
 	end if
 
 	hFreeExpressionSources( source_locations )
+	return logexpr
 end function
 
 '':::::
@@ -604,7 +607,6 @@ function cLogAndExpression _
 
 	loop
 
-	function = logexpr
 	if( export_semantics andalso (logexpr <> NULL) ) then
 		lexCopyLastLocation( source_end )
 		fbSemanticModelExportParserExpression(logexpr, source_start, source_end, _
@@ -612,6 +614,7 @@ function cLogAndExpression _
 	end if
 
 	hFreeExpressionSources( source_locations )
+	return logexpr
 end function
 
 '':::::
@@ -710,13 +713,12 @@ function cRelExpression _
 		if( export_semantics ) then semantic_operator_count += 1
 	loop
 
-	function = relexpr
 	if( export_semantics andalso (relexpr <> NULL) ) then
 		lexCopyLastLocation( source_end )
 		fbSemanticModelExportParserExpression(relexpr, source_start, source_end, _
 			nonphysical_tokens_at_start, lexGetNonphysicalTokenCount( ), _
 			semantic_operator_override)
-	elseif( semantic_model_enabled andalso (relexpr <> NULL) and _
+	elseif( semantic_model_enabled andalso (relexpr <> NULL) andalso _
 		(semantic_operator_override >= 0) ) then
 		lexCopyLastLocation( source_end )
 		fbSemanticModelSetExpressionOperatorOverride(source_start, source_end, _
@@ -724,6 +726,7 @@ function cRelExpression _
 	end if
 
 	hFreeExpressionSources( source_locations )
+	return relexpr
 end function
 
 '':::::
@@ -814,7 +817,7 @@ function cIsExpression _
 		*semantic_operator = AST_OP_IS
 	end if
 
-	function = isexpr
+	return isexpr
 
 end function
 
@@ -894,13 +897,12 @@ function cCatExpression _
 
 	loop
 
-	function = catexpr
 	if( export_semantics andalso (catexpr <> NULL) ) then
 		lexCopyLastLocation( source_end )
 		fbSemanticModelExportParserExpression(catexpr, source_start, source_end, _
 			nonphysical_tokens_at_start, lexGetNonphysicalTokenCount( ), _
 			semantic_operator_override)
-	elseif( semantic_model_enabled andalso (catexpr <> NULL) and _
+	elseif( semantic_model_enabled andalso (catexpr <> NULL) andalso _
 		(semantic_operator_override >= 0) ) then
 		lexCopyLastLocation( source_end )
 		fbSemanticModelSetExpressionOperatorOverride(source_start, source_end, _
@@ -908,6 +910,7 @@ function cCatExpression _
 	end if
 
 	hFreeExpressionSources( source_locations )
+	return catexpr
 end function
 
 '':::::
@@ -995,13 +998,12 @@ function cAddExpression _
 		if( export_semantics ) then semantic_operator_count += 1
 	loop
 
-	function = addexpr
 	if( export_semantics andalso (addexpr <> NULL) ) then
 		lexCopyLastLocation( source_end )
 		fbSemanticModelExportParserExpression(addexpr, source_start, source_end, _
 			nonphysical_tokens_at_start, lexGetNonphysicalTokenCount( ), _
 			semantic_operator_override)
-	elseif( semantic_model_enabled andalso (addexpr <> NULL) and _
+	elseif( semantic_model_enabled andalso (addexpr <> NULL) andalso _
 		(semantic_operator_override >= 0) ) then
 		lexCopyLastLocation( source_end )
 		fbSemanticModelSetExpressionOperatorOverride(source_start, source_end, _
@@ -1009,6 +1011,7 @@ function cAddExpression _
 	end if
 
 	hFreeExpressionSources( source_locations )
+	return addexpr
 end function
 
 '':::::
@@ -1089,7 +1092,6 @@ function cShiftExpression _
 		if( export_semantics ) then semantic_operator_count += 1
 	loop
 
-	function = shiftexpr
 	if( export_semantics andalso (shiftexpr <> NULL) ) then
 		lexCopyLastLocation( source_end )
 		fbSemanticModelExportParserExpression(shiftexpr, source_start, source_end, _
@@ -1097,6 +1099,7 @@ function cShiftExpression _
 	end if
 
 	hFreeExpressionSources( source_locations )
+	return shiftexpr
 end function
 
 '':::::
@@ -1171,7 +1174,6 @@ function cModExpression _
 		if( export_semantics ) then semantic_operator_count += 1
 	loop
 
-	function = modexpr
 	if( export_semantics andalso (modexpr <> NULL) ) then
 		lexCopyLastLocation( source_end )
 		fbSemanticModelExportParserExpression(modexpr, source_start, source_end, _
@@ -1179,6 +1181,7 @@ function cModExpression _
 	end if
 
 	hFreeExpressionSources( source_locations )
+	return modexpr
 end function
 
 '':::::
@@ -1253,7 +1256,6 @@ function cIntDivExpression _
 		if( export_semantics ) then semantic_operator_count += 1
 	loop
 
-	function = idivexpr
 	if( export_semantics andalso (idivexpr <> NULL) ) then
 		lexCopyLastLocation( source_end )
 		fbSemanticModelExportParserExpression(idivexpr, source_start, source_end, _
@@ -1261,6 +1263,7 @@ function cIntDivExpression _
 	end if
 
 	hFreeExpressionSources( source_locations )
+	return idivexpr
 end function
 
 '':::::
@@ -1341,7 +1344,6 @@ function cMultExpression _
 		if( export_semantics ) then semantic_operator_count += 1
 	loop
 
-	function = mulexpr
 	if( export_semantics andalso (mulexpr <> NULL) ) then
 		lexCopyLastLocation( source_end )
 		fbSemanticModelExportParserExpression(mulexpr, source_start, source_end, _
@@ -1349,6 +1351,7 @@ function cMultExpression _
 	end if
 
 	hFreeExpressionSources( source_locations )
+	return mulexpr
 end function
 
 '':::::
@@ -1425,13 +1428,12 @@ function cExpExpression _
 		if( export_semantics ) then semantic_operator_count += 1
 	loop
 
-	function = expexpr
 	if( export_semantics andalso (expexpr <> NULL) ) then
 		lexCopyLastLocation( source_end )
 		fbSemanticModelExportParserExpression(expexpr, source_start, source_end, _
 			nonphysical_tokens_at_start, lexGetNonphysicalTokenCount( ), _
 			semantic_operator_override)
-	elseif( semantic_model_enabled andalso (expexpr <> NULL) and _
+	elseif( semantic_model_enabled andalso (expexpr <> NULL) andalso _
 		(semantic_operator_override >= 0) ) then
 		lexCopyLastLocation( source_end )
 		fbSemanticModelSetExpressionOperatorOverride(source_start, source_end, _
@@ -1439,6 +1441,7 @@ function cExpExpression _
 	end if
 
 	hFreeExpressionSources( source_locations )
+	return expexpr
 end function
 
 '' end of parser/expressions/parser-expr-binary.bas

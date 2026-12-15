@@ -7,7 +7,7 @@ This file intentionally does NOT use raw masks as the public semantic interface.
 
 import subprocess
 
-from driver_inputs import text_rows
+from driver_inputs import text_rows, x86_backends
 from semantic_flags import FEATURE, POLICY_FEATURE, GROUPS, SYMBOL_CLASSES
 from semantic_normalized_types import FEATURE as TYPE_FEATURE
 from sidecar import Model
@@ -135,8 +135,8 @@ def check_type_policies(test):
                          'holder.text = "field"\narray_text(1) = "array"\n'
                          'print holder.text, array_text(1), @array_text(1)\n'
                          + "".join(declarations) + "print @pointer_at_0\n")
-    for backend in test.backends:
-        for target in ("linux-x86", "linux-x86_64", "win32-x86", "win32-x86_64"):
+    for target in ("linux-x86", "linux-x86_64", "win32-x86", "win32-x86_64"):
+        for backend in x86_backends(test.backends, target):
             with test.subTest(backend=backend, target=target):
                 model = test.compile(source, backend=backend, extra=("-target", target))
                 test.assertEqual(model.capabilities[1][POLICY_FEATURE], "available")

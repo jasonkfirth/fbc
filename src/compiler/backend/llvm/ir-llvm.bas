@@ -179,6 +179,7 @@ end type
 '' LLVM output sections are flushed in declaration, body, and debug order.
 '' Geometric buffers keep large modules from copying prior output per line.
 const LLVM_OUTPUT_BUFFER_INITIAL_CAPACITY = 8192
+const LLVM_ESCAPE_DIGITS = 2
 
 type IRLLVMOUTPUTBUFFER
 	buffer          as ubyte ptr
@@ -281,7 +282,7 @@ declare function hVregToStr( byval vreg as IRVREG ptr ) as string
 declare function hLoadCLongDoubleNativeValue _
 	( byval value as IRVREG ptr, byval subtype as FBSYMBOL ptr ) as IRVREG ptr
 declare sub hEmitConvert( byval v1 as IRVREG ptr, byval v2 as IRVREG ptr )
-declare sub hEmitStore( byval v1 as IRVREG ptr, byval v2 as IRVREG ptr )
+declare sub hEmitStore( byval l as IRVREG ptr, byval r as IRVREG ptr )
 declare sub hLoadVreg( byval v as IRVREG ptr )
 declare function hEmitFloat( byval value as double, byval dtype as integer ) as string
 declare sub hDbgEnd( )
@@ -505,10 +506,14 @@ private sub hAppendOutputBuffer _
 		exit sub
 	end if
 
+	if( (output_buffer = NULL) orelse (src = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	'' Unsigned wrap would otherwise allow an undersized allocation and copy.
 	required = output_buffer->bufferlen + bytes
 	if( required < output_buffer->bufferlen ) then
-		error( 4 )
+		error( FB_RTERROR_OUTOFMEM )
 		exit sub
 	end if
 
@@ -533,7 +538,7 @@ private sub hAppendOutputBuffer _
 		'' Keep the old allocation until reallocation has succeeded.
 		newbuffer = reallocate( output_buffer->buffer, newcapacity )
 		if( newbuffer = NULL ) then
-			error( 4 )
+			error( FB_RTERROR_OUTOFMEM )
 			exit sub
 		end if
 
@@ -569,7 +574,7 @@ private sub hWriteLine( byref ln as string, byval attach_location as integer = T
 		exit sub
 	end select
 
-	hAppendOutputBuffer( output_buffer, strptr( ln ), len( ln ) )
+	hAppendOutputBuffer( output_buffer, strptr( ln ), cuint(len( ln )) )
 end sub
 
 private sub hInternalCommand( byref message as string )
@@ -607,16 +612,19 @@ enum LLVM_BUILTIN
 	LLVM_BUILTIN_UNREACHABLE
 end enum
 
+private const LLVM_BUILTIN_PREFIX = "__builtin_"
+
 private function hGetBuiltin( byval proc as FBSYMBOL ptr ) as LLVM_BUILTIN
+	if( proc = NULL ) then return LLVM_BUILTIN_NONE
 	if( symbGetIsParsed( proc ) ) then return LLVM_BUILTIN_NONE
 	if( proc->id.alias = NULL ) then return LLVM_BUILTIN_NONE
 	if( symbGetProcMode( proc ) <> FB_FUNCMODE_CDECL ) then return LLVM_BUILTIN_NONE
 	'' Match the C alias before target decoration. Windows LLVM names may
 	'' contain a quoted escape byte and the x86 leading underscore.
 	var pname = *proc->id.alias
-	if( left( pname, 10 ) <> "__builtin_" ) then return LLVM_BUILTIN_NONE
+	if( left( pname, len(LLVM_BUILTIN_PREFIX) ) <> LLVM_BUILTIN_PREFIX ) then return LLVM_BUILTIN_NONE
 	if( len( irGetBuiltinLibcName( proc ) ) > 0 ) then return LLVM_BUILTIN_LIBC
-	select case( mid( pname, 11 ) )
+	select case( mid( pname, len(LLVM_BUILTIN_PREFIX) + 1 ) )
 	case "ffs", "ffsl", "ffsll": return LLVM_BUILTIN_FFS
 	case "clz", "clzl", "clzll": return LLVM_BUILTIN_CLZ
 	case "ctz", "ctzl", "ctzll": return LLVM_BUILTIN_CTZ
@@ -661,35 +669,39 @@ private function hObjectSymbolName( byref pname as const string ) as string
 			'' Quoted LLVM identifiers encode a byte as backslash plus
 			'' exactly two hexadecimal digits. Decode that native IR
 			'' representation once, before applying its mangling escape.
-			dim as string decoded
-			dim as integer position = 1
-			do while( position <= len(object_name) )
-				if( object_name[position - 1] = asc("\") ) then
-					if( position + 2 > len(object_name) ) then
+			'' An escape always contracts to a single byte. The write index
+			'' cannot overtake the unread suffix of this local string.
+			const HEX_BASE = 16
+			const LETTER_DIGIT = 10
+			dim as integer written = 0
+			dim as integer position = 0
+			do while( position < len(object_name) )
+				var value = cint(object_name[position])
+				position += 1
+				if( value = asc("\") ) then
+					if( len(object_name) - position < LLVM_ESCAPE_DIGITS ) then
 						fbSemanticLinkFail( )
 						return ""
 					end if
-					dim as integer value = 0
-					for digit as integer = position + 1 to position + 2
-						dim as integer code = asc(object_name, digit)
+					value = 0
+					for digit as integer = 1 to LLVM_ESCAPE_DIGITS
+						var code = cint(object_name[position])
 						select case code
-						case asc("0") to asc("9"): code -= asc("0")
-						case asc("A") to asc("F"): code = code - asc("A") + 10
-						case asc("a") to asc("f"): code = code - asc("a") + 10
+						case asc("0") to asc("9"): code -= cint(asc("0"))
+						case asc("A") to asc("F"): code = code - cint(asc("A")) + LETTER_DIGIT
+						case asc("a") to asc("f"): code = code - cint(asc("a")) + LETTER_DIGIT
 						case else
 							fbSemanticLinkFail( )
 							return ""
 						end select
-						value = value * 16 + code
+						value = value * HEX_BASE + code
+						position += 1
 					next
-					decoded += chr(value)
-					position += 3
-				else
-					decoded += chr(object_name[position - 1])
-					position += 1
 				end if
+				object_name[written] = cubyte(value)
+				written += 1
 			loop
-			object_name = decoded
+			if( written < len(object_name) ) then object_name = left(object_name, written)
 		end if
 	end if
 	if( left(object_name, 1) = chr(1) ) then
@@ -712,7 +724,7 @@ private function hEmitProcName( byval proc as FBSYMBOL ptr ) as string
 	if( fbSemanticLinkProcedureObjectNeeded(proc) or fbSemanticModelObjectNameNeeded(proc) ) then
 		if( symbIsPrivate(proc) and (symbIsExport(proc) = FALSE) ) then
 			fbSemanticModelEmissionName(proc, "object", "", "unavailable", "llvm-private")
-		elseif( (builtin = LLVM_BUILTIN_NONE) or (builtin = LLVM_BUILTIN_LIBC) ) then
+		elseif( (builtin = LLVM_BUILTIN_NONE) orelse (builtin = LLVM_BUILTIN_LIBC) ) then
 			var object_name = hObjectSymbolName(pname)
 			fbSemanticModelEmissionName(proc, "object", object_name)
 			fbSemanticLinkProcedureObject(proc, object_name)
@@ -723,10 +735,10 @@ private function hEmitProcName( byval proc as FBSYMBOL ptr ) as string
 	return pname
 end function
 
-private sub hCheckBuiltinAddress( byval proc as FBSYMBOL ptr )
-	var builtin = hGetBuiltin( proc )
-	if( (builtin <> LLVM_BUILTIN_NONE) and (builtin <> LLVM_BUILTIN_LIBC) ) then
-		errReport( FB_ERRMSG_INVALIDDATATYPES, , ": builtin must be called directly: " + *symbGetName( proc ) )
+private sub hCheckBuiltinAddress( byref proc as FBSYMBOL )
+	var builtin = hGetBuiltin( @proc )
+	if( (builtin <> LLVM_BUILTIN_NONE) andalso (builtin <> LLVM_BUILTIN_LIBC) ) then
+		errReport( FB_ERRMSG_INVALIDDATATYPES, , ": builtin must be called directly: " + *symbGetName( @proc ) )
 	end if
 end sub
 
@@ -739,31 +751,35 @@ end function
 
 declare function hGlobalVarLinkage( byval sym as FBSYMBOL ptr, byval has_initializer as integer ) as string
 
-private sub hObserveVarName( byval sym as FBSYMBOL ptr, byref identifier as const string )
-	fbSemanticModelEmissionName(sym, "llvm", identifier)
-	if( fbSemanticModelObjectNameNeeded(sym) = FALSE ) then exit sub
+private sub hObserveVarName( byref sym as FBSYMBOL, byref identifier as const string )
+	fbSemanticModelEmissionName(@sym, "llvm", identifier)
+	if( fbSemanticModelObjectNameNeeded(@sym) = FALSE ) then exit sub
 	if( left(identifier, 1) <> "@" ) then
-		fbSemanticModelEmissionName(sym, "object", "", "none", "automatic-storage")
-	elseif( symbIsThreadLocal(sym) ) then
-		fbSemanticModelEmissionName(sym, "object", "", "unavailable", "backend-tls")
-	elseif( symbGetIsLiteral(sym) or (hGlobalVarLinkage(sym, FALSE) = "private") ) then
+		fbSemanticModelEmissionName(@sym, "object", "", "none", "automatic-storage")
+	elseif( symbIsThreadLocal(@sym) ) then
+		fbSemanticModelEmissionName(@sym, "object", "", "unavailable", "backend-tls")
+	elseif( symbGetIsLiteral(@sym) or (hGlobalVarLinkage(@sym, FALSE) = "private") ) then
 		'' LLVM's assembler printer chooses private-label prefixes. Its IR
 		'' identifier remains exact, but is not itself a known object symbol.
-		fbSemanticModelEmissionName(sym, "object", "", "unavailable", "llvm-private")
+		fbSemanticModelEmissionName(@sym, "object", "", "unavailable", "llvm-private")
 	else
 		var object_name = hObjectSymbolName(identifier)
-		fbSemanticModelEmissionName(sym, "object", object_name)
+		fbSemanticModelEmissionName(@sym, "object", object_name)
 	end if
 end sub
 
 private function hEmitVarName( byval sym as FBSYMBOL ptr ) as string
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return ""
+	end if
 	if( symbIsProc( sym ) ) then
-		hCheckBuiltinAddress( sym )
+		hCheckBuiltinAddress( *sym )
 		return hEmitProcName( sym )
 	end if
 	var id = *symbGetMangledName( sym )
 	if( symbIsVar( sym ) = FALSE or left( id, 1 ) <> "%" ) then
-		hObserveVarName(sym, id)
+		hObserveVarName(*sym, id)
 		return id
 	end if
 
@@ -778,11 +794,14 @@ private function hEmitVarName( byval sym as FBSYMBOL ptr ) as string
 	else
 		id += "." + str( item->userdata )
 	end if
-	hObserveVarName(sym, id)
+	hObserveVarName(*sym, id)
 	return id
 end function
 
 private function hSymName( byval sym as FBSYMBOL ptr ) as string
+	if( sym = NULL ) then
+		return ""
+	end if
 	if( sym->id.alias ) then
 		function = *sym->id.alias
 	else
@@ -790,53 +809,53 @@ private function hSymName( byval sym as FBSYMBOL ptr ) as string
 	end if
 end function
 
-private function vregPretty( byval v as IRVREG ptr ) as string
+private function vregPretty( byval operand as IRVREG ptr ) as string
+	if( operand = NULL ) then return ""
+	dim byref v as const IRVREG = *operand
 	dim s as string
 
-	select case( v->typ )
+	select case( v.typ )
 	case IR_VREGTYPE_IMM
-		if( typeGetClass( v->dtype ) = FB_DATACLASS_FPOINT ) then
-			s = str( v->value.f )
+		if( typeGetClass( v.dtype ) = FB_DATACLASS_FPOINT ) then
+			s = str( v.value.f )
 		else
-			s = str( v->value.i )
+			s = str( v.value.i )
 		end if
 
 	case IR_VREGTYPE_REG
-		if( v->sym ) then
-			s = hSymName( v->sym )
+		if( v.sym ) then
+			s = hSymName( v.sym )
 		else
-			s = "vr" & v->reg
+			s = "vr" & v.reg
 		end if
 
 	case else
-		if( v->sym ) then
-			s = hSymName( v->sym )
+		if( v.sym ) then
+			s = hSymName( v.sym )
 		end if
 	end select
 
-	if( v->vidx ) then
+	if( v.vidx ) then
 		if( len( s ) > 0 ) then
 			s += "+"
 		end if
-		s += vregPretty( v->vidx )
+		s += vregPretty( v.vidx )
 	end if
-	if( v->ofs ) then
-		s += "+" & v->ofs
+	if( v.ofs ) then
+		s += "+" & v.ofs
 	end if
-	if( v->mult ) then
-		s += "*" & v->mult
+	if( v.mult ) then
+		s += "*" & v.mult
 	end if
 
-	's += " " + typeDumpToStr( v->dtype, v->subtype )
-
-	function = s
+	return s
 end function
 
 private function hEmitParamName( byval sym as FBSYMBOL ptr ) as string
 	function = hEmitVarName( sym ) + "$"
 end function
 
-private function hEmitProcCallConv( byval proc as FBSYMBOL ptr ) as string
+private function hEmitProcCallConv( byref proc as FBSYMBOL ) as string
 	'' Calling convention
 	'' - default if none specified is Cdecl as in C
 	'' - must be given on the declaration, on the body,
@@ -853,21 +872,21 @@ private function hEmitProcCallConv( byval proc as FBSYMBOL ptr ) as string
 	'' be ignored anyways (for x86_64 and ARM it seems that way at least).
 
 	if( fbGetCpuFamily( ) <> FB_CPUFAMILY_X86 ) then
-		exit function
+		return ""
 	end if
 
-	select case as const( symbGetProcMode( proc ) )
+	select case as const( symbGetProcMode( @proc ) )
 	case FB_FUNCMODE_CDECL
-		function = ""
+		return ""
 	case FB_FUNCMODE_STDCALL, FB_FUNCMODE_STDCALL_MS, FB_FUNCMODE_PASCAL
-		function = "x86_stdcallcc "
+		return "x86_stdcallcc "
 	case FB_FUNCMODE_THISCALL
-		function = "x86_thiscallcc "
+		return "x86_thiscallcc "
 	case FB_FUNCMODE_FASTCALL
-		function = "x86_fastcallcc "
+		return "x86_fastcallcc "
 	case else
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-		function = ""
+		return ""
 	end select
 end function
 
@@ -880,6 +899,10 @@ private function hEmitProcHeader _
 		byval is_type as integer, _
 		byval emit_semantic as integer = TRUE _
 	) as string
+	if( proc = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return ""
+	end if
 
 	dim as string ln
 	dim as integer dtype = any
@@ -897,7 +920,7 @@ private function hEmitProcHeader _
 	'' LLVM attaches calling conventions to declarations and calls, not
 	'' function types. A procedure pointer retains its BASIC convention in
 	'' the symbol, which hEmitProcCallConv supplies at the indirect call.
-	if( is_type = FALSE ) then semantic_convention = hEmitProcCallConv( proc )
+	if( is_type = FALSE ) then semantic_convention = hEmitProcCallConv( *proc )
 	ln += semantic_convention
 
 	i386_int128_result = hIsI386Integer128Result( proc )
@@ -1008,7 +1031,8 @@ private function hEmitProcHeader _
 				fbSemanticModelBackendAbiParameter(semantic_signature, param, 0, 0, "variadic", "...")
 		else
 			symbGetRealParamDtype( param, dtype, subtype )
-			dim as string semantic_kind = "value", semantic_parameter, semantic_attributes
+			dim as string semantic_kind = "value"
+			dim as string semantic_parameter, semantic_attributes
 			dim as FBSYMBOL ptr paramvar = NULL
 			if( (symbGetParamMode( param ) = FB_PARAMMODE_BYVAL) andalso _
 			    (symbGetValistType( dtype, subtype ) = FB_CVA_LIST_BUILTIN_C_STD) ) then
@@ -1121,7 +1145,7 @@ private function hEmitProcHeader _
 	end if
 
 	if( emit_semantic ) then fbSemanticModelBackendAbiEnd( semantic_signature, ln )
-	function = ln
+	return ln
 end function
 
 private function hGetUDTName( byval sym as FBSYMBOL ptr ) as string
@@ -1217,7 +1241,7 @@ private sub hBuildStrLit _
 		'' but special chars (including '\') should be encoded in hex
 		if( hCharNeedsEscaping( ch, asc( """" ) ) ) then
 			'' emit in \XX escape form
-			DZstrConcatAssign( buffer, $"\" + hex( ch, 2 ) )
+			DZstrConcatAssign( buffer, $"\" + hex( ch, LLVM_ESCAPE_DIGITS ) )
 		else
 			'' emit as-is
 			DZstrConcatAssignC( buffer, ch )
@@ -1252,9 +1276,8 @@ private sub hBuildWstrLit _
 
 	dim as uinteger ch = any, wcharsize = any
 	dim as DZSTRING buffer
-	const WCHAR_BYTE_1_SHIFT = 8
-	const WCHAR_BYTE_2_SHIFT = 16
-	const WCHAR_BYTE_3_SHIFT = 24
+	'' The target width controls the number of bytes in each escaped unit.
+	const WCHAR_BYTE_MASK = &hFFu
 
 	DZstrZero( buffer )
 	DZstrAssign( buffer, strptr( ln ) )
@@ -1279,16 +1302,10 @@ private sub hBuildWstrLit _
 		ch = (*w)[i]
 		'' (ditto)
 		if( hCharNeedsEscaping( ch, asc( """" ) ) ) then
-			if( wcharsize >= 1 ) then
-				DZstrConcatAssign( buffer, $"\" + hex( (ch       ) and &hFF, 2 ) )
-			end if
-			if( wcharsize >= 2 ) then
-				DZstrConcatAssign( buffer, $"\" + hex( (ch shr WCHAR_BYTE_1_SHIFT) and &hFF, 2 ) )
-			end if
-			if( wcharsize >= 4 ) then
-				DZstrConcatAssign( buffer, $"\" + hex( (ch shr WCHAR_BYTE_2_SHIFT) and &hFF, 2 ) )
-				DZstrConcatAssign( buffer, $"\" + hex( (ch shr WCHAR_BYTE_3_SHIFT) and &hFF, 2 ) )
-			end if
+			for j as uinteger = 1 to wcharsize
+				DZstrConcatAssign( buffer, $"\" + hex( ch and WCHAR_BYTE_MASK, LLVM_ESCAPE_DIGITS ) )
+				ch shr= LLVM_BITS_PER_BYTE
+			next
 		else
 			DZstrConcatAssignC( buffer, ch )
 			'' Pad up to wchar_t size
@@ -1320,6 +1337,10 @@ private function hEmitStrLitType( byval length as integer ) as string
 end function
 
 private function hEmitSymType( byval sym as FBSYMBOL ptr ) as string
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return ""
+	end if
 	dim s as string
 
 	var dtype = symbGetType( sym )
@@ -1349,7 +1370,7 @@ private function hEmitSymType( byval sym as FBSYMBOL ptr ) as string
 		next
 	end select
 
-	function = s
+	return s
 end function
 
 private function hGlobalVarLinkage( byval sym as FBSYMBOL ptr, byval has_initializer as integer ) as string
@@ -1382,6 +1403,10 @@ private sub hRememberGlobalVarDefinition( byval sym as FBSYMBOL ptr )
 end sub
 
 private sub hEmitVariable( byval sym as FBSYMBOL ptr )
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as string ln
 	dim as integer is_global = any, length = any
 	dim as integer storage_alignment = any
@@ -1431,7 +1456,7 @@ private sub hEmitVariable( byval sym as FBSYMBOL ptr )
 	end if
 
 	'' initialized? only if not local or local and static
-	if( (symbGetTypeIniTree( sym ) <> NULL) and (symbIsLocal( sym ) = FALSE or symbIsStatic( sym )) ) then
+	if( (symbGetTypeIniTree( sym ) <> NULL) andalso (symbIsLocal( sym ) = FALSE orelse symbIsStatic( sym )) ) then
 		'' never referenced?
 		if( symbIsLocal( sym ) = FALSE ) then
 			if( symbGetIsAccessed( sym ) = FALSE ) then
@@ -1517,7 +1542,7 @@ private sub hEmitVariable( byval sym as FBSYMBOL ptr )
 		'' A branch may skip a source-level declaration. Keep every local
 		'' alloca in the entry block so it dominates all later uses.
 		ln = string( ctx.indent, TABCHAR ) + ln + NEWLINE
-		hAppendOutputBuffer( @ctx.proc_allocas, strptr( ln ), len( ln ) )
+		hAppendOutputBuffer( @ctx.proc_allocas, strptr( ln ), cuint(len( ln )) )
 	end if
 end sub
 
@@ -1529,6 +1554,10 @@ private sub hMaybeEmitGlobalVar( byval sym as FBSYMBOL ptr )
 end sub
 
 private sub hMaybeEmitProcProto( byval s as FBSYMBOL ptr )
+	if( s = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	if( symbGetIsFuncPtr( s ) or (not symbGetIsAccessed( s )) ) then
 		exit sub
 	end if
@@ -1549,7 +1578,7 @@ private sub hMaybeEmitProcProto( byval s as FBSYMBOL ptr )
 		exit sub
 	end if
 	var builtin = hGetBuiltin( s )
-	if( (builtin <> LLVM_BUILTIN_NONE) and (builtin <> LLVM_BUILTIN_LIBC) ) then
+	if( (builtin <> LLVM_BUILTIN_NONE) andalso (builtin <> LLVM_BUILTIN_LIBC) ) then
 		'' Intrinsics have LLVM signatures, sometimes including i1 or structs.
 		'' Their declarations are emitted by the builtin call lowering instead.
 		exit sub
@@ -1591,7 +1620,7 @@ private function hUDTUsesPackedLayout( byval s as FBSYMBOL ptr ) as integer
 	'' Some i386 LLVM targets give i128 less than FreeBASIC's 16-byte alignment.
 	'' Preserve the compiler-computed member offsets instead of relying on that
 	'' target data layout for aggregates that contain 128-bit values.
-	if( ((s->udt.align > 0) and ((s->udt.align < 8) or (s->udt.align < s->udt.natalign))) or _
+	if( ((s->udt.align > 0) and ((s->udt.align < sizeof(longint)) or (s->udt.align < s->udt.natalign))) or _
 	    (hUsesI386Integer128ABI( ) andalso hUDTHasInteger128Value( s )) ) then return TRUE
 	'' Anonymous members are flattened. Their own packing can place a scalar
 	'' at an offset that LLVM's ordinary struct layout cannot represent.
@@ -1653,13 +1682,17 @@ private function hUDTAlignmentType( byval s as FBSYMBOL ptr ) as string
 	'' restores FreeBASIC's alignment without adding an initializer field
 	'' that occupies memory. It also covers union aliases and aligned types.
 	if( aggregate_align > 1 andalso hUDTHasExplicitPadding( s ) ) then
-		if( aggregate_align = 16 ) then return "[0 x <16 x i8>]"
-		return "[0 x i" & (aggregate_align * 8) & "]"
+		if( aggregate_align = LLVM_INT128_STORAGE_ALIGNMENT ) then return "[0 x <16 x i8>]"
+		return "[0 x i" & (aggregate_align * LLVM_BITS_PER_BYTE) & "]"
 	end if
 	return ""
 end function
 
 private sub hEmitStruct( byval s as FBSYMBOL ptr )
+	if( s = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as FBSYMBOL ptr fld = any
 
 	''
@@ -1757,7 +1790,7 @@ private sub hEmitStruct( byval s as FBSYMBOL ptr )
 		DZstrConcatAssign( fields, "[" & (s->lgt - struct_offset) & " x i8]" )
 		fieldcount += 1
 	end if
-	if( (len( alignmenttype ) > 0) and (has_alignment_wrapper = FALSE) ) then
+	if( (len( alignmenttype ) > 0) andalso (has_alignment_wrapper = FALSE) ) then
 		if( fieldcount > 0 ) then DZstrConcatAssign( fields, ", " )
 		DZstrConcatAssign( fields, alignmenttype )
 	end if
@@ -1784,11 +1817,11 @@ end sub
 
 private sub hEmitCtorDtorArrayElement _
 	( _
-		byval proc as FBSYMBOL ptr, _
+		byref proc as FBSYMBOL, _
 		byref s as string, _
 		byref kind as const string _
 	)
-	dim as integer priority = symbGetProcPriority( proc )
+	dim as integer priority = symbGetProcPriority( @proc )
 
 	if( len( s ) > 0 ) then
 		s += ", "
@@ -1800,28 +1833,29 @@ private sub hEmitCtorDtorArrayElement _
 	'' FreeBASIC uses zero for the default priority, while LLVM treats zero
 	'' as the earliest priority. The default must run after rtlib startup.
 	if( priority = 0 ) then
-		priority = 65535
+		const LLVM_DEFAULT_PRIORITY = 65535
+		priority = LLVM_DEFAULT_PRIORITY
 	end if
 	s += "{ i32, void ()*, i8* } { i32 "
 	s += str( priority )
 	s += ", void ()* "
-	s += *symbGetMangledName( proc )
+	s += *symbGetMangledName( @proc )
 	s += ", i8* null"
 	s += " }"
-	fbSemanticModelStartupEmission(proc, kind, "llvm", "array-entry", str(priority), _
+	fbSemanticModelStartupEmission(@proc, kind, "llvm", "array-entry", str(priority), _
 		iif(kind = "constructor", "llvm.global_ctors", "llvm.global_dtors"), mid(s, semantic_start + 1))
 
 end sub
 
-private sub hAddGlobalCtorDtor( byval proc as FBSYMBOL ptr )
-	if( symbGetIsFuncPtr( proc ) ) then
+private sub hAddGlobalCtorDtor( byref proc as FBSYMBOL )
+	if( symbGetIsFuncPtr( @proc ) ) then
 		exit sub
 	end if
 
-	if( symbGetIsGlobalCtor( proc ) ) then
+	if( symbGetIsGlobalCtor( @proc ) ) then
 		ctx.ctorcount += 1
 		hEmitCtorDtorArrayElement( proc, ctx.ctors, "constructor" )
-	elseif( symbGetIsGlobalDtor( proc ) ) then
+	elseif( symbGetIsGlobalDtor( @proc ) ) then
 		ctx.dtorcount += 1
 		hEmitCtorDtorArrayElement( proc, ctx.dtors, "destructor" )
 	end if
@@ -1878,7 +1912,7 @@ private function _emitBegin( ) as integer
 
 	ctx.section = SECTION_BODY
 
-	function = TRUE
+	return TRUE
 end function
 
 private sub _emitEnd( )
@@ -1995,14 +2029,26 @@ private function _supportsOp _
 end function
 
 private sub _procBegin( byval proc as FBSYMBOL ptr )
+	if( (proc = NULL) orelse (proc->proc.ext = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	proc->proc.ext->dbg.iniline = lexLineNum( )
 end sub
 
 private sub _procEnd( byval proc as FBSYMBOL ptr )
+	if( (proc = NULL) orelse (proc->proc.ext = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	proc->proc.ext->dbg.endline = lexLineNum( )
 end sub
 
 private sub _procAllocArg( byval proc as FBSYMBOL ptr, byval sym as FBSYMBOL ptr )
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as string ln
 
 	hAstCommand( "paramvar " + hSymName( sym ) )
@@ -2077,7 +2123,7 @@ private sub _procAllocArg( byval proc as FBSYMBOL ptr, byval sym as FBSYMBOL ptr
 	ln += ", "
 	ln += hEmitType( typeAddrOf( dtype ), subtype ) + " " + hEmitVarName( sym )
 	hWriteLine( ln )
-	hDbgDeclareArg( proc, sym )
+	hDbgDeclareArg( *proc, sym )
 end sub
 
 private sub _procAllocLocal( byval proc as FBSYMBOL ptr, byval sym as FBSYMBOL ptr )
@@ -2116,6 +2162,10 @@ private sub _setVregDataType _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr _
 	)
+	if( v = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	dim as IRVREG ptr temp0 = any
 
@@ -2159,6 +2209,10 @@ end sub
 
 private sub _setNoConvDataType _
 	( byval v as IRVREG ptr, byval dtype as integer, byval subtype as FBSYMBOL ptr )
+	if( v = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	select case v->typ
 	case IR_VREGTYPE_VAR, IR_VREGTYPE_IDX, IR_VREGTYPE_PTR
@@ -2219,6 +2273,10 @@ private sub hAddAddressComponents _
 end sub
 
 private sub hPrepareAddress( byval v as IRVREG ptr )
+	if( v = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	assert( (v->typ = IR_VREGTYPE_VAR) or _
 		(v->typ = IR_VREGTYPE_OFS) or _
 		(v->typ = IR_VREGTYPE_IDX) or _
@@ -2295,12 +2353,16 @@ private sub hPrepareAddress( byval v as IRVREG ptr )
 		end if
 	end if
 
-	if( (vidx <> NULL) or (ofs <> 0) ) then
+	if( (vidx <> NULL) orelse (ofs <> 0) ) then
 		hAddAddressComponents( v, addrdtype, addrsubtype, ofs, mult, vidx )
 	end if
 end sub
 
 private sub hLoadVreg( byval v as IRVREG ptr )
+	if( v = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	'' LLVM instructions take registers or immediates (including offsets,
 	'' i.e. addresses of globals/procedures),
 	'' anything else must be loaded into a register first.
@@ -2462,7 +2524,7 @@ private function hEmitInt _
 		s += ")"
 	end select
 
-	function = s
+	return s
 end function
 
 private function hEmitLong( byval value as longint ) as string
@@ -2475,17 +2537,17 @@ private function hEmitFloat( byval value as double, byval dtype as integer ) as 
 	'' be emitted as doubles, i.e. 16 hex digits, according to the LangRef).
 	'' We always use the raw hex form, that avoids any rounding issues
 	'' or errors with the decimals...
-	if( typeGetSize( dtype ) = 4 ) then
+	if( typeGetSize( dtype ) = sizeof(single) ) then
 		'' LLVM accepts a hex float operand only when the double bit pattern
 		'' represents the exact single-precision value it will store.
 		value = csng( value )
 	end if
-	function = "0x" + hex( *cptr( ulongint ptr, @value ), 16 )
+	return hFloatToHex( value, FB_DATATYPE_DOUBLE )
 end function
 
-private function hIsFixLenStr( byval sym as FBSYMBOL ptr ) as integer
-	if( symbIsVar( sym ) ) then
-		select case( symbGetType( sym ) )
+private function hIsFixLenStr( byref sym as const FBSYMBOL ) as integer
+	if( symbIsVar( @sym ) ) then
+		select case( symbGetType( @sym ) )
 		case FB_DATATYPE_FIXSTR, FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR
 			return TRUE
 		end select
@@ -2494,6 +2556,10 @@ private function hIsFixLenStr( byval sym as FBSYMBOL ptr ) as integer
 end function
 
 private function hVregToStr( byval v as IRVREG ptr ) as string
+	if( v = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return ""
+	end if
 	select case as const( v->typ )
 	case IR_VREGTYPE_IMM
 		if( typeGetClass( v->dtype ) = FB_DATACLASS_FPOINT ) then
@@ -2502,7 +2568,7 @@ private function hVregToStr( byval v as IRVREG ptr ) as string
 		if( typeIsPtr( v->dtype ) ) then
 			return hEmitPointerConstant( v->dtype, v->subtype, v->value.i )
 		end if
-		if( typeGetSize( v->dtype ) = 8 ) then
+		if( typeGetSize( v->dtype ) = sizeof( longint ) ) then
 			return hEmitLong( v->value.i )
 		end if
 		return hEmitInt( v->dtype, v->subtype, v->value.i )
@@ -2517,40 +2583,45 @@ private function hVregToStr( byval v as IRVREG ptr ) as string
 	end select
 
 	var sym = v->sym
-	if( (sym <> NULL) andalso symbIsLabel( sym ) ) then
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return ""
+	end if
+	if( symbIsLabel( sym ) ) then
 		'' BASIC error handlers and RESUME use addresses of labels in the
 		'' current procedure. LLVM represents those with blockaddress().
-		assert( ctx.current_proc <> NULL )
+		if( ctx.current_proc = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			return ""
+		end if
 		var labelname = *symbGetMangledName( sym )
-		var key = *symbGetMangledName( ctx.current_proc ) + ":" + labelname
+		var procname = *symbGetMangledName( ctx.current_proc )
+		var key = procname + ":" + labelname
 		if( hashLookup( @ctx.addressedlabels.hash, strptr( key ) ) = NULL ) then
 			strsetAdd( @ctx.addressedlabels, key, 0 )
 			if( len( ctx.proc_labels ) > 0 ) then ctx.proc_labels += ", "
 			ctx.proc_labels += "label %" + labelname
 		end if
-		return "blockaddress(" + *symbGetMangledName( ctx.current_proc ) + _
+		return "blockaddress(" + procname + _
 		    ", %" + labelname + ")"
 	end if
 
 	'' If accessing global fixed-length strings (including string literals)
 	'' we have to add an inline type cast, because for example the symbol
 	'' reference will be "[10 x i8]*", but we want to have "i8*" instead.
-	if( hIsFixLenStr( sym ) ) then
-		var s = "bitcast ("
-		s += hEmitSymType( sym ) + "* "
-		s += hEmitVarName( sym )
-		s += " to "
-		s += hEmitType( typeAddrOf( symbGetType( sym ) ), NULL )
-		s += ")"
+	if( hIsFixLenStr( *sym ) ) then
+		'' A local alloca needs an instruction. Globals can use the same
+		'' operands in a constant expression. Resolve the name only once.
+		var source = hEmitSymType( sym ) + "* " + hEmitVarName( sym )
+		var target = typeAddrOf( symbGetType( sym ) )
+		var operands = source + " to " + hEmitType( target, NULL )
 		if( symbIsLocal( sym ) andalso (not symbIsStatic( sym )) ) then
-			'' A constant-expression bitcast cannot use a function-local alloca.
-			var casted = irhlAllocVreg( typeAddrOf( symbGetType( sym ) ), NULL )
-			hWriteLine( hVregToStr( casted ) + " = bitcast " + _
-				hEmitSymType( sym ) + "* " + hEmitVarName( sym ) + _
-				" to " + hEmitType( casted->dtype, casted->subtype ) )
-			return hVregToStr( casted )
+			var casted = irhlAllocVreg( target, NULL )
+			var result = hVregToStr( casted )
+			hWriteLine( result + " = bitcast " + operands )
+			return result
 		end if
-		return s
+		return "bitcast (" + operands + ")"
 	end if
 
 	return hEmitVarName( sym )
@@ -2714,6 +2785,10 @@ private sub hEmitBop _
 		byval label as FBSYMBOL ptr, _
 		byval options as IR_EMITOPT _
 	)
+	if( (v1 = NULL) orelse (v2 = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	'' Conditional branch?
 	if( label ) then
@@ -2866,17 +2941,17 @@ end sub
 private sub hBuiltInUop _
 	( _
 		byval op as integer, _
-		byval v1 as IRVREG ptr, _
+		byref v1 as IRVREG, _
 		byval vr as IRVREG ptr _
 	)
 
 	dim as string ln
 
-	hLoadVreg( v1 )
+	hLoadVreg( @v1 )
 
 	ln = hVregToStr( vr ) + " = call "
 
-	if( typeGetDtAndPtrOnly(v1->dtype) = FB_DATATYPE_SINGLE ) then
+	if( typeGetDtAndPtrOnly(v1.dtype) = FB_DATATYPE_SINGLE ) then
 		ln += "float @llvm."
 		select case( op )
 		case AST_OP_ABS : builtins(BUILTIN_ABSF).used = TRUE : ln += "fabs"
@@ -2892,7 +2967,7 @@ private sub hBuiltInUop _
 		end select
 		ln += ".f32(float "
 	else
-		assert( v1->dtype = FB_DATATYPE_DOUBLE )
+		assert( v1.dtype = FB_DATATYPE_DOUBLE )
 		ln += "double @llvm."
 		select case( op )
 		case AST_OP_ABS : builtins(BUILTIN_ABS).used = TRUE : ln += "fabs"
@@ -2909,7 +2984,7 @@ private sub hBuiltInUop _
 		ln += ".f64(double "
 	end if
 
-	ln += hVregToStr( v1 ) + ")"
+	ln += hVregToStr( @v1 ) + ")"
 	hWriteLine( ln )
 
 end sub
@@ -2920,6 +2995,10 @@ private sub _emitUop _
 		byval v1 as IRVREG ptr, _
 		byval vr as IRVREG ptr _
 	)
+	if( v1 = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	var uopdump = astDumpOpToStr( op ) + " " + vregPretty( v1 )
 	if( vr = NULL ) then
@@ -2981,7 +3060,7 @@ private sub _emitUop _
 		hEmitBop( AST_OP_XOR, v1, minusone, vr, NULL, IR_EMITOPT_NONE )
 
 	case else
-		hBuiltInUop( op, v1, vr )
+		hBuiltInUop( op, *v1, vr )
 	end select
 
 end sub
@@ -3004,8 +3083,10 @@ private function hGetConvOpCode( byval ldtype as integer, byval rdtype as intege
 	end if
 
 	if( typeGetClass( rdtype ) = FB_DATACLASS_FPOINT ) then
-		'' Runtime float-to-int conversions go through hEmitFloatToInteger.
-		assert( FALSE )
+		'' Runtime float-to-int conversions require rounding and a range
+		'' check in hEmitFloatToInteger. A missing opcode normally means
+		'' the two operands already have the same representation.
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 		return NULL
 	end if
 
@@ -3077,9 +3158,9 @@ private function hGuardedFloatToInt _
 	return result
 end function
 
-private sub hEmitFloatToInteger( byval dest as IRVREG ptr, byval source as IRVREG ptr )
-	hLoadVreg( source )
-	var float_dtype = typeGetDtAndPtrOnly( source->dtype )
+private sub hEmitFloatToInteger( byref dest as IRVREG, byref source as IRVREG )
+	hLoadVreg( @source )
+	var float_dtype = typeGetDtAndPtrOnly( source.dtype )
 	var float_type = hEmitType( float_dtype, NULL )
 	var rounded = irhlAllocVreg( float_dtype, NULL )
 	var intrinsic = "@llvm.nearbyint.f64"
@@ -3091,15 +3172,15 @@ private sub hEmitFloatToInteger( byval dest as IRVREG ptr, byval source as IRVRE
 		builtins(BUILTIN_NEARBYINT).used = TRUE
 	end if
 	hWriteLine( hVregToStr( rounded ) + " = call " + float_type + " " + intrinsic + _
-	    "(" + float_type + " " + hVregToStr( source ) + ")" )
+	    "(" + float_type + " " + hVregToStr( @source ) + ")" )
 
 	'' Use the same widened signed intermediate as the C backend. In
 	'' particular, narrowing -1 to an unsigned small integer gives all ones.
 	'' On invalid inputs use the signed minimum (x86's integer indefinite).
-	var size_type = typeGetSizeType( dest->dtype )
+	var size_type = typeGetSizeType( dest.dtype )
 	var int_dtype = FB_DATATYPE_LONG
 	if( size_type > FB_SIZETYPE_INT32 ) then int_dtype = FB_DATATYPE_LONGINT
-	assert( typeGetBits( dest->dtype ) <= typeGetBits( int_dtype ) )
+	assert( typeGetBits( dest.dtype ) <= typeGetBits( int_dtype ) )
 	dim as double signed_limit = 2.0 ^ (typeGetBits( int_dtype ) - 1)
 	var valid_signed = hFloatInIntegerRange( rounded, -signed_limit, signed_limit )
 	var result = hGuardedFloatToInt( rounded, valid_signed, -signed_limit, int_dtype )
@@ -3115,87 +3196,98 @@ private sub hEmitFloatToInteger( byval dest as IRVREG ptr, byval source as IRVRE
 		result = combined
 	end if
 
-	if( typeGetBits( dest->dtype ) < typeGetBits( result->dtype ) ) then
-		var narrowed = irhlAllocVreg( dest->dtype, dest->subtype )
+	if( typeGetBits( dest.dtype ) < typeGetBits( result->dtype ) ) then
+		var narrowed = irhlAllocVreg( dest.dtype, dest.subtype )
 		hWriteLine( hVregToStr( narrowed ) + " = trunc " + hEmitType( result->dtype, NULL ) + _
-		    " " + hVregToStr( result ) + " to " + hEmitType( dest->dtype, dest->subtype ) )
+		    " " + hVregToStr( result ) + " to " + hEmitType( dest.dtype, dest.subtype ) )
 		result = narrowed
 	end if
-	result->dtype = dest->dtype
-	result->subtype = dest->subtype
-	if( irIsREG( dest ) ) then
-		*dest = *result
+	result->dtype = dest.dtype
+	result->subtype = dest.subtype
+	if( irIsREG( @dest ) ) then
+		dest = *result
 	else
-		hEmitStore( dest, result )
+		hEmitStore( @dest, result )
+	end if
+end sub
+
+private sub hEmitToBoolean( byref dest as IRVREG, byref source as IRVREG )
+	'' CBOOL produces the canonical 0 or 1 value. Truncating a nonzero
+	'' integer to i8 would preserve its low byte instead (for example 255).
+	hLoadVreg( @source )
+	var nonzero = irhlAllocVreg( FB_DATATYPE_BOOLEAN, NULL )
+	var ln = hVregToStr( nonzero )
+	if( typeGetClass( source.dtype ) = FB_DATACLASS_FPOINT ) then
+		ln += " = fcmp une "
+	else
+		ln += " = icmp ne "
+	end if
+	ln += hEmitType( source.dtype, source.subtype ) + " " + hVregToStr( @source )
+	if( typeGetClass( source.dtype ) = FB_DATACLASS_FPOINT ) then
+		ln += ", 0.0"
+	elseif( typeIsPtr( source.dtype ) ) then
+		ln += ", null"
+	else
+		ln += ", 0"
+	end if
+	hWriteLine( ln )
+	var normalized = irhlAllocVreg( FB_DATATYPE_BOOLEAN, NULL )
+	hWriteLine( hVregToStr( normalized ) + " = zext i1 " + _
+	    hVregToStr( nonzero ) + " to i8" )
+	if( irIsREG( @dest ) ) then
+		dest = *normalized
+	else
+		hEmitStore( @dest, normalized )
+	end if
+end sub
+
+private sub hEmitFromBoolean( byref dest as IRVREG, byref source as IRVREG )
+	'' A stored TRUE is 1, but numeric casts of a FreeBASIC BOOLEAN
+	'' produce -1. Sign extend its truth bit before the conversion.
+	hLoadVreg( @source )
+	var truth = irhlAllocVreg( FB_DATATYPE_BOOLEAN, NULL )
+	hWriteLine( hVregToStr( truth ) + " = icmp ne i8 " + _
+	    hVregToStr( @source ) + ", 0" )
+	dim result as IRVREG ptr
+	if( irIsREG( @dest ) ) then
+		result = @dest
+	else
+		result = irhlAllocVreg( dest.dtype, dest.subtype )
+	end if
+	if( typeIsPtr( dest.dtype ) ) then
+		var integer_result = irhlAllocVreg( FB_DATATYPE_INTEGER, NULL )
+		hWriteLine( hVregToStr( integer_result ) + " = sext i1 " + _
+		    hVregToStr( truth ) + " to " + _
+		    hEmitType( FB_DATATYPE_INTEGER, NULL ) )
+		hWriteLine( hVregToStr( result ) + " = inttoptr " + _
+		    hEmitType( FB_DATATYPE_INTEGER, NULL ) + " " + _
+		    hVregToStr( integer_result ) + " to " + _
+		    hEmitType( dest.dtype, dest.subtype ) )
+	elseif( typeGetClass( dest.dtype ) = FB_DATACLASS_FPOINT ) then
+		hWriteLine( hVregToStr( result ) + " = sitofp i1 " + _
+		    hVregToStr( truth ) + " to " + _
+		    hEmitType( dest.dtype, dest.subtype ) )
+	else
+		hWriteLine( hVregToStr( result ) + " = sext i1 " + _
+		    hVregToStr( truth ) + " to " + _
+		    hEmitType( dest.dtype, dest.subtype ) )
+	end if
+	if( irIsREG( @dest ) = FALSE ) then
+		hEmitStore( @dest, result )
 	end if
 end sub
 
 private sub hEmitConvert( byval v1 as IRVREG ptr, byval v2 as IRVREG ptr )
-	if( (typeGetDtAndPtrOnly( v1->dtype ) = FB_DATATYPE_BOOLEAN) andalso _
-	    (typeGetDtAndPtrOnly( v2->dtype ) <> FB_DATATYPE_BOOLEAN) ) then
-		'' CBOOL produces the canonical 0 or 1 value. Truncating a nonzero
-		'' integer to i8 would preserve its low byte instead (for example 255).
-		hLoadVreg( v2 )
-		var nonzero = irhlAllocVreg( FB_DATATYPE_BOOLEAN, NULL )
-		var ln = hVregToStr( nonzero )
-		if( typeGetClass( v2->dtype ) = FB_DATACLASS_FPOINT ) then
-			ln += " = fcmp une "
-		else
-			ln += " = icmp ne "
-		end if
-		ln += hEmitType( v2->dtype, v2->subtype ) + " " + hVregToStr( v2 )
-		if( typeGetClass( v2->dtype ) = FB_DATACLASS_FPOINT ) then
-			ln += ", 0.0"
-		elseif( typeIsPtr( v2->dtype ) ) then
-			ln += ", null"
-		else
-			ln += ", 0"
-		end if
-		hWriteLine( ln )
-		var normalized = irhlAllocVreg( FB_DATATYPE_BOOLEAN, NULL )
-		hWriteLine( hVregToStr( normalized ) + " = zext i1 " + _
-		    hVregToStr( nonzero ) + " to i8" )
-		if( irIsREG( v1 ) ) then
-			*v1 = *normalized
-		else
-			hEmitStore( v1, normalized )
-		end if
+	if( (v1 = NULL) orelse (v2 = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 		exit sub
 	end if
 	if( typeGetDtAndPtrOnly( v2->dtype ) = FB_DATATYPE_BOOLEAN ) then
-		'' A stored TRUE is 1, but numeric casts of a FreeBASIC BOOLEAN
-		'' produce -1. Sign extend its truth bit before the conversion.
-		hLoadVreg( v2 )
-		var truth = irhlAllocVreg( FB_DATATYPE_BOOLEAN, NULL )
-		hWriteLine( hVregToStr( truth ) + " = icmp ne i8 " + _
-		    hVregToStr( v2 ) + ", 0" )
-		dim result as IRVREG ptr
-		if( irIsREG( v1 ) ) then
-			result = v1
-		else
-			result = irhlAllocVreg( v1->dtype, v1->subtype )
-		end if
-		if( typeIsPtr( v1->dtype ) ) then
-			var integer_result = irhlAllocVreg( FB_DATATYPE_INTEGER, NULL )
-			hWriteLine( hVregToStr( integer_result ) + " = sext i1 " + _
-			    hVregToStr( truth ) + " to " + _
-			    hEmitType( FB_DATATYPE_INTEGER, NULL ) )
-			hWriteLine( hVregToStr( result ) + " = inttoptr " + _
-			    hEmitType( FB_DATATYPE_INTEGER, NULL ) + " " + _
-			    hVregToStr( integer_result ) + " to " + _
-			    hEmitType( v1->dtype, v1->subtype ) )
-		elseif( typeGetClass( v1->dtype ) = FB_DATACLASS_FPOINT ) then
-			hWriteLine( hVregToStr( result ) + " = sitofp i1 " + _
-			    hVregToStr( truth ) + " to " + _
-			    hEmitType( v1->dtype, v1->subtype ) )
-		else
-			hWriteLine( hVregToStr( result ) + " = sext i1 " + _
-			    hVregToStr( truth ) + " to " + _
-			    hEmitType( v1->dtype, v1->subtype ) )
-		end if
-		if( irIsREG( v1 ) = FALSE ) then
-			hEmitStore( v1, result )
-		end if
+		hEmitFromBoolean( *v1, *v2 )
+		exit sub
+	end if
+	if( typeGetDtAndPtrOnly( v1->dtype ) = FB_DATATYPE_BOOLEAN ) then
+		hEmitToBoolean( *v1, *v2 )
 		exit sub
 	end if
 
@@ -3218,7 +3310,7 @@ private sub hEmitConvert( byval v1 as IRVREG ptr, byval v2 as IRVREG ptr )
 
 	if( (typeGetClass( v2->dtype ) = FB_DATACLASS_FPOINT) andalso _
 	    (typeGetClass( v1->dtype ) = FB_DATACLASS_INTEGER) ) then
-		hEmitFloatToInteger( v1, v2 )
+		hEmitFloatToInteger( *v1, *v2 )
 		exit sub
 	end if
 
@@ -3257,6 +3349,10 @@ private sub _emitConvert( byval v1 as IRVREG ptr, byval v2 as IRVREG ptr )
 end sub
 
 private sub hEmitStore( byval l as IRVREG ptr, byval r as IRVREG ptr )
+	if( (l = NULL) orelse (r = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	hLoadVreg( r )
 	_setVregDataType( r, l->dtype, l->subtype )
 
@@ -3300,7 +3396,7 @@ private function hAllocSystemVResultSlot( byval subtype as FBSYMBOL ptr ) as IRV
 	    " = alloca " + hEmitType( FB_DATATYPE_STRUCT, subtype ) + NEWLINE
 	'' Calls inside loops reuse this slot. LLVM allocas in the loop body
 	'' would instead grow the stack on each iteration.
-	hAppendOutputBuffer( @ctx.proc_allocas, strptr( alloca_line ), len( alloca_line ) )
+	hAppendOutputBuffer( @ctx.proc_allocas, strptr( alloca_line ), cuint(len( alloca_line )) )
 	return slot
 end function
 
@@ -3390,6 +3486,10 @@ private sub _emitLoadRes _
 		byval v1 as IRVREG ptr, _
 		byval vr as IRVREG ptr _
 	)
+	if( (v1 = NULL) orelse (vr = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	hAstCommand( "loadres " + vregPretty( v1 ) )
 	if( hUsesCLongDoubleCABI( ctx.current_proc ) andalso _
@@ -3432,6 +3532,10 @@ private sub _emitAddr _
 		byval v1 as IRVREG ptr, _
 		byval vr as IRVREG ptr _
 	)
+	if( (v1 = NULL) orelse (vr = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	select case( op )
 	case AST_OP_ADDROF
@@ -3451,7 +3555,7 @@ private sub _emitAddr _
 			var valuetype = hEmitType( v1->dtype, v1->subtype )
 			var allocline = string( ctx.indent, TABCHAR ) + hVregToStr( slot ) + _
 			    " = alloca " + valuetype + NEWLINE
-			hAppendOutputBuffer( @ctx.proc_allocas, strptr( allocline ), len( allocline ) )
+			hAppendOutputBuffer( @ctx.proc_allocas, strptr( allocline ), cuint(len( allocline )) )
 			hWriteLine( "store " + valuetype + " " + hVregToStr( v1 ) + ", " + _
 			    valuetype + "* " + hVregToStr( slot ) )
 			*v1 = *slot
@@ -3464,6 +3568,9 @@ private sub _emitAddr _
 		hAstCommand( "deref " + vregPretty( v1 ) )
 		hLoadVreg( v1 )
 
+	case else
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
 	end select
 
 	assert( irIsREG( vr ) and irIsREG( v1 ) )
@@ -3490,7 +3597,7 @@ private function hLoadCLongDoubleNativeValue _
 		aggregate_pointer = irhlAllocVreg( typeAddrOf( FB_DATATYPE_STRUCT ), subtype )
 		var alloca_line = string( ctx.indent, TABCHAR ) + _
 			hVregToStr( aggregate_pointer ) + " = alloca " + aggregate_type + NEWLINE
-		hAppendOutputBuffer( @ctx.proc_allocas, strptr( alloca_line ), len( alloca_line ) )
+		hAppendOutputBuffer( @ctx.proc_allocas, strptr( alloca_line ), cuint(len( alloca_line )) )
 		hWriteLine( "store " + aggregate_type + " " + hVregToStr( value ) + ", " + _
 		            aggregate_type + "* " + hVregToStr( aggregate_pointer ) + ", align 1" )
 	else
@@ -3524,7 +3631,7 @@ private function hStoreCLongDoubleNativeValue _
 	var aggregate_pointer = irhlAllocVreg( typeAddrOf( FB_DATATYPE_STRUCT ), subtype )
 	var alloca_line = string( ctx.indent, TABCHAR ) + _
 		hVregToStr( aggregate_pointer ) + " = alloca " + aggregate_type + NEWLINE
-	hAppendOutputBuffer( @ctx.proc_allocas, strptr( alloca_line ), len( alloca_line ) )
+	hAppendOutputBuffer( @ctx.proc_allocas, strptr( alloca_line ), cuint(len( alloca_line )) )
 	hWriteLine( "store " + aggregate_type + " zeroinitializer, " + _
 	            aggregate_type + "* " + hVregToStr( aggregate_pointer ) + ", align 1" )
 	var native_pointer = irhlAllocVreg( typeAddrOf( FB_DATATYPE_BYTE ), NULL )
@@ -3562,20 +3669,20 @@ private sub hPrepareValistAddress( byval v as IRVREG ptr )
 end sub
 
 '' Save a GP/SSE eightbyte in an addressable buffer before loading the UDT.
-private function hLoadCallArg( byval arg as IRCALLARG ptr ) as IRVREG ptr
-	dim varg as IRVREG ptr = arg->vr
+private function hLoadCallArg( byref arg as IRCALLARG ) as IRVREG ptr
+	dim varg as IRVREG ptr = arg.vr
 	dim as integer arg_mode = FB_PARAMMODE_VARARG
-	hInternalCommand( "arg " + vregPretty( varg ) )
+	hInternalCommand( "@arg " + vregPretty( varg ) )
 
 	'' Emit param's dtype (to match the declaration), not the arg's
 	dim dtype as integer
 	dim subtype as FBSYMBOL ptr
 	'' A vararg marker has VOID dtype, but each variadic operand must
 	'' carry its own actual type in the LLVM call instruction.
-	if( arg->param andalso (symbGetParamMode( arg->param ) <> FB_PARAMMODE_VARARG) ) then
-		symbGetRealParamDtype( arg->param, dtype, subtype )
-		arg_mode = symbGetParamMode( arg->param )
-		if( (symbGetParamMode( arg->param ) = FB_PARAMMODE_BYVAL) andalso _
+	if( arg.param andalso (symbGetParamMode( arg.param ) <> FB_PARAMMODE_VARARG) ) then
+		symbGetRealParamDtype( arg.param, dtype, subtype )
+		arg_mode = symbGetParamMode( arg.param )
+		if( (symbGetParamMode( arg.param ) = FB_PARAMMODE_BYVAL) andalso _
 		    (symbGetValistType( dtype, subtype ) = FB_CVA_LIST_BUILTIN_C_STD) ) then
 			dtype = typeAddrOf( dtype )
 		end if
@@ -3583,12 +3690,12 @@ private function hLoadCallArg( byval arg as IRCALLARG ptr ) as IRVREG ptr
 		dtype = varg->dtype
 		subtype = varg->subtype
 	end if
-	if( arg->param andalso (arg_mode <> FB_PARAMMODE_VARARG) andalso _
-	    hUsesCLongDoubleCABI( symbGetParent( arg->param ) ) andalso _
+	if( arg.param andalso (arg_mode <> FB_PARAMMODE_VARARG) andalso _
+	    hUsesCLongDoubleCABI( symbGetParent( arg.param ) ) andalso _
 	    hIsCLongDoubleType( dtype, subtype ) ) then
 		return hLoadCLongDoubleNativeValue( varg, subtype )
 	end if
-	if( arg->param andalso hIsMemoryByval( dtype, subtype, symbGetParamMode(arg->param) ) ) then
+	if( arg.param andalso hIsMemoryByval( dtype, subtype, symbGetParamMode(arg.param) ) ) then
 		return hCopyMemoryByval( varg, dtype, subtype )
 	end if
 	if( hIsSystemVVarargAggregate( dtype, subtype, arg_mode ) ) then
@@ -3620,10 +3727,10 @@ private function hLoadCallArg( byval arg as IRCALLARG ptr ) as IRVREG ptr
 			varg = loaded
 		end if
 	end if
-	if( arg->param andalso _
-	    (symbGetParamMode( arg->param ) = FB_PARAMMODE_BYVAL) andalso _
-	    (symbGetValistType( symbGetFullType( arg->param ), _
-	                         symbGetSubtype( arg->param ) ) = FB_CVA_LIST_BUILTIN_C_STD) andalso _
+	if( arg.param andalso _
+	    (symbGetParamMode( arg.param ) = FB_PARAMMODE_BYVAL) andalso _
+	    (symbGetValistType( symbGetFullType( arg.param ), _
+	                         symbGetSubtype( arg.param ) ) = FB_CVA_LIST_BUILTIN_C_STD) andalso _
 	    (typeIsPtr( varg->dtype ) = FALSE) ) then
 		hPrepareValistAddress( varg )
 	else
@@ -3649,7 +3756,8 @@ private sub hDoCall _
 
 	dim as string ln
 	dim as IRCALLARG ptr arg = any, prev = any
-	dim as IRVREG ptr varg = any, v0 = vr
+	dim as IRVREG ptr varg = any
+	dim as IRVREG ptr v0 = vr
 	dim as DZSTRING args
 	dim as integer i386_int128_result = any
 	dim as integer is_clongdouble_cabi_result = FALSE
@@ -3662,6 +3770,10 @@ private sub hDoCall _
 	                               ((env.target.options and FB_TARGETOPT_UNIX) <> 0)
 	dim as integer systemv_integer_registers_used = 0
 	dim as integer systemv_float_registers_used = 0
+	if( proc = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as FBSYMBOL ptr tail_param = symbGetProcTailParam( proc )
 	DZstrZero( args )
 
@@ -3714,7 +3826,7 @@ private sub hDoCall _
 		end if
 
 		ln = hVregToStr( v0 ) + " = call "
-		semantic_convention = hEmitProcCallConv( proc )
+		semantic_convention = hEmitProcCallConv( *proc )
 		ln += semantic_convention
 		if( is_clongdouble_cabi_result ) then
 			semantic_result = hGetCLongDoubleLLVMType( vr->subtype )
@@ -3740,7 +3852,7 @@ private sub hDoCall _
 			semantic_result_subtype = vr->subtype
 		end if
 	else
-		semantic_convention = hEmitProcCallConv( proc )
+		semantic_convention = hEmitProcCallConv( *proc )
 		semantic_result = "void"
 		ln = "call " + semantic_convention
 		if( is_variadic ) then
@@ -3809,7 +3921,7 @@ private sub hDoCall _
 			systemv_float_registers_used += argument_float_registers
 		end if
 
-		varg = hLoadCallArg( arg )
+		varg = hLoadCallArg( *arg )
 		if( arg->param = NULL andalso i386_int128_result ) then
 			semantic_type = hEmitType( varg->dtype, varg->subtype )
 			DZstrConcatAssign( args, semantic_type )
@@ -3902,15 +4014,16 @@ private sub hDoCall _
 			dim as integer can_use_registers = hGetSystemVStructRegisterCounts( _
 				semantic_input_subtype, integer_register_count, floating_register_count )
 			if( can_use_registers ) then
-				can_use_registers = (systemv_integer_registers_used + integer_register_count <= 6) andalso _
-				                    (systemv_float_registers_used + floating_register_count <= 8)
+				can_use_registers = (systemv_integer_registers_used + integer_register_count <= LLVM_SYSV_GP_COUNT) andalso _
+				                    (systemv_float_registers_used + floating_register_count <= LLVM_SYSV_FP_COUNT)
 			end if
 			if( can_use_registers ) then
 				dim as string aggregate_type = hEmitType( _
 					FB_DATATYPE_STRUCT, semantic_input_subtype )
 				dim as string buffer_type = "[16 x i8]"
 				dim as integer structure_class = hGetMagicStructNumber( semantic_input_subtype )
-				dim as integer chunk_count = (semantic_input_subtype->lgt + 7) \ 8
+				dim as integer chunk_count = (semantic_input_subtype->lgt + LLVM_SYSV_EIGHTBYTE_BYTES - 1) _
+				                             \ LLVM_SYSV_EIGHTBYTE_BYTES
 				dim as IRVREG ptr buffer = irhlAllocVreg( _
 					typeAddrOf( FB_DATATYPE_BYTE ), NULL )
 				dim as IRVREG ptr typed_buffer = irhlAllocVreg( _
@@ -3919,7 +4032,7 @@ private sub hDoCall _
 					FB_DATATYPE_STRUCT, semantic_input_subtype )
 				dim as string alloca_line = string( ctx.indent, TABCHAR ) + _
 					hVregToStr( buffer ) + " = alloca " + buffer_type + ", align 8" + NEWLINE
-				hAppendOutputBuffer( @ctx.proc_allocas, strptr( alloca_line ), len( alloca_line ) )
+				hAppendOutputBuffer( @ctx.proc_allocas, strptr( alloca_line ), cuint(len( alloca_line )) )
 				hWriteLine( "store " + buffer_type + " zeroinitializer, " + _
 					buffer_type + "* " + hVregToStr( buffer ) + ", align 1" )
 				hWriteLine( hVregToStr( typed_buffer ) + " = bitcast " + _
@@ -3943,7 +4056,7 @@ private sub hDoCall _
 					dim as IRVREG ptr bits = irhlAllocVreg( FB_DATATYPE_ULONGINT, NULL )
 					hWriteLine( hVregToStr( byte_pointer ) + " = getelementptr inbounds " + _
 						buffer_type + ", " + buffer_type + "* " + hVregToStr( buffer ) + _
-						", i64 0, i64 " + str( chunk * 8 ) )
+						", i64 0, i64 " + str( chunk * LLVM_SYSV_EIGHTBYTE_BYTES ) )
 					hWriteLine( hVregToStr( qword_pointer ) + " = bitcast i8* " + _
 						hVregToStr( byte_pointer ) + " to i64*" )
 					hWriteLine( hVregToStr( bits ) + " = load i64, i64* " + _
@@ -3993,7 +4106,7 @@ private sub hDoCall _
 			case 8: integer_dtype = FB_DATATYPE_ULONGINT
 			end select
 			if( integer_dtype <> FB_DATATYPE_INVALID ) then
-				dim as string integer_type = "i" + str( aggregate_size * 8 )
+				dim as string integer_type = "i" + str( aggregate_size * LLVM_BITS_PER_BYTE )
 				dim as IRVREG ptr integer_pointer = irhlAllocVreg( _
 					typeAddrOf( integer_dtype ), NULL )
 				dim as IRVREG ptr integer_value = irhlAllocVreg( integer_dtype, NULL )
@@ -4082,8 +4195,12 @@ private sub _emitCall _
 		byval level as integer _
 	)
 
+	if( proc = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	hAstCommand( "call " + hSymName( proc ) + "()" )
-	if( hEmitBuiltinCall( proc, vr, level ) = FALSE ) then
+	if( hEmitBuiltinCall( *proc, vr, level ) = FALSE ) then
 		var pname = hEmitProcName( proc )
 		hDoCall( strptr( pname ), proc, FALSE, bytestopop, vr, level )
 	else
@@ -4100,6 +4217,10 @@ private sub _emitCallPtr _
 		byval bytestopop as integer, _
 		byval level as integer _
 	)
+	if( (proc = NULL) orelse (v1 = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	assert( v1->dtype = typeAddrOf( FB_DATATYPE_FUNCTION ) )
 	assert( proc = v1->subtype )
@@ -4146,6 +4267,11 @@ private sub _emitJmpTb _
 		byval bias as ulongint, _
 		byval span as ulongint _
 	)
+	if( (v1 = NULL) orelse (deflabel = NULL) orelse (labelcount < 0) orelse _
+	    ((labelcount > 0) andalso ((values = NULL) orelse (labels = NULL))) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	hAstCommand( "jmptb " + vregPretty( v1 ) )
 
@@ -4204,14 +4330,27 @@ end sub
 '' when the complete aggregate does not fit in the register save area.
 private sub hCvaArgSystemVStruct(byval v1 as IRVREG ptr, _
 	byval vr as IRVREG ptr)
-	dim as integer lgt = symbGetSizeOf( vr->subtype )
-	dim as integer stack_alignment = vr->subtype->udt.natalign
-	dim as integer slot_size = (lgt + 7) And Not(7)
+	'' Validate the aggregate before rounding its size or allocating IR nodes.
+	'' Slot offsets are host INTEGER values even for a 64-bit target.
+	const SLOT_MASK = LLVM_SYSV_EIGHTBYTE_BYTES - 1
+	const MAX_SLOT_INPUT = clngint((not cuint(0)) shr 1) - SLOT_MASK
+	if( (v1 = NULL) orelse (vr = NULL) orelse (vr->subtype = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	var aggregate_size = symbGetSizeOf( vr->subtype )
+	if( (aggregate_size <= 0) orelse (aggregate_size > MAX_SLOT_INPUT) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, "LLVM Cva_Arg invalid aggregate size" )
+		exit sub
+	end if
+	dim as integer lgt = cint(aggregate_size)
+	dim as integer stack_alignment = hMemoryByvalAlignment( vr->subtype )
+	dim as integer slot_size = (lgt + SLOT_MASK) and not SLOT_MASK
 	dim as integer structure_class = hGetMagicStructNumber( vr->subtype )
 	dim as integer integer_register_count = 0
 	dim as integer floating_register_count = 0
 	dim as integer can_use_registers = FALSE
-	dim as integer first_bytes = iif( lgt > 8, 8, lgt )
+	dim as integer first_bytes = iif( lgt > LLVM_SYSV_EIGHTBYTE_BYTES, LLVM_SYSV_EIGHTBYTE_BYTES, lgt )
 	dim as integer second_bytes = lgt - first_bytes
 	dim as string list_type = hEmitType( FB_DATATYPE_STRUCT, v1->subtype )
 	dim as string result_type = hEmitType( vr->dtype, vr->subtype )
@@ -4224,20 +4363,15 @@ private sub hCvaArgSystemVStruct(byval v1 as IRVREG ptr, _
 	dim as IRVREG ptr buffer = irhlAllocVreg( FB_DATATYPE_STRUCT, vr->subtype )
 	dim as string alloca_line
 
-	if( lgt <= 0 ) then
-		errReportEx( FB_ERRMSG_INTERNAL, "LLVM Cva_Arg zero-sized aggregate" )
-		exit sub
-	end if
-	if( stack_alignment < 8 ) then stack_alignment = 8
-	if( stack_alignment > 16 ) then stack_alignment = 16
-	buffer_type = "[" + str( iif( lgt > 16, lgt, 16 ) ) + " x i8]"
+	if( stack_alignment > LLVM_SYSV_MAX_STACK_ALIGNMENT ) then stack_alignment = LLVM_SYSV_MAX_STACK_ALIGNMENT
+	buffer_type = "[" + str( iif( lgt > LLVM_SYSV_SMALL_RESULT_BYTES, lgt, LLVM_SYSV_SMALL_RESULT_BYTES ) ) + " x i8]"
 
 	alloca_line = string( ctx.indent, TABCHAR ) + hVregToStr( list_slot ) + _
 	              " = alloca " + list_type + NEWLINE
-	hAppendOutputBuffer( @ctx.proc_allocas, strptr( alloca_line ), len( alloca_line ) )
+	hAppendOutputBuffer( @ctx.proc_allocas, strptr( alloca_line ), cuint(len( alloca_line )) )
 	alloca_line = string( ctx.indent, TABCHAR ) + hVregToStr( buffer ) + _
 	              " = alloca " + buffer_type + NEWLINE
-	hAppendOutputBuffer( @ctx.proc_allocas, strptr( alloca_line ), len( alloca_line ) )
+	hAppendOutputBuffer( @ctx.proc_allocas, strptr( alloca_line ), cuint(len( alloca_line )) )
 
 	dim as IRVREG ptr before = irhlAllocVreg( FB_DATATYPE_STRUCT, v1->subtype )
 	hWriteLine( hVregToStr( before ) + " = load " + list_type + ", " + _
@@ -4247,30 +4381,9 @@ private sub hCvaArgSystemVStruct(byval v1 as IRVREG ptr, _
 	hWriteLine( "store " + buffer_type + " zeroinitializer, " + _
 	            buffer_type + "* " + hVregToStr( buffer ) + ", align 1" )
 
-	if( lgt <= 16 ) then
-		select case as const structure_class
-		case KSTRUCT_R
-			integer_register_count = 1
-			can_use_registers = TRUE
-		case KSTRUCT_X
-			floating_register_count = 1
-			can_use_registers = TRUE
-		case KSTRUCT_RR
-			integer_register_count = 2
-			can_use_registers = TRUE
-		case KSTRUCT_RX
-			integer_register_count = 1
-			floating_register_count = 1
-			can_use_registers = TRUE
-		case KSTRUCT_XR
-			integer_register_count = 1
-			floating_register_count = 1
-			can_use_registers = TRUE
-		case KSTRUCT_XX
-			floating_register_count = 2
-			can_use_registers = TRUE
-		end select
-	end if
+	'' Calls and VA_ARG must agree on the register slots consumed by a UDT.
+	can_use_registers = hGetSystemVStructRegisterCounts( vr->subtype, _
+		integer_register_count, floating_register_count )
 
 	if( can_use_registers ) then
 		dim as IRVREG ptr gp_field = irhlAllocVreg( _
@@ -4297,10 +4410,10 @@ private sub hCvaArgSystemVStruct(byval v1 as IRVREG ptr, _
 			dim as IRVREG ptr both_available = irhlAllocVreg( FB_DATATYPE_BOOLEAN, NULL )
 			hWriteLine( hVregToStr( gp_available ) + " = icmp ule i32 " + _
 			            hVregToStr( gp_offset ) + ", " + _
-			            str( 48 - integer_register_count * 8 ) )
+			            str( LLVM_SYSV_GP_END - integer_register_count * LLVM_SYSV_EIGHTBYTE_BYTES ) )
 			hWriteLine( hVregToStr( fp_available ) + " = icmp ule i32 " + _
 			            hVregToStr( fp_offset ) + ", " + _
-			            str( 176 - floating_register_count * 16 ) )
+			            str( LLVM_SYSV_FP_END - floating_register_count * LLVM_SYSV_FP_SLOT_BYTES ) )
 			hWriteLine( hVregToStr( both_available ) + " = and i1 " + _
 			            hVregToStr( gp_available ) + ", " + _
 			            hVregToStr( fp_available ) )
@@ -4309,13 +4422,13 @@ private sub hCvaArgSystemVStruct(byval v1 as IRVREG ptr, _
 			dim as IRVREG ptr gp_available = irhlAllocVreg( FB_DATATYPE_BOOLEAN, NULL )
 			hWriteLine( hVregToStr( gp_available ) + " = icmp ule i32 " + _
 			            hVregToStr( gp_offset ) + ", " + _
-			            str( 48 - integer_register_count * 8 ) )
+			            str( LLVM_SYSV_GP_END - integer_register_count * LLVM_SYSV_EIGHTBYTE_BYTES ) )
 			register_condition = hVregToStr( gp_available )
 		else
 			dim as IRVREG ptr fp_available = irhlAllocVreg( FB_DATATYPE_BOOLEAN, NULL )
 			hWriteLine( hVregToStr( fp_available ) + " = icmp ule i32 " + _
 			            hVregToStr( fp_offset ) + ", " + _
-			            str( 176 - floating_register_count * 16 ) )
+			            str( LLVM_SYSV_FP_END - floating_register_count * LLVM_SYSV_FP_SLOT_BYTES ) )
 			register_condition = hVregToStr( fp_available )
 		end if
 		hWriteLine( "br i1 " + register_condition + ", label %" + _
@@ -4352,7 +4465,7 @@ private sub hCvaArgSystemVStruct(byval v1 as IRVREG ptr, _
 				            hVregToStr( list_slot ) + ", i64" )
 			end if
 			hCvaArgStoreEightbyte( hVregToStr( buffer ), buffer_type, _
-			                       second_value, second_is_float, 8 )
+			                       second_value, second_is_float, LLVM_SYSV_EIGHTBYTE_BYTES )
 		end if
 		hWriteLine( "br label %" + done_label )
 	else
@@ -4444,10 +4557,18 @@ private sub _emitMacro _
 	'' LLVM's va_list is the platform ABI object, not a pointer to the
 	'' next stack argument. The System V x86-64 ABI also saves arguments
 	'' passed in registers. LLVM's varargs instructions handle both areas.
+	if( v1 = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	hPrepareValistAddress( v1 )
 
 	select case op
 	case AST_OP_VA_ARG
+		if( vr = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			exit sub
+		end if
 		if( (typeGetDtAndPtrOnly( vr->dtype ) = FB_DATATYPE_STRUCT) andalso _
 		    (fbGetCpuFamily( ) = FB_CPUFAMILY_X86_64) andalso _
 		    ((env.target.options and FB_TARGETOPT_UNIX) <> 0) ) then
@@ -4459,7 +4580,7 @@ private sub _emitMacro _
 			var slot = irhlAllocVreg( typeAddrOf( FB_DATATYPE_STRUCT ), v1->subtype )
 			var allocline = string( ctx.indent, TABCHAR ) + hVregToStr( slot ) + _
 			    " = alloca " + listtype + NEWLINE
-			hAppendOutputBuffer( @ctx.proc_allocas, strptr( allocline ), len( allocline ) )
+			hAppendOutputBuffer( @ctx.proc_allocas, strptr( allocline ), cuint(len( allocline )) )
 			var before = irhlAllocVreg( FB_DATATYPE_STRUCT, v1->subtype )
 			hWriteLine( hVregToStr( before ) + " = load " + listtype + ", " + _
 			    listtype + "* " + hVregToStr( v1 ) )
@@ -4487,6 +4608,10 @@ private sub _emitMacro _
 			builtins(BUILTIN_VA_END).used = TRUE
 			hWriteLine( "call void @llvm.va_end.p0i8(i8* " + hVregToStr( address ) + ")" )
 		case AST_OP_VA_COPY
+			if( v2 = NULL ) then
+				errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+				exit sub
+			end if
 			hPrepareValistAddress( v2 )
 			_setVregDataType( v2, typeAddrOf( FB_DATATYPE_BYTE ), NULL )
 			builtins(BUILTIN_VA_COPY).used = TRUE
@@ -4524,6 +4649,10 @@ end sub
 #include once "backend/llvm/ir-llvm-asm.bi"
 
 private sub _emitVarIniBegin( byval sym as FBSYMBOL ptr )
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	ctx.varini = *symbGetMangledName( sym )
 	ctx.varini += " = "
 	var linkage = hGlobalVarLinkage( sym, TRUE )
@@ -4537,6 +4666,10 @@ private sub _emitVarIniBegin( byval sym as FBSYMBOL ptr )
 end sub
 
 private sub _emitVarIniEnd( byval sym as FBSYMBOL ptr )
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	var storage_alignment = hInteger128StorageAlignment( _
 		symbGetType( sym ), symbGetSubtype( sym ) )
 	if( sym->var_.align > storage_alignment ) then _
@@ -4600,6 +4733,10 @@ private sub hVarIniSeparator( )
 end sub
 
 private sub _emitVarIniI( byval sym as FBSYMBOL ptr, byval value as longint )
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	hVarIniElementType( sym )
 	var dtype = symbGetType( sym )
 	if( symbIsRef( sym ) ) then
@@ -4607,13 +4744,13 @@ private sub _emitVarIniI( byval sym as FBSYMBOL ptr, byval value as longint )
 	end if
 
 	'' AST stores boolean true as -1, but we emit it as 1 for gcc compatibility
-	if( (dtype = FB_DATATYPE_BOOLEAN) and (value <> 0) ) then
+	if( (dtype = FB_DATATYPE_BOOLEAN) andalso (value <> 0) ) then
 		value = 1
 	end if
 
 	if( typeIsPtr( dtype ) ) then
 		ctx.varini += hEmitPointerConstant( dtype, sym->subtype, value )
-	elseif( typeGetSize( dtype ) = 8 ) then
+	elseif( typeGetSize( dtype ) = sizeof(longint) ) then
 		ctx.varini += hEmitLong( value )
 	else
 		ctx.varini += hEmitInt( dtype, sym->subtype, value )
@@ -4627,29 +4764,39 @@ private function hEmitInt128Decimal _
 		byval low as ulongint, _
 		byval high as ulongint _
 	) as string
-	dim as ulong chunks(0 to 3)
-	chunks(0) = culng( low )
-	chunks(1) = culng( low shr 32 )
-	chunks(2) = culng( high )
-	chunks(3) = culng( high shr 32 )
-
-	dim as string result = ""
+	'' Long division in base 2^32 keeps the remainder and next word in
+	'' one ULONGINT. An unsigned 128-bit value has at most 39 decimal
+	'' digits. Fill them backwards without reallocating at every step.
+	const WORD_BITS = sizeof(ulong) * LLVM_BITS_PER_BYTE
+	const DECIMAL_BASE = 10
+	const MAX_DIGITS = 39
+	dim as ulong words(0 to 3) => { culng( low ), culng( low shr WORD_BITS ), _
+	                                culng( high ), culng( high shr WORD_BITS ) }
+	dim as zstring * (MAX_DIGITS + 1) digits
+	dim as integer first = MAX_DIGITS
+	dim as integer top = ubound(words)
+	digits[first] = 0
 	do
-		dim as ulongint remainder_value = 0
-		for i as integer = 3 to 0 step -1
-			dim as ulongint current = (remainder_value shl 32) or chunks(i)
-			chunks(i) = culng( current \ 10 )
-			remainder_value = current mod 10
-		next i
-
-		result = chr( cint(remainder_value) + asc("0") ) + result
-		if( (chunks(0) or chunks(1) or chunks(2) or chunks(3)) = 0 ) then exit do
-	loop
-
-	function = result
+		dim as ulongint carry = 0
+		for i as integer = top to 0 step -1
+			dim as ulongint dividend = (carry shl WORD_BITS) or words(i)
+			words(i) = culng( dividend \ DECIMAL_BASE )
+			carry = dividend mod DECIMAL_BASE
+		next
+		first -= 1
+		digits[first] = cubyte( asc("0") + carry )
+		while( (top >= 0) andalso (words(top) = 0) )
+			top -= 1
+		wend
+	loop while( top >= 0 )
+	return *cptr( zstring ptr, @digits[first] )
 end function
 
 private sub _emitVarIni128( byval sym as FBSYMBOL ptr, byval low as longint, byval high as longint )
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	hVarIniElementType( sym )
 	dim as ulongint source_low = culngint( low )
 	dim as ulongint source_high = culngint( high )
@@ -4666,6 +4813,10 @@ private sub _emitVarIni128( byval sym as FBSYMBOL ptr, byval low as longint, byv
 end sub
 
 private sub _emitVarIniF( byval sym as FBSYMBOL ptr, byval value as double )
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	hVarIniElementType( sym )
 	ctx.varini += hEmitFloat( value, symbGetType( sym ) )
 	hVarIniSeparator( )
@@ -4684,7 +4835,7 @@ private sub hMaybeAddConv _
 		byval rtype as string _
 	)
 
-	if( (ldtype = rdtype) and (lsubtype = rsubtype) ) then
+	if( (ldtype = rdtype) andalso (lsubtype = rsubtype) ) then
 		exit sub
 	end if
 
@@ -4704,11 +4855,15 @@ private sub _emitVarIniOfs _
 		byval ofs as longint _
 	)
 
+	if( (sym = NULL) orelse (rhs = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	hVarIniElementType( sym )
 
 	var s = *symbGetMangledName( rhs )
 	if( symbIsProc( rhs ) ) then
-		hCheckBuiltinAddress( rhs )
+		hCheckBuiltinAddress( *rhs )
 		s = hEmitProcName( rhs )
 	end if
 	var symdtype = symbGetType( sym )
@@ -5026,9 +5181,13 @@ private sub _emitProcBegin _
 		byval proc as FBSYMBOL ptr, _
 		byval initlabel as FBSYMBOL ptr _
 	)
+	if( (proc = NULL) orelse (proc->proc.ext = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	irhlEmitProcBegin( )
-	hAddGlobalCtorDtor( proc )
+	hAddGlobalCtorDtor( *proc )
 	var procname = *symbGetMangledName( proc )
 	strsetAdd( @ctx.definedprocs, procname, 0 )
 	ctx.proc_body_offset = ctx.body_txt.bufferlen
@@ -5047,7 +5206,7 @@ private sub _emitProcBegin _
 		''ln += "internal "
 	end if
 	ln += hEmitProcHeader( proc, FALSE, FALSE )
-	ln += hDbgProcBegin( proc )
+	ln += hDbgProcBegin( *proc )
 
 	hWriteLine( ln )
 
@@ -5066,6 +5225,10 @@ private sub _emitProcEnd _
 		byval initlabel as FBSYMBOL ptr, _
 		byval exitlabel as FBSYMBOL ptr _
 	)
+	if( (proc = NULL) orelse (proc->proc.ext = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	'' Naked assembly may return directly, but LLVM still needs a terminator
 	'' for the basic block that follows the assembly in the IR.
@@ -5091,7 +5254,7 @@ private sub _emitProcEnd _
 		memcpy( strptr( body ), ctx.body_txt.buffer + ctx.proc_body_offset, bodylength )
 		body = hReplace( body, "@FB_INDIRECT_DESTINATIONS@", ctx.proc_labels )
 		ctx.body_txt.bufferlen = ctx.proc_body_offset
-		hAppendOutputBuffer( @ctx.body_txt, strptr( body ), len( body ) )
+		hAppendOutputBuffer( @ctx.body_txt, strptr( body ), cuint(len( body )) )
 	end if
 
 	'' Insert saved allocas directly after the opening brace. They cannot be

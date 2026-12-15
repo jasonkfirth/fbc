@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - semantic comment observations
 '' File: tooling/semantic-comments.bas
+'' Module state counts comments accepted by the lexer. Reset the block and
+'' total counts together for each source module.
 '' Purpose: Export compiler-accepted physical comment observations.
 '' Responsibilities: Line markers, block ranges, original coordinates and closure.
 '' This file intentionally does NOT contain: a second lexer or comment text copies.
@@ -66,8 +68,8 @@ end sub
 sub fbSemanticModelAcceptBlockComment(byref first as LEX_LOCATION, byref last as LEX_LOCATION)
 	if( fbSemanticModelFullEnabled() = FALSE ) then exit sub
 	if( lex.ctx->semantic_probe or pp.skipping ) then exit sub
-	if( first.raw_valid = FALSE or last.raw_valid = FALSE or first.source_context < 1 or _
-	    first.source_context <> last.source_context or first.macro_identity <> 0 ) then exit sub
+	if( first.raw_valid = FALSE orelse last.raw_valid = FALSE orelse first.source_context < 1 orelse _
+	    first.source_context <> last.source_context orelse first.macro_identity <> 0 ) then exit sub
 	dim as longint identity = fbSemanticModelNextDetailIdentity()
 	if( identity < 1 ) then exit sub
 	dim as longint owner = fbSemanticModelSymbolId(@symbGetGlobalNamespc())

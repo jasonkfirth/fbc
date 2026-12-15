@@ -1,4 +1,7 @@
-'' FreeBASIC binding for pcre-8.37
+'' FreeBASIC binding for pcre-8.45
+'' File: pcreposix.bi
+'' Purpose: Expose the original PCRE library's POSIX compatibility wrapper.
+'' The native PCRE API lives in pcre-common.bi.
 ''
 '' based on the C header files:
 ''    This is the header for the POSIX wrapper interface to the PCRE Perl-
@@ -41,6 +44,7 @@
 #pragma once
 
 #inclib "pcreposix"
+#inclib "pcre"
 
 #include once "crt/stdlib.bi"
 
@@ -99,3 +103,5 @@ declare function regerror(byval as long, byval as const regex_t ptr, byval as zs
 declare sub regfree(byval as regex_t ptr)
 
 end extern
+
+'' end of pcreposix.bi

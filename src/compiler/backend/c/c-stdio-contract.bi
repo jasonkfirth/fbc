@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - C stdio declarations
 '' File: backend/c/c-stdio-contract.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Expose the existing stream pointee type to C builtin declarations.
 '' Responsibilities: Find one consistent global FILE binding before final output.
 '' This file intentionally does NOT contain: stream layouts, header inclusion,

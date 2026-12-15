@@ -1,4 +1,7 @@
-'' FreeBASIC binding for tre-0.8.0
+'' FreeBASIC binding for TRE 0.9.0
+'' File: tre/regex.bi
+'' Purpose: Expose TRE's legacy POSIX names through the prefixed TRE API.
+'' The shared types and byte-oriented extensions live in tre.bi.
 ''
 '' based on the C header files:
 ''   This is the license, copyright notice, and disclaimer for TRE, a regex
@@ -63,3 +66,5 @@ declare function regwncomp alias "tre_regwncomp"(byval preg as regex_t ptr, byva
 declare function regwnexec alias "tre_regwnexec"(byval preg as const regex_t ptr, byval string as const wstring ptr, byval len as uinteger, byval nmatch as uinteger, byval pmatch as regmatch_t ptr, byval eflags as long) as long
 
 end extern
+
+'' end of tre/regex.bi

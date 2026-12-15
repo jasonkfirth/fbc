@@ -38,6 +38,9 @@
 #include <android/native_window.h>
 #include <jni.h>
 #include <pthread.h>
+#include <time.h>
+
+#include "../../../gfxlib2/drivers/android/gfx_android_joystick_devices.inc"
 
 #ifndef EGL_OPENGL_ES3_BIT_KHR
 #define EGL_OPENGL_ES3_BIT_KHR 0x0040
@@ -719,6 +722,65 @@ void fb_hAndroidGamepadKey(const AInputEvent *event)
 			AInputEvent_getDeviceId(event), button, dpad,
 			action == AKEY_EVENT_ACTION_DOWN);
 	pthread_mutex_unlock(&android_window_mutex);
+}
+
+void fb_gfx3_android_refresh_gamepads(FB_GFX3_INPUT_STATE *input)
+{
+	static pthread_mutex_t refresh_mutex = PTHREAD_MUTEX_INITIALIZER;
+	static time_t last_refresh;
+	static int refresh_attempted;
+	FB_GFX3_GAMEPAD_STATE gamepad;
+	int device_ids[FB_GFX3_INPUT_GAMEPAD_MAX];
+	int device_count;
+	JavaVM *vm = NULL;
+	time_t now;
+	uint32_t index;
+
+	if (input == NULL)
+		return;
+	pthread_mutex_lock(&refresh_mutex);
+	now = time(NULL);
+	if (now == (time_t)-1) {
+		pthread_mutex_unlock(&refresh_mutex);
+		return;
+	}
+	if (refresh_attempted && (last_refresh != (time_t)-1) &&
+	    (now >= last_refresh) &&
+	    ((now - last_refresh) < 1)) {
+		pthread_mutex_unlock(&refresh_mutex);
+		return;
+	}
+	refresh_attempted = TRUE;
+	last_refresh = now;
+
+	pthread_mutex_lock(&android_window_mutex);
+	if ((android_input == input) && (android_activity != NULL))
+		vm = android_activity->vm;
+	pthread_mutex_unlock(&android_window_mutex);
+	if (!fb_android_list_gamepad_devices(vm, device_ids,
+		FB_GFX3_INPUT_GAMEPAD_MAX, &device_count)) {
+		pthread_mutex_unlock(&refresh_mutex);
+		return;
+	}
+
+	for (index = 0u; index < FB_GFX3_INPUT_GAMEPAD_MAX; ++index) {
+		int connected = FALSE;
+		int device_index;
+
+		if (!fb_gfx3_input_gamepad_snapshot(input, (ssize_t)index,
+			&gamepad))
+			continue;
+		for (device_index = 0; device_index < device_count; ++device_index) {
+			if (device_ids[device_index] == gamepad.device_id) {
+				connected = TRUE;
+				break;
+			}
+		}
+		if (gamepad.seen && !connected)
+			(void)fb_gfx3_input_platform_gamepad_remove(input,
+				gamepad.device_id);
+	}
+	pthread_mutex_unlock(&refresh_mutex);
 }
 
 /* ------------------------------------------------------------------------- */

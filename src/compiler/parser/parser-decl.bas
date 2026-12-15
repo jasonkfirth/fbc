@@ -37,8 +37,6 @@ function cDeclaration _
 	dim as FB_PROCATTRIB pattrib = FB_PROCATTRIB_NONE
 	dim as integer tk = any
 
-	function = FALSE
-
 	'' QB mode?
 	if( env.clopt.lang = FB_LANG_QB ) then
 		if( lexGetType() <> FB_DATATYPE_INVALID ) then
@@ -91,14 +89,14 @@ function cDeclaration _
 		     FB_TK_CONSTRUCTOR, FB_TK_DESTRUCTOR, FB_TK_PROPERTY, _
 		     FB_TK_VIRTUAL, FB_TK_ABSTRACT
 			cProcStmtBegin( attrib, pattrib )
-			function = TRUE
+			return TRUE
 		case else
 			select case( tk )
 			case FB_TK_CONST
 				cConstDecl( attrib )
-				function = TRUE
+				return TRUE
 			case FB_TK_STATIC
-				function = cVariableDecl( attrib )
+				return cVariableDecl( attrib )
 			case else
 				errReport( FB_ERRMSG_SYNTAXERROR )
 			end select
@@ -107,7 +105,7 @@ function cDeclaration _
 	case FB_TK_FUNCTION, FB_TK_SUB, FB_TK_DESTRUCTOR, FB_TK_PROPERTY
 		if( attrib <> FB_SYMBATTRIB_NONE ) then
 			cProcStmtBegin( attrib, pattrib )
-			function = TRUE
+			return TRUE
 		else
 			'' not a FUNCTION|PROPERTY '=' ?
 			select case( lexGetLookAhead( 1 ) )
@@ -116,7 +114,7 @@ function cDeclaration _
 
 			case else
 				cProcStmtBegin( )
-				function = TRUE
+				return TRUE
 			end select
 		end if
 
@@ -124,29 +122,29 @@ function cDeclaration _
 		'' A visibility prefix applies to a matching Private/Public prototype
 		'' just as it does to the procedure definition that follows.
 		cProcDecl( attrib, pattrib )
-		function = TRUE
+		return TRUE
 
 	case FB_TK_CONSTRUCTOR
 		if( attrib <> FB_SYMBATTRIB_NONE ) then
 			cProcStmtBegin( attrib, pattrib )
-			function = TRUE
+			return TRUE
 		else
 			'' ambiguity: it could be a constructor chain
 			if( fbIsModLevel( ) ) then
 				cProcStmtBegin( )
-				function = TRUE
+				return TRUE
 			end if
 		end if
 
 	case FB_TK_OPERATOR
 		if( attrib <> FB_SYMBATTRIB_NONE ) then
 			cProcStmtBegin( attrib, pattrib )
-			function = TRUE
+			return TRUE
 		else
 			'' ambiguity: it could be the operator '=' body
 			if( fbIsModLevel( ) ) then
 				cProcStmtBegin( )
-				function = TRUE
+				return TRUE
 			else
 				'' not OPERATOR '=' ?
 				select case( lexGetLookAhead( 1 ) )
@@ -155,7 +153,7 @@ function cDeclaration _
 
 				case else
 					cProcStmtBegin( )
-					function = TRUE
+					return TRUE
 				end select
 			end if
 		end if
@@ -171,32 +169,33 @@ function cDeclaration _
 		end if
 
 		cTypeDecl( attrib )
-		function = TRUE
+		return TRUE
 
 	case FB_TK_UNION
 		cTypeDecl( attrib )
-		function = TRUE
+		return TRUE
 
 	case FB_TK_ENUM
 		cEnumDecl( attrib )
-		function = TRUE
+		return TRUE
 
 	case FB_TK_DIM, FB_TK_REDIM, FB_TK_COMMON, FB_TK_EXTERN, FB_TK_VAR
-		function = cVariableDecl( attrib )
+		return cVariableDecl( attrib )
 
 	case FB_TK_THREAD
 		'' THREAD is only a declaration prefix when followed by LOCAL.
 		if( lexGetLookAhead( 1 ) = FB_TK_LOCAL ) then
-			function = cVariableDecl( attrib )
+			return cVariableDecl( attrib )
 		end if
 
 	case else
 		if( attrib <> FB_SYMBATTRIB_NONE ) then
 			errReport( FB_ERRMSG_SYNTAXERROR )
 			hSkipStmt( )
-			function = TRUE
+			return TRUE
 		end if
 	end select
+	return FALSE
 
 end function
 

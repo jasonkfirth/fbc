@@ -34,7 +34,8 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
-#include <sys/sysmacros.h>
+#include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #define FB_GFX3_DRM_INPUT_DEVICE_MAX 32u
@@ -48,7 +49,8 @@
 
 typedef struct FB_GFX3_DRM_INPUT_DEVICE {
 	int descriptor;
-	int device_id;
+	int gamepad_id;
+	dev_t source_device;
 	int keyboard;
 	int gamepad;
 	int shift_left;
@@ -67,6 +69,10 @@ typedef struct FB_GFX3_DRM_INPUT_DEVICE {
 struct FB_GFX3_DRM_INPUT_ADAPTER {
 	FB_GFX3_INPUT_STATE *input;
 	uint32_t device_count;
+	struct timespec last_scan;
+	int have_scan_time;
+	time_t fallback_last_scan;
+	int have_fallback_scan_time;
 #if defined(__SIZEOF_POINTER__) && (__SIZEOF_POINTER__ == 8)
 	uint32_t device_array_alignment_padding;
 #endif
@@ -285,7 +291,7 @@ static void drm_input_publish_gamepad(FB_GFX3_DRM_INPUT_ADAPTER *adapter,
 	axes[7] = (float)(((dpad & XPAD_DPAD_DOWN) != 0) -
 		((dpad & XPAD_DPAD_UP) != 0));
 	(void)fb_gfx3_input_platform_gamepad_replace(adapter->input,
-		device->device_id, TRUE, device->buttons, axes, axes[4], axes[5], dpad);
+		device->gamepad_id, TRUE, device->buttons, axes, axes[4], axes[5], dpad);
 }
 
 static void drm_input_keyboard_event(FB_GFX3_DRM_INPUT_ADAPTER *adapter,
@@ -366,7 +372,7 @@ static void drm_input_close_device(FB_GFX3_DRM_INPUT_ADAPTER *adapter,
 		return;
 	if (device->gamepad)
 		(void)fb_gfx3_input_platform_gamepad_replace(adapter->input,
-			device->device_id, FALSE, 0, NULL, 0.0f, 0.0f, 0);
+			device->gamepad_id, FALSE, 0, NULL, 0.0f, 0.0f, 0);
 	close(device->descriptor);
 	device->descriptor = -1;
 }
@@ -389,14 +395,13 @@ static void drm_input_open_devices(FB_GFX3_DRM_INPUT_ADAPTER *adapter)
 		int descriptor;
 		int keyboard;
 		int gamepad;
+		int duplicate;
 		unsigned int code;
-		unsigned int device_minor;
+		uint32_t slot;
 		size_t word;
 
 		if (strncmp(entry->d_name, "event", 5u) != 0)
 			continue;
-		if (adapter->device_count >= FB_GFX3_DRM_INPUT_DEVICE_MAX)
-			break;
 		if (snprintf(path, sizeof(path), "/dev/input/%s", entry->d_name) < 0)
 			continue;
 		descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
@@ -435,15 +440,37 @@ static void drm_input_open_devices(FB_GFX3_DRM_INPUT_ADAPTER *adapter)
 			close(descriptor);
 			continue;
 		}
-		if ((fstat(descriptor, &status) != 0) ||
-		    ((device_minor = minor(status.st_rdev)) > (unsigned int)INT_MAX)) {
+		if (fstat(descriptor, &status) != 0) {
 			close(descriptor);
 			continue;
 		}
-		device = &adapter->device[adapter->device_count];
+		duplicate = FALSE;
+		for (slot = 0u; slot < adapter->device_count; slot++) {
+			if ((adapter->device[slot].descriptor >= 0) &&
+			    (adapter->device[slot].source_device == status.st_rdev)) {
+				duplicate = TRUE;
+				break;
+			}
+		}
+		if (duplicate) {
+			close(descriptor);
+			continue;
+		}
+		for (slot = 0u; slot < adapter->device_count; slot++) {
+			if (adapter->device[slot].descriptor < 0)
+				break;
+		}
+		if (slot >= FB_GFX3_DRM_INPUT_DEVICE_MAX) {
+			close(descriptor);
+			break;
+		}
+		if (slot == adapter->device_count)
+			adapter->device_count++;
+		device = &adapter->device[slot];
 		memset(device, 0, sizeof(*device));
 		device->descriptor = descriptor;
-		device->device_id = (int)device_minor;
+		device->gamepad_id = (int)slot;
+		device->source_device = status.st_rdev;
 		device->keyboard = keyboard;
 		device->gamepad = gamepad;
 		if (device->gamepad) {
@@ -479,9 +506,45 @@ static void drm_input_open_devices(FB_GFX3_DRM_INPUT_ADAPTER *adapter)
 			}
 			drm_input_publish_gamepad(adapter, device);
 		}
-		adapter->device_count++;
 	}
 	closedir(directory);
+}
+
+static int drm_input_scan_due(FB_GFX3_DRM_INPUT_ADAPTER *adapter)
+{
+	struct timespec now;
+	time_t elapsed_seconds;
+
+	/* Device nodes can appear after SCREENRES; rescan at one-second intervals. */
+	if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+		time_t fallback_now = time(NULL);
+
+		if (fallback_now == (time_t)-1)
+			return FALSE;
+		if (adapter->have_fallback_scan_time &&
+		    (fallback_now >= adapter->fallback_last_scan) &&
+		    ((fallback_now - adapter->fallback_last_scan) < 1))
+			return FALSE;
+		adapter->fallback_last_scan = fallback_now;
+		adapter->have_fallback_scan_time = TRUE;
+		return TRUE;
+	}
+	if (!adapter->have_scan_time) {
+		adapter->last_scan = now;
+		adapter->have_scan_time = TRUE;
+		return TRUE;
+	}
+	if (now.tv_sec < adapter->last_scan.tv_sec) {
+		adapter->last_scan = now;
+		return TRUE;
+	}
+	elapsed_seconds = now.tv_sec - adapter->last_scan.tv_sec;
+	if ((elapsed_seconds > 1) ||
+	    ((elapsed_seconds == 1) && (now.tv_nsec >= adapter->last_scan.tv_nsec))) {
+		adapter->last_scan = now;
+		return TRUE;
+	}
+	return FALSE;
 }
 
 FB_GFX3_DRM_INPUT_ADAPTER *fb_gfx3_platform_drm_input_create(
@@ -499,6 +562,8 @@ FB_GFX3_DRM_INPUT_ADAPTER *fb_gfx3_platform_drm_input_create(
 	for (index = 0u; index < FB_GFX3_DRM_INPUT_DEVICE_MAX; index++)
 		adapter->device[index].descriptor = -1;
 	drm_input_open_devices(adapter);
+	if (clock_gettime(CLOCK_MONOTONIC, &adapter->last_scan) == 0)
+		adapter->have_scan_time = TRUE;
 	return adapter;
 }
 
@@ -537,6 +602,8 @@ void fb_gfx3_platform_drm_input_pump(FB_GFX3_DRM_INPUT_ADAPTER *adapter)
 			break;
 		}
 	}
+	if (drm_input_scan_due(adapter))
+		drm_input_open_devices(adapter);
 }
 
 void fb_gfx3_platform_drm_input_destroy(

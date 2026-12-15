@@ -51,7 +51,8 @@ function cIIFFunct() as ASTNODE ptr
 	dim as AST_SEMANTIC_SOURCE_RANGE semantic_range = any
 	dim as AST_SEMANTIC_SOURCE_RANGE ptr semantic_range_ptr = NULL
 	dim as longint semantic_condition = 0, semantic_true = 0, semantic_false = 0
-	dim as integer semantic_comparison = FB_SEMANTIC_ARMS_UNKNOWN, semantic_work = FB_SEMANTIC_ARM_WORK_LIMIT
+	dim as integer semantic_comparison = FB_SEMANTIC_ARMS_UNKNOWN
+	dim as integer semantic_work = FB_SEMANTIC_ARM_WORK_LIMIT
 
 	function = NULL
 

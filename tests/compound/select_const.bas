@@ -1,3 +1,9 @@
+'' FreeBASIC compound statement tests
+'' File: select_const.bas
+'' Exercise constant selection, including range limits and nested tables.
+'' This suite checks dispatch results. Backend instruction selection belongs
+'' in the compiler support tests.
+
 # include "fbcunit.bi"
 
 SUITE( fbc_tests.compound.select_const )
@@ -441,6 +447,13 @@ SUITE( fbc_tests.compound.select_const )
 		i = 8191
 		select case as const i
 		case 0 to 8191
+			'' The parent owns all slots.  The inner table must not
+			'' take the address of a non-existent first entry.
+			select case as const i
+			case else
+				i = 0
+			end select
+			CU_ASSERT_EQUAL( i, 0 )
 		case else
 			CU_FAIL( )
 		end select
@@ -565,3 +578,5 @@ SUITE( fbc_tests.compound.select_const )
 	END_TEST
 
 END_SUITE
+
+'' end of select_const.bas

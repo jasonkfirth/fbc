@@ -123,8 +123,7 @@ function cVariableDecl( byval attrib as FB_SYMBATTRIB ) as integer
 		end if
 
 		attrib or= FB_SYMBATTRIB_THREADLOCAL or FB_SYMBATTRIB_STATIC
-		function = cVariableDecl( attrib )
-		exit function
+		return cVariableDecl( attrib )
 
 	'' REDIM
 	case FB_TK_REDIM
@@ -266,12 +265,12 @@ function cVariableDecl( byval attrib as FB_SYMBATTRIB ) as integer
 	end if
 
 	cVarDecl( attrib, dopreserve, tk, FALSE )
-	function = TRUE
+	return TRUE
 end function
 
 private function hCheckExternVar _
 	( _
-		byval sym as FBSYMBOL ptr, _
+		byref sym as FBSYMBOL, _
 		byval id as zstring ptr, _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr, _
@@ -282,14 +281,14 @@ private function hCheckExternVar _
 	) as integer
 
 	'' Check data type
-	if( (dtype <> symbGetFullType( sym )) or _
-	    (subtype <> symbGetSubType( sym )) ) then
+	if( (dtype <> symbGetFullType( @sym )) or _
+	    (subtype <> symbGetSubType( @sym )) ) then
 		errReportEx( FB_ERRMSG_TYPEMISMATCH, *id )
 		exit function
 	end if
 
 	'' Byref?
-	if( symbIsRef( sym ) <> ((attrib and FB_SYMBATTRIB_REF) <> 0) ) then
+	if( symbIsRef( @sym ) <> ((attrib and FB_SYMBATTRIB_REF) <> 0) ) then
 		errReportEx( FB_ERRMSG_TYPEMISMATCH, *id )
 		exit function
 	end if
@@ -297,7 +296,7 @@ private function hCheckExternVar _
 	'' Check fix-len string length
 	select case( typeGetDtAndPtrOnly( dtype ) )
 	case FB_DATATYPE_FIXSTR, FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR
-		if( lgt <> sym->lgt ) then
+		if( lgt <> sym.lgt ) then
 			errReportEx( FB_ERRMSG_TYPEMISMATCH, *id )
 			exit function
 		end if
@@ -306,15 +305,15 @@ private function hCheckExternVar _
 	'' One is dynamic, but the other isn't? (can't just rely on dimensions
 	'' check below, because we may have seen dimensions <> -1 in a dynamic
 	'' array declaration, e.g. with a REDIM)
-	if( (attrib and FB_SYMBATTRIB_DYNAMIC) <> (sym->attrib and FB_SYMBATTRIB_DYNAMIC) ) then
+	if( (attrib and FB_SYMBATTRIB_DYNAMIC) <> (sym.attrib and FB_SYMBATTRIB_DYNAMIC) ) then
 		errReportEx( FB_ERRMSG_EXPECTEDDYNAMICARRAY, *id )
 		exit function
 	end if
 
 	'' One of them has unknown dimensions? Then the other must be an array too,
 	'' but there's no need to do further checks.
-	if( (dimensions = -1) or (symbGetArrayDimensions( sym ) = -1) ) then
-		if( (dimensions <> 0) <> (symbGetArrayDimensions( sym ) <> 0) ) then
+	if( (dimensions = -1) or (symbGetArrayDimensions( @sym ) = -1) ) then
+		if( (dimensions <> 0) <> (symbGetArrayDimensions( @sym ) <> 0) ) then
 			errReportEx( FB_ERRMSG_WRONGDIMENSIONS, *id )
 			exit function
 		end if
@@ -322,7 +321,7 @@ private function hCheckExternVar _
 	end if
 
 	'' Mismatching array dimensions?
-	if( dimensions <> symbGetArrayDimensions( sym ) ) then
+	if( dimensions <> symbGetArrayDimensions( @sym ) ) then
 		errReportEx( FB_ERRMSG_WRONGDIMENSIONS, *id )
 		exit function
 	end if
@@ -331,20 +330,20 @@ private function hCheckExternVar _
 	if( (attrib and FB_SYMBATTRIB_DYNAMIC) = 0 ) then
 		'' Same lbound/ubound for each dimension?
 		for i as integer = 0 to dimensions - 1
-			if( (symbArrayLbound( sym, i ) <> dTB(i).lower) or _
-			    ((symbArrayUbound( sym, i ) <> dTB(i).upper) and _
+			if( (symbArrayLbound( @sym, i ) <> dTB(i).lower) or _
+			    ((symbArrayUbound( @sym, i ) <> dTB(i).upper) and _
 			     (dTB(i).upper <> FB_ARRAYDIM_UNKNOWN)) ) then
 				errReportEx( FB_ERRMSG_BOUNDSDIFFERFROMEXTERN, *id )
 			end if
 		next
 	end if
 
-	function = TRUE
+	return TRUE
 end function
 
 private sub hCheckExternVarAndRecover _
 	( _
-		byval sym as FBSYMBOL ptr, _
+		byref sym as FBSYMBOL, _
 		byval id as zstring ptr, _
 		byref dtype as integer, _
 		byref subtype as FBSYMBOL ptr, _
@@ -357,19 +356,17 @@ private sub hCheckExternVarAndRecover _
 
 	if( hCheckExternVar( sym, id, dtype, subtype, lgt, attrib, dimensions, dTB() ) = FALSE ) then
 		'' Error recovery: make definition match the EXTERN declaration
-		dtype = symbGetFullType( sym )
-		subtype = symbGetSubType( sym )
-		lgt = symbGetSizeOf( sym )
-		const AttribsToCopy = FB_SYMBATTRIB_DYNAMIC or FB_SYMBATTRIB_REF
-		attrib = (attrib and (not AttribsToCopy)) or (sym->attrib and AttribsToCopy)
-		dimensions = symbGetArrayDimensions( sym )
-		if( attrib and FB_SYMBATTRIB_DYNAMIC ) then
+		dtype = symbGetFullType( @sym )
+		subtype = symbGetSubType( @sym )
+		lgt = symbGetSizeOf( @sym )
+		dimensions = symbGetArrayDimensions( @sym )
+		if( symbIsDynamic( @sym ) ) then
 			have_bounds = FALSE
 		elseif( dimensions > 0 ) then
 			have_bounds = TRUE
 			for i as integer = 0 to dimensions - 1
-				dTB(i).lower = symbArrayLbound( sym, i )
-				dTB(i).upper = symbArrayUbound( sym, i )
+				dTB(i).lower = symbArrayLbound( @sym, i )
+				dTB(i).upper = symbArrayUbound( @sym, i )
 			next
 		end if
 	end if
@@ -403,14 +400,22 @@ private function hAddVar _
 	if( sym ) then
 		'' Allocating an EXTERN? Only if this is not a duplicate EXTERN,
 		'' and only if at toplevel scope.
-		if( symbIsExtern( sym ) and _
+		if( symbIsExtern( sym ) andalso _
 		    ((attrib and FB_SYMBATTRIB_EXTERN) = 0) and _
 		    (parser.scope = FB_MAINSCOPE) ) then
 
 			'' Verify that the new variable declaration is compatible with the previous EXTERN
-			hCheckExternVarAndRecover( sym, id, dtype, subtype, lgt, attrib, dimensions, have_bounds, dTB() )
+			hCheckExternVarAndRecover( *sym, id, dtype, subtype, lgt, attrib, dimensions, have_bounds, dTB() )
 
-			'' Then allocate the EXTERN:
+			'' Verify both symbols before changing the linkage of either.
+			dim as FBSYMBOL ptr desc = NULL
+			if( dimensions <> 0 ) then
+				desc = symbGetArrayDescriptor( sym )
+				if( desc = NULL ) then
+					errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+					return NULL
+				end if
+			end if
 
 			'' Remove EXTERN (or it won't be emitted), add PUBLIC (and SHARED
 			'' for safety), and preserve the rest (e.g. visibility).
@@ -418,9 +423,7 @@ private function hAddVar _
 			sym->attrib or= FB_SYMBATTRIB_PUBLIC or FB_SYMBATTRIB_SHARED
 
 			'' array? update the descriptor attributes too
-			if( dimensions <> 0 ) then
-				dim as FBSYMBOL ptr desc = symbGetArrayDescriptor( sym )
-
+			if( desc <> NULL ) then
 				desc->attrib and= not FB_SYMBATTRIB_EXTERN
 				desc->attrib or= FB_SYMBATTRIB_SHARED
 
@@ -440,11 +443,11 @@ private function hAddVar _
 			is_declared = TRUE
 
 		'' Duplicate EXTERN?
-		elseif( symbIsExtern( sym ) and _
+		elseif( symbIsExtern( sym ) andalso _
 		        ((attrib and FB_SYMBATTRIB_EXTERN) <> 0) ) then
 
 			'' Only verify that the EXTERN declaration is compatible with the previous one
-			hCheckExternVarAndRecover( sym, id, dtype, subtype, lgt, attrib, dimensions, have_bounds, dTB() )
+			hCheckExternVarAndRecover( *sym, id, dtype, subtype, lgt, attrib, dimensions, have_bounds, dTB() )
 			is_declared = TRUE
 
 		'' REDIM'ing an existing array (dynamic array var/field, BYDESC param)?
@@ -771,12 +774,12 @@ private function hVarInitDefault _
 end function
 
 '' Ensure the initializer doesn't reference any vars it mustn't
-private sub hCheckVarsUsedInGlobalInit( byval sym as FBSYMBOL ptr, byref initree as ASTNODE ptr )
+private sub hCheckVarsUsedInGlobalInit( byref sym as FBSYMBOL, byref initree as ASTNODE ptr )
 	'' Allow temp vars and temp array descriptors
 	var ignoreattribs = FB_SYMBATTRIB_TEMP or FB_SYMBATTRIB_DESCRIPTOR
 
 	'' Allow only non-SHARED STATICs to reference STATICs
-	if( symbIsShared( sym ) = FALSE ) then
+	if( symbIsShared( @sym ) = FALSE ) then
 		ignoreattribs or= FB_SYMBATTRIB_STATIC
 	end if
 
@@ -809,15 +812,15 @@ end sub
 '' though; it will be "forward referenced" in the .asm output, because STATICs
 '' are emitted before globals, but it works.
 ''
-private sub hValidateGlobalVarInit( byval sym as FBSYMBOL ptr, byref initree as ASTNODE ptr )
+private sub hValidateGlobalVarInit( byref sym as FBSYMBOL, byref initree as ASTNODE ptr )
 	'' Not a global?
-	if( (symbGetAttrib( sym ) and (FB_SYMBATTRIB_STATIC or FB_SYMBATTRIB_SHARED)) = 0 ) then
+	if( (symbGetAttrib( @sym ) and (FB_SYMBATTRIB_STATIC or FB_SYMBATTRIB_SHARED)) = 0 ) then
 		return
 	end if
 
-	if( symbIsThreadLocal( sym ) ) then
-		if( symbIsDynamic( sym ) or typeIsDynamicString( symbGetType( sym ) ) or _
-		    symbHasCtor( sym ) or symbHasDtor( sym ) ) then
+	if( symbIsThreadLocal( @sym ) ) then
+		if( symbIsDynamic( @sym ) or typeIsDynamicString( symbGetType( @sym ) ) or _
+		    symbHasCtor( @sym ) or symbHasDtor( @sym ) ) then
 			errReport( FB_ERRMSG_THREADLOCALUNSUPPORTED )
 			astDelTree( initree )
 			initree = NULL
@@ -835,7 +838,7 @@ private sub hValidateGlobalVarInit( byval sym as FBSYMBOL ptr, byref initree as 
 	'' FB-LINTER: DISABLE-NEXT-LINE FBL006 REASON: global dynamic strings need generated startup initialization
 	'' TODO: Support global dynamic-string initialization through generated
 	'' startup code. It cannot be represented by the static initializer alone.
-	if( (typeIsDynamicString( symbGetType( sym ) )) and (not symbIsRef( sym )) ) then
+	if( (typeIsDynamicString( symbGetType( @sym ) )) and (not symbIsRef( @sym )) ) then
 		errReport( FB_ERRMSG_CANTINITDYNAMICSTRINGS, TRUE )
 		astDelTree( initree )
 		initree = NULL
@@ -844,7 +847,7 @@ private sub hValidateGlobalVarInit( byval sym as FBSYMBOL ptr, byref initree as 
 
 	'' Check for constant initializer?
 	'' (doing this check first, it results in a nicer error message)
-	if( (not symbHasCtor( sym )) or symbIsRef( sym ) ) then
+	if( (not symbHasCtor( @sym )) or symbIsRef( @sym ) ) then
 		if( astTypeIniIsConst( initree ) = FALSE ) then
 			errReport( FB_ERRMSG_EXPECTEDCONST )
 			astDelTree( initree )
@@ -910,9 +913,9 @@ private function hResolveRefToRefInitializer( byval dtype as integer, byval expr
 
 end function
 
-private function hCheckAndBuildByrefInitializer( byval sym as FBSYMBOL ptr, byref expr as ASTNODE ptr ) as ASTNODE ptr
+private function hCheckAndBuildByrefInitializer( byref sym as FBSYMBOL, byref expr as ASTNODE ptr ) as ASTNODE ptr
 	'' Check data types, CONSTness, etc.
-	var ok = astCheckByrefAssign( sym->typ, sym->subtype, expr )
+	var ok = astCheckByrefAssign( sym.typ, sym.subtype, expr )
 
 	'' Disallow AST nodes refering to temp vars (i.e. where addrof is
 	'' permitted) that aren't already disallowed in cVarOrDeref()
@@ -924,24 +927,24 @@ private function hCheckAndBuildByrefInitializer( byval sym as FBSYMBOL ptr, byre
 	if( ok = FALSE ) then
 		errReport( FB_ERRMSG_INVALIDDATATYPES )
 		astDelTree( expr )
-		expr = hBuildFakeByrefInitExpr( sym->typ, sym->subtype )
+		expr = hBuildFakeByrefInitExpr( sym.typ, sym.subtype )
 	else
 		'' A reference declaration aliases the original pointer slot, just as
 		'' a BYREF argument does. Check before resolving reference chains.
-		if( sym->subtype = astGetSubtype(expr) andalso _
-		    symbHasUnsafeConstAddition(sym->typ, astGetFullType(expr), FB_PARAMMODE_BYREF) ) then
+		if( sym.subtype = astGetSubtype(expr) andalso _
+		    symbHasUnsafeConstAddition(sym.typ, astGetFullType(expr), FB_PARAMMODE_BYREF) ) then
 			errReportWarn( FB_WARNINGMSG_UNSAFECONSTADDITION )
 		end if
-		expr = hResolveRefToRefInitializer( sym->typ, expr )
+		expr = hResolveRefToRefInitializer( sym.typ, expr )
 	end if
 
 	'' Build the TYPEINI for initializing the reference/pointer
 	'' Do the implicit ADDROF due to BYREF
-	var ptrdtype = typeAddrOf( sym->typ )
-	var ptrsubtype = sym->subtype
+	var ptrdtype = typeAddrOf( sym.typ )
+	var ptrsubtype = sym.subtype
 	var initree = astTypeIniBegin( ptrdtype, ptrsubtype, FALSE, 0 )
 	assert( astCanTakeAddrOf( expr ) )
-	astTypeIniAddAssign( initree, astNewADDROF( expr ), sym, ptrdtype, ptrsubtype )
+	astTypeIniAddAssign( initree, astNewADDROF( expr ), @sym, ptrdtype, ptrsubtype )
 	astTypeIniEnd( initree, TRUE )
 
 	hValidateGlobalVarInit( sym, initree )
@@ -960,8 +963,6 @@ private function hVarInit _
 
 	dim as integer attrib = any
 
-	function = NULL
-
 	if( sym <> NULL ) then
 		attrib = symbGetAttrib( sym )
 	else
@@ -974,14 +975,14 @@ private function hVarInit _
 		errReport( FB_ERRMSG_CANNOTINITEXTERNORCOMMON )
 		'' error recovery: skip
 		hSkipUntil( FB_TK_EOL )
-		exit function
+		return NULL
 	end if
 
 	if( fbLangOptIsSet( FB_LANG_OPT_INITIALIZER ) = FALSE ) then
 		errReportNotAllowed( FB_LANG_OPT_INITIALIZER )
 		'' error recovery: skip
 		hSkipUntil( FB_TK_EOL )
-		exit function
+		return NULL
 	end if
 
 	'' '=' | '=>'
@@ -990,7 +991,7 @@ private function hVarInit _
 	if( sym = NULL ) then
 		'' error recovery: skip until next ','
 		hSkipUntil( CHAR_COMMA )
-		exit function
+		return NULL
 	end if
 
 	'' Reference? Must be initialized with a var/deref, not an arbitrary initializer
@@ -998,26 +999,21 @@ private function hVarInit _
 		assert( symbIsRef( sym ) )
 		'' Keep the original reference expression and its parser observations before
 		'' ByRef lowering replaces the AST with an address-based initializer.
-		dim as longint semantic_first_expression = fbSemanticModelExpressionCheckpoint( )
-		dim as longint semantic_first_binding = fbSemanticModelBindingCount( )
-		dim as longint semantic_first_detail = fbSemanticModelInitializerDetailCheckpoint( )
+		dim as FB_INITIALIZER_CHECKPOINT before_init = fbSemanticModelInitializerCheckpoint( )
 
 		var expr = cVarOrDeref( FB_VAREXPROPT_ISEXPR )
 		if( expr = NULL ) then
 			'' For Dim Byref, the initializer isn't optional as for normal Dim
 			errReport( FB_ERRMSG_EXPECTEDIDENTIFIER )
 			hSkipStmt( )
-			exit function
+			return NULL
 		end if
-		dim as longint semantic_last_expression = fbSemanticModelExpressionCheckpoint( )
-		dim as longint semantic_last_binding = fbSemanticModelBindingCount( )
-		dim as longint semantic_last_detail = fbSemanticModelInitializerDetailCheckpoint( )
+		dim as FB_INITIALIZER_CHECKPOINT after_init = fbSemanticModelInitializerCheckpoint( )
 		dim as string semantic_initializer_mode = "reference"
 		fbSemanticModelDeclarationInitializer(sym, semantic_initializer_mode, _
-			semantic_first_expression, semantic_last_expression, expr->semantic_expression, _
-			semantic_first_binding, semantic_last_binding, semantic_first_detail, semantic_last_detail)
+			before_init, expr->semantic_expression, after_init)
 
-		return hCheckAndBuildByrefInitializer( sym, expr )
+		return hCheckAndBuildByrefInitializer( *sym, expr )
 	end if
 
 	'' ANY?
@@ -1027,7 +1023,7 @@ private function hVarInit _
 		'' don't allow arrays with ellipsis denoting unknown size at this time
 		if( symbArrayHasUnknownBounds( sym ) ) then
 			errReport( FB_ERRMSG_CANTUSEANYINITELLIPSIS )
-			exit function
+			return NULL
 		end if
 
 		'' don't allow var-len strings
@@ -1044,7 +1040,7 @@ private function hVarInit _
 		end if
 
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
-		exit function
+		return NULL
 	end if
 
 	dim as integer semantic_literal_scope
@@ -1056,9 +1052,9 @@ private function hVarInit _
 		return NULL
 	end if
 
-	hValidateGlobalVarInit( sym, initree )
+	hValidateGlobalVarInit( *sym, initree )
 
-	function = initree
+	return initree
 end function
 
 '':::::
@@ -1147,7 +1143,8 @@ private function hCallStaticCtor _
 
 	dim as ASTNODE ptr t = any, initcode = any
 	dim as FBSYMBOL ptr proc = NULL
-	dim as integer semantic_initialized = (initree <> NULL), semantic_registered = FALSE
+	dim as integer semantic_initialized = (initree <> NULL)
+	dim as integer semantic_registered = FALSE
 
 	assert( symbIsRef( sym ) = FALSE )
 
@@ -1210,60 +1207,37 @@ end function
 '':::::
 private function hFlushInitializer _
 	( _
-		byval sym as FBSYMBOL ptr, _
+		byref sym as FBSYMBOL, _
 		byval var_decl as ASTNODE ptr, _
 		byval initree as ASTNODE ptr, _
 		byval has_dtor as integer _
 	) as ASTNODE ptr
 
 	'' object?
-	if( has_dtor and (not symbIsRef( sym )) ) then
+	if( has_dtor and (not symbIsRef( @sym )) ) then
 		'' Check visibility of the destructor
-		if( symbCheckAccess( symbGetCompDtor1( symbGetSubtype( sym ) ) ) = FALSE ) then
+		if( symbCheckAccess( symbGetCompDtor1( symbGetSubtype( @sym ) ) ) = FALSE ) then
 			errReport( FB_ERRMSG_NOACCESSTODTOR )
 		end if
 	end if
 
-	'' no initializer?
+	'' A static object with no explicit initializer still needs a
+	'' destructor registered. Use the same local/global path below.
+	const STATIC_STORAGE = FB_SYMBATTRIB_STATIC or FB_SYMBATTRIB_SHARED or FB_SYMBATTRIB_COMMON
+	var has_static_storage = (symbGetAttrib( @sym ) and STATIC_STORAGE) <> 0
 	if( initree = NULL ) then
-		'' static or shared?
-		if( (symbGetAttrib( sym ) and (FB_SYMBATTRIB_STATIC or _
-		                               FB_SYMBATTRIB_SHARED or _
-		                               FB_SYMBATTRIB_COMMON)) <> 0 ) then
-			'' object?
-			if( has_dtor ) then
-				'' local?
-				if( symbIsLocal( sym ) ) then
-					var_decl = hCallStaticCtor( sym, var_decl, NULL, TRUE )
-
-				'' global..
-				else
-					var_decl = hCallGlobalCtor( sym, var_decl, NULL, TRUE )
-				end if
-			end if
-		end if
-
-		return var_decl
-	end if
-
-	'' not static or shared?
-	if( (symbGetAttrib( sym ) and (FB_SYMBATTRIB_STATIC or _
-	                               FB_SYMBATTRIB_SHARED or _
-	                               FB_SYMBATTRIB_COMMON)) = 0 ) then
-
+		if( (has_static_storage = FALSE) orelse (has_dtor = FALSE) ) then return var_decl
+	elseif( has_static_storage = FALSE ) then
 		var_decl = hFlushDecl( var_decl )
 
-		return astNewLINK( var_decl, astTypeIniFlush( sym, initree, FALSE, AST_OPOPT_ISINI ), AST_LINK_RETURN_NONE )
-	end if
-
-	'' not an object?
-	if( symbIsRef( sym ) or (not symbHasCtor( sym )) ) then
+		return astNewLINK( var_decl, astTypeIniFlush( @sym, initree, FALSE, AST_OPOPT_ISINI ), AST_LINK_RETURN_NONE )
+	elseif( symbIsRef( @sym ) orelse (not symbHasCtor( @sym )) ) then
 		'' No constructor call needed
 		'' let emit flush it..
-		symbSetTypeIniTree( sym, initree )
+		symbSetTypeIniTree( @sym, initree )
 
 		'' no dtor?
-		if( symbIsRef( sym ) or (not has_dtor) ) then
+		if( symbIsRef( @sym ) or (not has_dtor) ) then
 			return hFlushDecl( var_decl )
 		end if
 
@@ -1274,14 +1248,14 @@ private function hFlushInitializer _
 	'' Need to call constructor and/or destructor
 
 	'' local?
-	if( symbIsLocal( sym ) ) then
+	if( symbIsLocal( @sym ) ) then
 		'' the only possibility is static, SHARED can't be
 		'' used in -lang fb..
-		function = hCallStaticCtor( sym, var_decl, initree, has_dtor )
+		return hCallStaticCtor( @sym, var_decl, initree, has_dtor )
 
 	'' global.. add to the list, to be emitted later
 	else
-		function = hCallGlobalCtor( sym, var_decl, initree, has_dtor )
+		return hCallGlobalCtor( @sym, var_decl, initree, has_dtor )
 	end if
 
 end function
@@ -1352,7 +1326,7 @@ private function hCheckDynamicArrayExpr( byval varexpr as ASTNODE ptr ) as ASTNO
 
 	errReport( FB_ERRMSG_EXPECTEDDYNAMICARRAY, TRUE )
 	astDelTree( varexpr )
-	function = NULL
+	return NULL
 end function
 
 private sub hErrorDefTypeNotAllowed _
@@ -1400,7 +1374,7 @@ private function hMaybeBuildFieldAccess _
 end function
 
 private function hSimpleScalarInitializer(byval sym as FBSYMBOL ptr, byval tree as ASTNODE ptr) as integer
-	if( (sym = NULL) or (tree = NULL) ) then return FALSE
+	if( (sym = NULL) orelse (tree = NULL) ) then return FALSE
 	if( symbGetArrayDimensions(sym) <> 0 ) then return FALSE
 	if( astIsTYPEINI(tree) = FALSE ) then return FALSE
 	if( tree->l = NULL ) then return FALSE
@@ -1417,7 +1391,7 @@ private function hSimpleScalarInitializer(byval sym as FBSYMBOL ptr, byval tree 
 	select case astGetDataClass(expr)
 	case FB_DATACLASS_INTEGER
 		dim as longint value = astConstGetAsInt64(expr)
-		if( (value = 0) or (value = 1) ) then return TRUE
+		if( (value = 0) orelse (value = 1) ) then return TRUE
 		'' The AST payload stores raw bits in a signed 64-bit slot. Unsigned
 		'' maxima and all-ones addresses must not become the signed value -1.
 		if( typeIsPtr(astGetFullType(expr)) ) then return FALSE
@@ -1449,8 +1423,6 @@ private function hEmitVarDecl _
 	dim as integer is_declared = FALSE
 	dim as integer has_defctor = FALSE, has_dtor = FALSE
 
-	function = FALSE
-
 	if( sym <> NULL ) then
 		'' Dynamic array fields already have storage owned by their parent UDT.
 		is_declared = iif( symbIsField( sym ), TRUE, symbGetIsDeclared( sym ) )
@@ -1464,24 +1436,19 @@ private function hEmitVarDecl _
 		if( hIsAssignToken( lexGetToken( ) ) ) then
 			'' Array bounds and sibling declarations were parsed before this point;
 			'' capture only the selected initializer's expression and binding range.
-			dim as longint semantic_first_expression = fbSemanticModelExpressionCheckpoint( )
-			dim as longint semantic_first_binding = fbSemanticModelBindingCount( )
-			dim as longint semantic_first_detail = fbSemanticModelInitializerDetailCheckpoint( )
+			dim as FB_INITIALIZER_CHECKPOINT before_init = fbSemanticModelInitializerCheckpoint( )
 			semantic_initializer_kind = 2
 			initree = hVarInit( sym, is_declared, semantic_site, semantic_initializer_kind )
-			if( (sym <> NULL) and (semantic_initializer_kind >= 2) and (symbIsRef(sym) = FALSE) ) then
-				dim as longint semantic_last_expression = fbSemanticModelExpressionCheckpoint( )
-				dim as longint semantic_last_binding = fbSemanticModelBindingCount( )
-				dim as longint semantic_last_detail = fbSemanticModelInitializerDetailCheckpoint( )
+			if( (sym <> NULL) andalso (semantic_initializer_kind >= 2) andalso (symbIsRef(sym) = FALSE) ) then
+				dim as FB_INITIALIZER_CHECKPOINT after_init = fbSemanticModelInitializerCheckpoint( )
 				dim as string semantic_initializer_mode = "copy"
 				fbSemanticModelDeclarationInitializer(sym, semantic_initializer_mode, _
-					semantic_first_expression, semantic_last_expression, 0, _
-					semantic_first_binding, semantic_last_binding, semantic_first_detail, semantic_last_detail)
+					before_init, 0, after_init)
 			end if
 			if( hSimpleScalarInitializer(sym, initree) ) then semantic_initializer_kind = 3
 			fbSemanticModelScalarStringDeclaration(sym, initree, token, semantic_site)
 
-			if( (initree <> NULL) and _
+			if( (sym <> NULL) andalso (initree <> NULL) andalso _
 			    (fbLangOptIsSet( FB_LANG_OPT_SCOPE ) = FALSE) ) then
 				if( (symbGetAttrib( sym ) and _
 				    (FB_SYMBATTRIB_STATIC or FB_SYMBATTRIB_SHARED or _
@@ -1499,13 +1466,13 @@ private function hEmitVarDecl _
 				if( (not symbIsExtern( sym )) and symbIsRef( sym ) ) then
 					errReport( FB_ERRMSG_MISSINGREFINIT )
 					hSkipStmt( )
-					exit function
+					return FALSE
 				end if
 
 				if( symbArrayHasUnknownBounds( sym ) ) then
 					errReport( FB_ERRMSG_MUSTHAVEINITWITHELLIPSIS )
 					hSkipStmt( )
-					exit function
+					return FALSE
 				end if
 			end if
 
@@ -1518,7 +1485,7 @@ private function hEmitVarDecl _
 	end if
 
 	'' EXTERN declarations do not emit storage or initialization nodes.
-	if( (sym = NULL) or (token = FB_TK_EXTERN) ) then
+	if( (sym = NULL) orelse (token = FB_TK_EXTERN) ) then
 		return TRUE
 	end if
 
@@ -1556,7 +1523,7 @@ private function hEmitVarDecl _
 			end if
 		end if
 
-		if( ((attrib and FB_SYMBATTRIB_DYNAMIC) <> 0) or _
+		if( ((attrib and FB_SYMBATTRIB_DYNAMIC) <> 0) orelse _
 		    (dimensions > 0) ) then
 			if( (symbGetAttrib( sym ) and _
 			    (FB_SYMBATTRIB_STATIC or FB_SYMBATTRIB_SHARED or _
@@ -1575,10 +1542,10 @@ private function hEmitVarDecl _
 		symbSetIsDeclared( sym )
 
 		if( fbLangOptIsSet( FB_LANG_OPT_SCOPE ) ) then
-			tree = hFlushInitializer( sym, tree, initree, has_dtor )
+			tree = hFlushInitializer( *sym, tree, initree, has_dtor )
 		else
 			astAddUnscoped( _
-				hFlushInitializer( sym, tree, initree, has_dtor ) )
+				hFlushInitializer( *sym, tree, initree, has_dtor ) )
 			tree = NULL
 
 			if( assign_initree ) then
@@ -1625,7 +1592,7 @@ private function hEmitVarDecl _
 
 		'' The runtime receives this exact callback even when bounds are empty
 		'' or allocation is conditional. Record selection, not execution count.
-		if( (redimcall <> NULL) and (selected_ctor <> NULL) ) then
+		if( (redimcall <> NULL) andalso (selected_ctor <> NULL) ) then
 			fbSemanticModelExportImplicitCall(sym, selected_ctor, "redim-constructor", semantic_site)
 		end if
 
@@ -1633,7 +1600,7 @@ private function hEmitVarDecl _
 	end if
 
 	astAdd( tree )
-	function = TRUE
+	return TRUE
 end function
 
 private sub hParseVarDimensions _
@@ -1651,7 +1618,7 @@ private sub hParseVarDimensions _
 	dimensions = 0
 	have_bounds = FALSE
 
-	if( (lexGetToken( ) = CHAR_LPRNT) and (is_fordecl = FALSE) ) then
+	if( (lexGetToken( ) = CHAR_LPRNT) andalso (is_fordecl = FALSE) ) then
 		if( attrib and FB_SYMBATTRIB_REF ) then
 			errReport( FB_ERRMSG_ARRAYOFREFS )
 			attrib and= not FB_SYMBATTRIB_REF
@@ -1778,8 +1745,6 @@ function cVarDecl _
 		semantic_native_list = fbSemanticModelNativeListBegin(parser.currproc, iif(token = FB_TK_REDIM, "redim", "storage"), list_anchor)
 	end if
 
-	function = NULL
-
 	'' inside a namespace but outside a proc?
 	if( symbIsGlobalNamespc( ) = FALSE ) then
 		if( fbIsModLevel( ) ) then
@@ -1816,7 +1781,7 @@ function cVarDecl _
 		'' however this isn't always accurate. For example, a REDIM statement can act as a variable
 		'' declaration, but we won't know until the array dimensions have been parsed. Before that,
 		'' is_redim will be inaccurate.
-		is_redim = (token = FB_TK_REDIM) and ((attrib and FB_SYMBATTRIB_SHARED) = 0)
+		is_redim = (token = FB_TK_REDIM) andalso ((attrib and FB_SYMBATTRIB_SHARED) = 0)
 
 		parent = cParentId( FB_IDOPT_DEFAULT or FB_IDOPT_ALLOWSTRUCT or FB_IDOPT_ISVAR or _
 		                    iif( is_redim, 0, FB_IDOPT_ISDECL ) or _
@@ -1918,14 +1883,14 @@ function cVarDecl _
 			dimensions, have_bounds, exprTB() )
 
 		palias = NULL
-		if( (attrib and (FB_SYMBATTRIB_PUBLIC or FB_SYMBATTRIB_EXTERN)) <> 0 or _
-		    ((attrib and FB_SYMBATTRIB_SHARED) <> 0 and _
+		if( (attrib and (FB_SYMBATTRIB_PUBLIC or FB_SYMBATTRIB_EXTERN)) <> 0 orelse _
+		    ((attrib and FB_SYMBATTRIB_SHARED) <> 0 andalso _
 		     (attrib and FB_SYMBATTRIB_PRIVATE) = 0) ) then
 			'' [ALIAS "id"]
 			'' Shared module data can use a C linker name independent of its
 			'' FreeBASIC identifier, just like a public procedure definition.
 			palias = cAliasAttribute()
-			if( palias <> NULL and _
+			if( palias <> NULL andalso _
 			    (attrib and (FB_SYMBATTRIB_SHARED or FB_SYMBATTRIB_PRIVATE or _
 			                 FB_SYMBATTRIB_EXTERN)) = _
 			    FB_SYMBATTRIB_SHARED ) then
@@ -2020,38 +1985,28 @@ function cVarDecl _
 
 		'' typeless REDIM?
 		if( is_typeless ) then
-			if( sym ) then
-				if( symbIsArray( sym ) ) then
-					'' REDIM'ing existing symbol, uses the same dtype
-					dtype = symbGetType( sym )
-					subtype = symbGetSubtype( sym )
-					lgt = symbGetSizeOf( sym )
-					if( symbIsDynamic( sym ) = FALSE ) then
-						'' if it's a parameter, we won't know if it's dynamic or not until run-time
-						if( symbIsParamVarByDesc( sym ) = FALSE ) then
-							errReportEx( FB_ERRMSG_EXPECTEDDYNAMICARRAY, @id )
-						end if
-					end if
-				else
-					'' -lang fb: typeless REDIM without pre-existing array not allowed
-					hErrorDefTypeNotAllowed( dtype, subtype, lgt )
+			if( (sym <> NULL) andalso symbIsArray( sym ) ) then
+				dtype = symbGetType( sym )
+				subtype = symbGetSubtype( sym )
+				lgt = symbGetSizeOf( sym )
+				if( (symbIsDynamic( sym ) = FALSE) andalso (symbIsParamVarByDesc( sym ) = FALSE) ) then
+					errReportEx( FB_ERRMSG_EXPECTEDDYNAMICARRAY, @id )
 				end if
-			elseif( fbLangOptIsSet( FB_LANG_OPT_DEFTYPE ) ) then
-				'' DEF* is allowed, so typeless REDIM defaults to the default type
-				'' (can just keep using the deftype set above)
+			elseif( (sym <> NULL) orelse (fbLangOptIsSet( FB_LANG_OPT_DEFTYPE ) = FALSE) ) then
+				'' Only an undeclared name in a DEF* dialect can keep
+				'' the default type selected above.
+				hErrorDefTypeNotAllowed( dtype, subtype, lgt )
+			else
 				assert( dtype = symbGetDefType( id ) )
 				assert( subtype = NULL )
 				assert( lgt = symbCalcLen( dtype, subtype ) )
-			else
-				'' -lang fb: typeless REDIM without pre-existing array not allowed
-				hErrorDefTypeNotAllowed( dtype, subtype, lgt )
 			end if
 		end if
 
 		'' An incomplete object may be declared extern only as a scalar. An
 		'' array would need the element size even though no storage is emitted.
-		if( ((attrib and FB_SYMBATTRIB_EXTERN) <> 0) and _
-		    (dimensions <> 0) and astTypeIsIncompleteValue( dtype ) ) then
+		if( ((attrib and FB_SYMBATTRIB_EXTERN) <> 0) andalso _
+		    (dimensions <> 0) andalso astTypeIsIncompleteValue( dtype ) ) then
 			errReport( FB_ERRMSG_INCOMPLETETYPE, TRUE )
 			dtype = FB_DATATYPE_INTEGER
 			subtype = NULL
@@ -2110,7 +2065,7 @@ function cVarDecl _
 			if( have_bounds and (token <> FB_TK_REDIM) ) then
 				if( cCompStmtIsAllowed( FB_CMPSTMT_MASK_CODE ) = FALSE ) then
 					hSkipStmt( )
-					exit function
+					return NULL
 				end if
 			end if
 
@@ -2125,7 +2080,7 @@ function cVarDecl _
 		''
 		dim as integer semantic_new_symbol = (sym = NULL)
 		dim as integer semantic_repeated_extern = FALSE
-		if( (token = FB_TK_EXTERN) and (sym <> NULL) ) then
+		if( (token = FB_TK_EXTERN) andalso (sym <> NULL) ) then
 			if( symbIsExtern(sym) ) then
 				'' Compatibility alone permits an unknown rank or upper bound.
 				'' Such a declaration can change the contract and is not redundant.
@@ -2164,16 +2119,16 @@ function cVarDecl _
 		dim as integer semantic_initializer
 		if( hEmitVarDecl( sym, token, is_fordecl, attrib, dimensions, _
 		    have_bounds, varexpr, exprTB(), dopreserve, semantic_site, semantic_initializer ) = FALSE ) then
-			exit function
+			return NULL
 		end if
-		if( (semantic_native_list <> 0) and (sym <> NULL) ) then
+		if( (semantic_native_list <> 0) andalso (sym <> NULL) ) then
 			semantic_native_ordinal += 1
 			fbSemanticModelNativeListInput(semantic_native_list, parser.currproc, semantic_native_ordinal, _
 				sym, semantic_written_type, iif(token = FB_TK_REDIM, semantic_new_symbol, is_redim = FALSE), semantic_site)
 		end if
 		'' Rejected declarations have no symbol. Count only accepted inputs,
 		'' as the VAR path does, so diagnostics do not invalidate the sidecar.
-		if( (semantic_group <> 0) and (sym <> NULL) ) then
+		if( (semantic_group <> 0) andalso (sym <> NULL) ) then
 			semantic_ordinal += 1
 			fbSemanticModelDeclarationType(semantic_group, semantic_owner, semantic_ordinal, sym, _
 				semantic_written_type, semantic_initializer, semantic_site)
@@ -2195,6 +2150,7 @@ function cVarDecl _
 	fbSemanticModelDeclarationGroupEnd(semantic_group, semantic_owner, semantic_ordinal)
 
 	'' result unused, except by FOR loops, but that's RETURN'ed above
+	return NULL
 end function
 
 '' look for ... followed by ')', ',' or TO
@@ -2351,21 +2307,21 @@ sub cArrayDecl _
 	loop while( hMatch( CHAR_COMMA ) )
 end sub
 
-private function hBuildAutoVarInitializer _
-	( byval sym as FBSYMBOL ptr, byval expr as ASTNODE ptr, _
+private function hCheckAndBuildAutoVarInitializer _
+	( byref sym as FBSYMBOL, byval expr as ASTNODE ptr, _
 	  byref semantic_site as LEX_LOCATION ) as ASTNODE ptr
-	'' build a ini-tree
-	var initree = astTypeIniBegin( sym->typ, sym->subtype, symbIsLocal( sym ) )
+	'' Build the initializer for the inferred type.
+	var initree = astTypeIniBegin( sym.typ, sym.subtype, symbIsLocal( @sym ) )
 
 	'' not an object?
-	if( symbHasCtor( sym ) = FALSE ) then
+	if( symbHasCtor( @sym ) = FALSE ) then
 		dim as string semantic_inputs
 		dim as LEX_LOCATION semantic_destination = fbSemanticModelStatementSite( )
 		'' VAR uses an inferred type but still copies the original value.
 		'' A reference declaration instead binds storage and has no copy fact.
-		if( fbSemanticModelFullEnabled( ) and (symbIsRef(sym) = FALSE) ) then
-			dim as integer scalar_copy = (typeGetPtrCnt(sym->typ) <> 0)
-			select case typeGetDtOnly(sym->typ)
+		if( fbSemanticModelFullEnabled( ) and (symbIsRef(@sym) = FALSE) ) then
+			dim as integer scalar_copy = (typeGetPtrCnt(sym.typ) <> 0)
+			select case typeGetDtOnly(sym.typ)
 			case FB_DATATYPE_BOOLEAN, FB_DATATYPE_BYTE, FB_DATATYPE_UBYTE, _
 				FB_DATATYPE_SHORT, FB_DATATYPE_USHORT, FB_DATATYPE_INTEGER, FB_DATATYPE_UINT, _
 				FB_DATATYPE_LONG, FB_DATATYPE_ULONG, FB_DATATYPE_LONGINT, FB_DATATYPE_ULONGINT, _
@@ -2377,12 +2333,12 @@ private function hBuildAutoVarInitializer _
 			'' This branch has already excluded constructors. Enum and plain
 			'' record values are accepted builtin copies too, not field-list guesses.
 			if( scalar_copy ) then
-				dim as ASTNODE ptr semantic_left = astNewVAR(sym)
+				dim as ASTNODE ptr semantic_left = astNewVAR(@sym)
 				semantic_inputs = fbSemanticModelCaptureAssignmentInputs(semantic_left, expr, semantic_destination)
 				astDelTree(semantic_left)
 			end if
 		end if
-		var semantic_initializer = astTypeIniAddAssign( initree, expr, sym )
+		var semantic_initializer = astTypeIniAddAssign( initree, expr, @sym )
 		if( (semantic_initializer <> NULL) and (len(semantic_inputs) > 0) ) then
 			fbSemanticModelRecordAssignmentInputs(semantic_inputs, "initializer", "assign", "builtin", 0, _
 				semantic_destination, @semantic_destination)
@@ -2390,31 +2346,24 @@ private function hBuildAutoVarInitializer _
 	'' handle constructors..
 	else
 		dim as integer is_ctorcall = any
-		expr = astBuildImplicitCtorCallEx( sym, expr, astBydescArrayArg( expr ), is_ctorcall )
+		expr = astBuildImplicitCtorCallEx( @sym, expr, astBydescArrayArg( expr ), is_ctorcall )
 
 		if( expr <> NULL ) then
 			if( is_ctorcall ) then
 				'' Capture the selected constructor before TYPEINI lowering loses
 				'' the relationship between this inferred variable and its call.
 				if( astIsCALL( expr ) ) then
-					fbSemanticModelExportImplicitCall(sym, astGetSymbol(expr), "initializer-constructor", semantic_site)
+					fbSemanticModelExportImplicitCall(@sym, astGetSymbol(expr), "initializer-constructor", semantic_site)
 				end if
-				astTypeIniAddCtorCall( initree, sym, expr )
+				astTypeIniAddCtorCall( initree, @sym, expr )
 			else
 				'' no proper ctor, try an assign
-				astTypeIniAddAssign( initree, expr, sym )
+				astTypeIniAddAssign( initree, expr, @sym )
 			end if
 		end if
 	end if
 
 	astTypeIniEnd( initree, TRUE )
-	function = initree
-end function
-
-private function hCheckAndBuildAutoVarInitializer _
-	( byval sym as FBSYMBOL ptr, byval expr as ASTNODE ptr, _
-	  byref semantic_site as LEX_LOCATION ) as ASTNODE ptr
-	var initree = hBuildAutoVarInitializer( sym, expr, semantic_site )
 	hValidateGlobalVarInit( sym, initree )
 	return initree
 end function
@@ -2527,9 +2476,7 @@ private sub cAutoVarDecl( byval baseattrib as FB_SYMBATTRIB )
 		semantic_literal_scope = fbSemanticModelBeginLiteralInitializer(FB_SEM_LITERAL_VARIABLE)
 		'' The new symbol and its declaration binding are emitted after parsing;
 		'' keep them outside this one initializer's source-reference interval.
-		dim as longint semantic_first_expression = fbSemanticModelExpressionCheckpoint( )
-		dim as longint semantic_first_binding = fbSemanticModelBindingCount( )
-		dim as longint semantic_first_detail = fbSemanticModelInitializerDetailCheckpoint( )
+		dim as FB_INITIALIZER_CHECKPOINT before_init = fbSemanticModelInitializerCheckpoint( )
 		var is_byref = (attrib and FB_SYMBATTRIB_REF) orelse (sym andalso symbIsRef( sym ))
 		if( is_byref ) then
 			'' Reference; must be initialized with a var/deref, not an arbitrary expression
@@ -2549,9 +2496,7 @@ private sub cAutoVarDecl( byval baseattrib as FB_SYMBATTRIB )
 					"parser/declarations/parser-decl-var.bas", __LINE__)
 			end if
 		end if
-		dim as longint semantic_last_expression = fbSemanticModelExpressionCheckpoint( )
-		dim as longint semantic_last_binding = fbSemanticModelBindingCount( )
-		dim as longint semantic_last_detail = fbSemanticModelInitializerDetailCheckpoint( )
+		dim as FB_INITIALIZER_CHECKPOINT after_init = fbSemanticModelInitializerCheckpoint( )
 		dim as longint semantic_root_expression = expr->semantic_expression
 
 		'' Determine var's dtype based on the initializer expression
@@ -2605,8 +2550,7 @@ private sub cAutoVarDecl( byval baseattrib as FB_SYMBATTRIB )
 		if( sym <> NULL ) then
 			dim as string semantic_initializer_mode = iif(is_byref, "reference", "copy")
 			fbSemanticModelDeclarationInitializer(sym, semantic_initializer_mode, _
-				semantic_first_expression, semantic_last_expression, semantic_root_expression, _
-				semantic_first_binding, semantic_last_binding, semantic_first_detail, semantic_last_detail)
+				before_init, semantic_root_expression, after_init)
 			if( is_byref = FALSE ) then _
 				fbSemanticModelAssignmentTarget(semantic_root_expression, sym, dtype, subtype, "initializer")
 			'' Keep the actual name site, including nonphysical macro origins.
@@ -2616,9 +2560,9 @@ private sub cAutoVarDecl( byval baseattrib as FB_SYMBATTRIB )
 			fbSemanticModelVariableDeclarationSpelling(sym, @id, "inferred", semantic_site)
 			fbSemanticModelDeclarationType(semantic_group, semantic_owner, semantic_ordinal, sym, "inferred", 2, semantic_site)
 			if( symbIsRef( sym ) ) then
-				expr = hCheckAndBuildByrefInitializer( sym, expr )
+				expr = hCheckAndBuildByrefInitializer( *sym, expr )
 			else
-				expr = hCheckAndBuildAutoVarInitializer( sym, expr, semantic_site )
+				expr = hCheckAndBuildAutoVarInitializer( *sym, expr, semantic_site )
 			end if
 
 			'' add to AST
@@ -2628,7 +2572,7 @@ private sub cAutoVarDecl( byval baseattrib as FB_SYMBATTRIB )
 			symbSetIsDeclared( sym )
 
 			'' flush the init tree (must be done after adding the decl node)
-			astAdd( hFlushInitializer( sym, var_decl, expr, symbHasDtor( sym ) ) )
+			astAdd( hFlushInitializer( *sym, var_decl, expr, symbHasDtor( sym ) ) )
 		end if
 
 		'' (',' SymbolDef)*

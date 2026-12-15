@@ -2,6 +2,7 @@
 '' -----------------------------------------
 ''
 '' File: backend/x86/emit.bas
+'' Ownership: The emitter owns queued nodes until it flushes the current procedure.
 ''
 '' Purpose:
 ''
@@ -32,12 +33,14 @@
 
 /'
 	From the point of view of emit.bas and EMIT_NODEOP,
-	only x86 32 bit emitter is available.
+	only the 32-bit x86 emitter is available.
 	The one letter codes in the EMIT_OP_* enum names have
 	the meaning:
 
 		I = 32 bit or smaller
-		L = 64 bit
+		L = 64-bit integer
+		F = floating point
+		B = boolean (load and store conversions)
 '/
 
 declare function emitGasX86_ctor _
@@ -61,7 +64,7 @@ function emitInit( ) as integer
 	emit.pos = 0
 	emit.output_error = FALSE
 
-	function = emit.vtbl.init( )
+	return emit.vtbl.init( )
 end function
 
 sub emitEnd( )
@@ -117,17 +120,17 @@ end sub
 private function hOptSYMOP _
 	( _
 		byval p as EMIT_NODE ptr, _
-		byval n as EMIT_NODE ptr _
+		byref n as EMIT_NODE _
 	) as EMIT_NODE ptr
 
-	select case n->sop.op
+	select case n.sop.op
 	case EMIT_OP_LABEL
 		if( p <> NULL ) then
 			'' convert "jxx foo \n foo:" to "foo:"
 			if( p->class = EMIT_NODECLASS_BRC ) then
 				select case p->brc.op
 				case EMIT_OP_BRANCH, EMIT_OP_JUMP
-					if( p->brc.sym = n->sop.sym ) then
+					if( p->brc.sym = n.sop.sym ) then
 						p->class = EMIT_NODECLASS_NOP
 					end if
 				end select
@@ -138,7 +141,7 @@ private function hOptSYMOP _
 		return p
 	end select
 
-	function = n
+	return @n
 
 end function
 
@@ -152,7 +155,7 @@ private sub hPeepHoleOpt( )
 
 		select case as const n->class
 		case EMIT_NODECLASS_SOP
-			p = hOptSYMOP( p, n )
+			p = hOptSYMOP( p, *n )
 
 		case EMIT_NODECLASS_DBG
 			'' don't count debugging nodes, they won't gen any code
@@ -294,7 +297,7 @@ private function hNewVR _
 
 	if( v->typ = IR_VREGTYPE_REG ) then
 		dclass = typeGetClass( v->dtype )
-		n->reg = emit.regTB(dclass)->getRealReg( emit.regTB(dclass), v->reg )
+		n->reg = emit.regTB(dclass)->getRealReg( *emit.regTB(dclass), v->reg )
 		assert( n->reg <> INVALID )
 		EMIT_REGSETUSED( dclass, n->reg )
 	end if
@@ -303,7 +306,7 @@ private function hNewVR _
 	n->vaux = hNewVR( v->vaux )
 	n->vidx = hNewVR( v->vidx )
 
-	function = n
+	return n
 
 end function
 
@@ -372,22 +375,87 @@ private function hNewUOP _
 
 end function
 
+private enum EMIT_STORAGE
+	EMIT_SMALL_INT
+	EMIT_FLOAT
+	EMIT_WIDE_INT
+	EMIT_BOOLEAN
+end enum
+
+private function hStorageClass( byref v as const IRVREG ) as EMIT_STORAGE
+	select case as const typeGetSizeType( v.dtype )
+	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
+		return EMIT_WIDE_INT
+	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
+		return EMIT_FLOAT
+	case FB_SIZETYPE_BOOLEAN
+		return EMIT_BOOLEAN
+	case else
+		return EMIT_SMALL_INT
+	end select
+end function
+
+'' Arithmetic and comparisons use the destination's storage class.
+'' Integer-only operations omit the floating opcode. Booleans use the
+'' ordinary integer opcode except when loading or storing a value.
+private type EMIT_TYPED_OP
+	intop     as EMIT_NODEOP
+	wideop    as EMIT_NODEOP
+	floatop   as EMIT_NODEOP
+end type
+
+private function hScalarOp( byref v as const IRVREG, byref ops as const EMIT_TYPED_OP ) as EMIT_NODEOP
+	select case as const hStorageClass( v )
+	case EMIT_WIDE_INT
+		return ops.wideop
+	case EMIT_FLOAT
+		if( ops.floatop <> EMIT_OP_NOP ) then return ops.floatop
+		return ops.intop
+	case else
+		return ops.intop
+	end select
+end function
+
+private function hTypedBOP _
+	( byref ops as const EMIT_TYPED_OP, byval dvreg as IRVREG ptr, byval svreg as IRVREG ptr ) as EMIT_NODE ptr
+
+	if( (dvreg = NULL) orelse (svreg = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	return hNewBOP( hScalarOp( *dvreg, ops ), dvreg, svreg )
+end function
+
+private function hTypedUOP _
+	( byref ops as const EMIT_TYPED_OP, byval dvreg as IRVREG ptr ) as EMIT_NODE ptr
+
+	if( dvreg = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	return hNewUOP( hScalarOp( *dvreg, ops ), dvreg )
+end function
+
 '':::::
 private function hNewREL _
 	( _
-		byval op as integer, _
+		byref ops as const EMIT_TYPED_OP, _
 		byval rvreg as IRVREG ptr, _
 		byval label as FBSYMBOL ptr, _
 		byval dvreg as IRVREG ptr, _
 		byval svreg as IRVREG ptr, _
 		byval options as IR_EMITOPT _
 	) as EMIT_NODE ptr static
+	if( (dvreg = NULL) orelse (svreg = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
 	dim as EMIT_NODE ptr n
 
 	n = hNewNode( EMIT_NODECLASS_REL )
 
-	n->rel.op = op
+	n->rel.op = hScalarOp( *dvreg, ops )
 	n->rel.rvreg = hNewVR( rvreg )
 	n->rel.label = label
 	n->rel.dvreg = hNewVR( dvreg )
@@ -520,95 +588,26 @@ end function
 '' load & store
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
-'':::::
+'' Rows are destinations, columns are sources, both in EMIT_STORAGE order.
+'' Each entry names its conversion explicitly so the opcode numbering can change.
 function emitLOAD _
 	( _
 		byval dvreg as IRVREG ptr, _
 		byval svreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case as const typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
+	static as const EMIT_NODEOP ops(EMIT_SMALL_INT to EMIT_BOOLEAN, EMIT_SMALL_INT to EMIT_BOOLEAN) => { _
+		{ EMIT_OP_LOADI2I, EMIT_OP_LOADF2I, EMIT_OP_LOADL2I, EMIT_OP_LOADB2I }, _
+		{ EMIT_OP_LOADI2F, EMIT_OP_LOADF2F, EMIT_OP_LOADL2F, EMIT_OP_LOADB2F }, _
+		{ EMIT_OP_LOADI2L, EMIT_OP_LOADF2L, EMIT_OP_LOADL2L, EMIT_OP_LOADB2L }, _
+		{ EMIT_OP_LOADI2B, EMIT_OP_LOADF2B, EMIT_OP_LOADL2B, EMIT_OP_LOADB2B } _
+	}
 
-		select case as const typeGetSizeType( svreg->dtype )
-		'' longint?
-		case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-			function = hNewBOP( EMIT_OP_LOADL2L, dvreg, svreg )
-
-		'' float?
-		case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-			function = hNewBOP( EMIT_OP_LOADF2L, dvreg, svreg )
-
-		'' boolean?
-		case FB_SIZETYPE_BOOLEAN
-			function = hNewBOP( EMIT_OP_LOADB2L, dvreg, svreg )
-
-		case else
-			function = hNewBOP( EMIT_OP_LOADI2L, dvreg, svreg )
-		end select
-
-	'' float?
-	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-
-		select case as const typeGetSizeType( svreg->dtype )
-		'' longint?
-		case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-			function = hNewBOP( EMIT_OP_LOADL2F, dvreg, svreg )
-
-		'' float?
-		case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-			function = hNewBOP( EMIT_OP_LOADF2F, dvreg, svreg )
-
-		'' boolean?
-		case FB_SIZETYPE_BOOLEAN
-			function = hNewBOP( EMIT_OP_LOADB2F, dvreg, svreg )
-
-		case else
-			function = hNewBOP( EMIT_OP_LOADI2F, dvreg, svreg )
-		end select
-
-	'' boolean?
-	case FB_SIZETYPE_BOOLEAN
-
-		select case as const typeGetSizeType( svreg->dtype )
-		'' longint?
-		case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-			function = hNewBOP( EMIT_OP_LOADL2B, dvreg, svreg )
-
-		'' float?
-		case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-			function = hNewBOP( EMIT_OP_LOADF2B, dvreg, svreg )
-
-		'' boolean?
-		case FB_SIZETYPE_BOOLEAN
-			function = hNewBOP( EMIT_OP_LOADB2B, dvreg, svreg )
-
-		case else
-			function = hNewBOP( EMIT_OP_LOADI2B, dvreg, svreg )
-		end select
-
-	case else
-
-		select case as const typeGetSizeType( svreg->dtype )
-		'' longint?
-		case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-			function = hNewBOP( EMIT_OP_LOADL2I, dvreg, svreg )
-
-		'' float?
-		case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-			function = hNewBOP( EMIT_OP_LOADF2I, dvreg, svreg )
-
-		'' boolean?
-		case FB_SIZETYPE_BOOLEAN
-			function = hNewBOP( EMIT_OP_LOADB2I, dvreg, svreg )
-
-		case else
-			function = hNewBOP( EMIT_OP_LOADI2I, dvreg, svreg )
-		end select
-
-	end select
-
+	if( (dvreg = NULL) orelse (svreg = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	return hNewBOP( ops(hStorageClass( *dvreg ), hStorageClass( *svreg )), dvreg, svreg )
 end function
 
 '':::::
@@ -618,88 +617,18 @@ function emitSTORE _
 		byval svreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case as const typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
+	static as const EMIT_NODEOP ops(EMIT_SMALL_INT to EMIT_BOOLEAN, EMIT_SMALL_INT to EMIT_BOOLEAN) => { _
+		{ EMIT_OP_STORI2I, EMIT_OP_STORF2I, EMIT_OP_STORL2I, EMIT_OP_STORB2I }, _
+		{ EMIT_OP_STORI2F, EMIT_OP_STORF2F, EMIT_OP_STORL2F, EMIT_OP_STORB2F }, _
+		{ EMIT_OP_STORI2L, EMIT_OP_STORF2L, EMIT_OP_STORL2L, EMIT_OP_STORB2L }, _
+		{ EMIT_OP_STORI2B, EMIT_OP_STORF2B, EMIT_OP_STORL2B, EMIT_OP_STORB2B } _
+	}
 
-		select case as const typeGetSizeType( svreg->dtype )
-		'' longint?
-		case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-			function = hNewBOP( EMIT_OP_STORL2L, dvreg, svreg )
-
-		'' float?
-		case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-			function = hNewBOP( EMIT_OP_STORF2L, dvreg, svreg )
-
-		'' boolean?
-		case FB_SIZETYPE_BOOLEAN
-			function = hNewBOP( EMIT_OP_STORB2L, dvreg, svreg )
-
-		case else
-			function = hNewBOP( EMIT_OP_STORI2L, dvreg, svreg )
-		end select
-
-	'' float?
-	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-
-		select case as const typeGetSizeType( svreg->dtype )
-		'' longint?
-		case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-			function = hNewBOP( EMIT_OP_STORL2F, dvreg, svreg )
-
-		'' float?
-		case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-			function = hNewBOP( EMIT_OP_STORF2F, dvreg, svreg )
-
-		'' boolean?
-		case FB_SIZETYPE_BOOLEAN
-			function = hNewBOP( EMIT_OP_STORB2F, dvreg, svreg )
-
-		case else
-			function = hNewBOP( EMIT_OP_STORI2F, dvreg, svreg )
-		end select
-
-	'' boolean?
-	case FB_SIZETYPE_BOOLEAN
-
-		select case as const typeGetSizeType( svreg->dtype )
-		'' longint?
-		case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-			function = hNewBOP( EMIT_OP_STORL2B, dvreg, svreg )
-
-		'' float?
-		case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-			function = hNewBOP( EMIT_OP_STORF2B, dvreg, svreg )
-
-		'' boolean?
-		case FB_SIZETYPE_BOOLEAN
-			function = hNewBOP( EMIT_OP_STORB2B, dvreg, svreg )
-
-		case else
-			function = hNewBOP( EMIT_OP_STORI2B, dvreg, svreg )
-		end select
-
-	case else
-
-		select case as const typeGetSizeType( svreg->dtype )
-		'' longint?
-		case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-			function = hNewBOP( EMIT_OP_STORL2I, dvreg, svreg )
-
-		'' float?
-		case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-			function = hNewBOP( EMIT_OP_STORF2I, dvreg, svreg )
-
-		'' boolean?
-		case FB_SIZETYPE_BOOLEAN
-			function = hNewBOP( EMIT_OP_STORB2I, dvreg, svreg )
-
-		case else
-			function = hNewBOP( EMIT_OP_STORI2I, dvreg, svreg )
-		end select
-
-	end select
-
+	if( (dvreg = NULL) orelse (svreg = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	return hNewBOP( ops(hStorageClass( *dvreg ), hStorageClass( *svreg )), dvreg, svreg )
 end function
 
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
@@ -713,19 +642,8 @@ function emitMOV _
 		byval svreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case as const typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewBOP( EMIT_OP_MOVL, dvreg, svreg )
-
-	'' float?
-	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-		function = hNewBOP( EMIT_OP_MOVF, dvreg, svreg )
-
-	case else
-		function = hNewBOP( EMIT_OP_MOVI, dvreg, svreg )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_MOVI, EMIT_OP_MOVL, EMIT_OP_MOVF )
+	return hTypedBOP( ops, dvreg, svreg )
 end function
 
 '':::::
@@ -735,19 +653,8 @@ function emitADD _
 		byval svreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case as const typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewBOP( EMIT_OP_ADDL, dvreg, svreg )
-
-	'' float?
-	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-		function = hNewBOP( EMIT_OP_ADDF, dvreg, svreg )
-
-	case else
-		function = hNewBOP( EMIT_OP_ADDI, dvreg, svreg )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_ADDI, EMIT_OP_ADDL, EMIT_OP_ADDF )
+	return hTypedBOP( ops, dvreg, svreg )
 end function
 
 '':::::
@@ -757,19 +664,8 @@ function emitSUB _
 		byval svreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case as const typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewBOP( EMIT_OP_SUBL, dvreg, svreg )
-
-	'' float?
-	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-		function = hNewBOP( EMIT_OP_SUBF, dvreg, svreg )
-
-	case else
-		function = hNewBOP( EMIT_OP_SUBI, dvreg, svreg )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_SUBI, EMIT_OP_SUBL, EMIT_OP_SUBF )
+	return hTypedBOP( ops, dvreg, svreg )
 end function
 
 '':::::
@@ -779,19 +675,8 @@ function emitMUL _
 		byval svreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case as const typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewBOP( EMIT_OP_MULL, dvreg, svreg )
-
-	'' float?
-	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-		function = hNewBOP( EMIT_OP_MULF, dvreg, svreg )
-
-	case else
-		function = hNewBOP( EMIT_OP_MULI, dvreg, svreg )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_MULI, EMIT_OP_MULL, EMIT_OP_MULF )
+	return hTypedBOP( ops, dvreg, svreg )
 end function
 
 '':::::
@@ -834,15 +719,8 @@ function emitSHL _
 		byval svreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewBOP( EMIT_OP_SHLL, dvreg, svreg )
-
-	case else
-		function = hNewBOP( EMIT_OP_SHLI, dvreg, svreg )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_SHLI, EMIT_OP_SHLL, EMIT_OP_NOP )
+	return hTypedBOP( ops, dvreg, svreg )
 end function
 
 '':::::
@@ -852,15 +730,8 @@ function emitSHR _
 		byval svreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewBOP( EMIT_OP_SHRL, dvreg, svreg )
-
-	case else
-		function = hNewBOP( EMIT_OP_SHRI, dvreg, svreg )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_SHRI, EMIT_OP_SHRL, EMIT_OP_NOP )
+	return hTypedBOP( ops, dvreg, svreg )
 end function
 
 '':::::
@@ -870,15 +741,8 @@ function emitAND _
 		byval svreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewBOP( EMIT_OP_ANDL, dvreg, svreg )
-
-	case else
-		function = hNewBOP( EMIT_OP_ANDI, dvreg, svreg )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_ANDI, EMIT_OP_ANDL, EMIT_OP_NOP )
+	return hTypedBOP( ops, dvreg, svreg )
 end function
 
 '':::::
@@ -888,15 +752,8 @@ function emitOR _
 		byval svreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewBOP( EMIT_OP_ORL, dvreg, svreg )
-
-	case else
-		function = hNewBOP( EMIT_OP_ORI, dvreg, svreg )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_ORI, EMIT_OP_ORL, EMIT_OP_NOP )
+	return hTypedBOP( ops, dvreg, svreg )
 end function
 
 '':::::
@@ -906,15 +763,8 @@ function emitXOR _
 		byval svreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewBOP( EMIT_OP_XORL, dvreg, svreg )
-
-	case else
-		function = hNewBOP( EMIT_OP_XORI, dvreg, svreg )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_XORI, EMIT_OP_XORL, EMIT_OP_NOP )
+	return hTypedBOP( ops, dvreg, svreg )
 end function
 
 '':::::
@@ -924,15 +774,8 @@ function emitEQV _
 		byval svreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewBOP( EMIT_OP_EQVL, dvreg, svreg )
-
-	case else
-		function = hNewBOP( EMIT_OP_EQVI, dvreg, svreg )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_EQVI, EMIT_OP_EQVL, EMIT_OP_NOP )
+	return hTypedBOP( ops, dvreg, svreg )
 end function
 
 '':::::
@@ -942,15 +785,8 @@ function emitIMP _
 		byval svreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewBOP( EMIT_OP_IMPL, dvreg, svreg )
-
-	case else
-		function = hNewBOP( EMIT_OP_IMPI, dvreg, svreg )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_IMPI, EMIT_OP_IMPL, EMIT_OP_NOP )
+	return hTypedBOP( ops, dvreg, svreg )
 end function
 
 '':::::
@@ -1011,19 +847,8 @@ function emitGT _
 		byval options as IR_EMITOPT _
 	) as EMIT_NODE ptr static
 
-	select case typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewREL( EMIT_OP_CGTL, rvreg, label, dvreg, svreg, options )
-
-	'' float?
-	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-		function = hNewREL( EMIT_OP_CGTF, rvreg, label, dvreg, svreg, options )
-
-	case else
-		function = hNewREL( EMIT_OP_CGTI, rvreg, label, dvreg, svreg, options )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_CGTI, EMIT_OP_CGTL, EMIT_OP_CGTF )
+	return hNewREL( ops, rvreg, label, dvreg, svreg, options )
 end function
 
 '':::::
@@ -1036,19 +861,8 @@ function emitLT _
 		byval options as IR_EMITOPT _
 	) as EMIT_NODE ptr static
 
-	select case typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewREL( EMIT_OP_CLTL, rvreg, label, dvreg, svreg, options )
-
-	'' float?
-	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-		function = hNewREL( EMIT_OP_CLTF, rvreg, label, dvreg, svreg, options )
-
-	case else
-		function = hNewREL( EMIT_OP_CLTI, rvreg, label, dvreg, svreg, options )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_CLTI, EMIT_OP_CLTL, EMIT_OP_CLTF )
+	return hNewREL( ops, rvreg, label, dvreg, svreg, options )
 end function
 
 '':::::
@@ -1061,19 +875,8 @@ function emitEQ _
 		byval options as IR_EMITOPT _
 	) as EMIT_NODE ptr static
 
-	select case typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewREL( EMIT_OP_CEQL, rvreg, label, dvreg, svreg, options )
-
-	'' float?
-	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-		function = hNewREL( EMIT_OP_CEQF, rvreg, label, dvreg, svreg, options )
-
-	case else
-		function = hNewREL( EMIT_OP_CEQI, rvreg, label, dvreg, svreg, options )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_CEQI, EMIT_OP_CEQL, EMIT_OP_CEQF )
+	return hNewREL( ops, rvreg, label, dvreg, svreg, options )
 end function
 
 '':::::
@@ -1086,19 +889,8 @@ function emitNE _
 		byval options as IR_EMITOPT _
 	) as EMIT_NODE ptr static
 
-	select case typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewREL( EMIT_OP_CNEL, rvreg, label, dvreg, svreg, options )
-
-	'' float?
-	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-		function = hNewREL( EMIT_OP_CNEF, rvreg, label, dvreg, svreg, options )
-
-	case else
-		function = hNewREL( EMIT_OP_CNEI, rvreg, label, dvreg, svreg, options )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_CNEI, EMIT_OP_CNEL, EMIT_OP_CNEF )
+	return hNewREL( ops, rvreg, label, dvreg, svreg, options )
 end function
 
 '':::::
@@ -1111,19 +903,8 @@ function emitGE _
 		byval options as IR_EMITOPT _
 	) as EMIT_NODE ptr static
 
-	select case typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewREL( EMIT_OP_CGEL, rvreg, label, dvreg, svreg, options )
-
-	'' float?
-	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-		function = hNewREL( EMIT_OP_CGEF, rvreg, label, dvreg, svreg, options )
-
-	case else
-		function = hNewREL( EMIT_OP_CGEI, rvreg, label, dvreg, svreg, options )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_CGEI, EMIT_OP_CGEL, EMIT_OP_CGEF )
+	return hNewREL( ops, rvreg, label, dvreg, svreg, options )
 end function
 
 '':::::
@@ -1136,19 +917,8 @@ function emitLE _
 		byval options as IR_EMITOPT _
 	) as EMIT_NODE ptr static
 
-	select case typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewREL( EMIT_OP_CLEL, rvreg, label, dvreg, svreg, options )
-
-	'' float?
-	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-		function = hNewREL( EMIT_OP_CLEF, rvreg, label, dvreg, svreg, options )
-
-	case else
-		function = hNewREL( EMIT_OP_CLEI, rvreg, label, dvreg, svreg, options )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_CLEI, EMIT_OP_CLEL, EMIT_OP_CLEF )
+	return hNewREL( ops, rvreg, label, dvreg, svreg, options )
 end function
 
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
@@ -1161,19 +931,8 @@ function emitNEG _
 		byval dvreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewUOP( EMIT_OP_NEGL, dvreg )
-
-	'' float?
-	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-		function = hNewUOP( EMIT_OP_NEGF, dvreg )
-
-	case else
-		function = hNewUOP( EMIT_OP_NEGI, dvreg )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_NEGI, EMIT_OP_NEGL, EMIT_OP_NEGF )
+	return hTypedUOP( ops, dvreg )
 end function
 
 '':::::
@@ -1182,15 +941,8 @@ function emitNOT _
 		byval dvreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewUOP( EMIT_OP_NOTL, dvreg )
-
-	case else
-		function = hNewUOP( EMIT_OP_NOTI, dvreg )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_NOTI, EMIT_OP_NOTL, EMIT_OP_NOP )
+	return hTypedUOP( ops, dvreg )
 end function
 
 '':::::
@@ -1199,15 +951,12 @@ function emitHADD _
 		byval dvreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case typeGetSizeType( dvreg->dtype )
-	'' float?
-	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-		function = hNewUOP( EMIT_OP_HADDF, dvreg )
-
-	case else
-		'function = hNewUOP( EMIT_OP_HADDI, dvreg )
-	end select
-
+	if( dvreg = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	if( hStorageClass( *dvreg ) <> EMIT_FLOAT ) then return NULL
+	return hNewUOP( EMIT_OP_HADDF, dvreg )
 end function
 
 '':::::
@@ -1216,19 +965,8 @@ function emitABS _
 		byval dvreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewUOP( EMIT_OP_ABSL, dvreg )
-
-	'' float?
-	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-		function = hNewUOP( EMIT_OP_ABSF, dvreg )
-
-	case else
-		function = hNewUOP( EMIT_OP_ABSI, dvreg )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_ABSI, EMIT_OP_ABSL, EMIT_OP_ABSF )
+	return hTypedUOP( ops, dvreg )
 end function
 
 '':::::
@@ -1237,19 +975,8 @@ function emitSGN _
 		byval dvreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewUOP( EMIT_OP_SGNL, dvreg )
-
-	'' float?
-	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-		function = hNewUOP( EMIT_OP_SGNF, dvreg )
-
-	case else
-		function = hNewUOP( EMIT_OP_SGNI, dvreg )
-	end select
-
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_SGNI, EMIT_OP_SGNL, EMIT_OP_SGNF )
+	return hTypedUOP( ops, dvreg )
 end function
 
 '':::::
@@ -1435,19 +1162,12 @@ function emitPUSH _
 		byval svreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case as const typeGetSizeType( svreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewSTK( EMIT_OP_PUSHL, svreg )
-
-	'' float?
-	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-		function = hNewSTK( EMIT_OP_PUSHF, svreg )
-
-	case else
-		function = hNewSTK( EMIT_OP_PUSHI, svreg )
-	end select
-
+	if( svreg = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_PUSHI, EMIT_OP_PUSHL, EMIT_OP_PUSHF )
+	return hNewSTK( hScalarOp( *svreg, ops ), svreg )
 end function
 
 '':::::
@@ -1456,19 +1176,12 @@ function emitPOP _
 		byval dvreg as IRVREG ptr _
 	) as EMIT_NODE ptr static
 
-	select case as const typeGetSizeType( dvreg->dtype )
-	'' longint?
-	case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-		function = hNewSTK( EMIT_OP_POPL, dvreg )
-
-	'' float?
-	case FB_SIZETYPE_FLOAT32, FB_SIZETYPE_FLOAT64
-		function = hNewSTK( EMIT_OP_POPF, dvreg )
-
-	case else
-		function = hNewSTK( EMIT_OP_POPI, dvreg )
-	end select
-
+	if( dvreg = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	static as const EMIT_TYPED_OP ops = ( EMIT_OP_POPI, EMIT_OP_POPL, EMIT_OP_POPF )
+	return hNewSTK( hScalarOp( *dvreg, ops ), dvreg )
 end function
 
 '':::::
@@ -1526,7 +1239,14 @@ function emitJMPTB _
 	dim as ulongint ptr values = any
 	dim as FBSYMBOL ptr ptr labels = any
 
-	assert( labelcount > 0 )
+	'' xcallocate takes a signed byte count on the compiler host.
+	const MAX_BYTES = cint( (not cuint( 0 )) shr 1 )
+	if( (labelcount <= 0) orelse (values1 = NULL) orelse (labels1 = NULL) orelse _
+	    (labelcount > MAX_BYTES \ sizeof(*values)) orelse _
+	    (labelcount > MAX_BYTES \ sizeof(*labels)) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
 	'' Duplicate the values/labels arrays
 	values = xcallocate( sizeof( *values ) * labelcount )

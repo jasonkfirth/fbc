@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - hypothetical subscript observations
 '' File: tooling/semantic-subscript-replacements.bi
+'' Private implementation include for semantic-expressions.bas.
 '' Purpose: Query direct indexing for an observed pointer-getter subscript.
 '' Responsibilities: Retain source receiver types and use compiler overload
 '' selection without building a call or changing the executable expression.
@@ -38,7 +39,8 @@ end sub
 private function hSubscriptReceiverSlot _
 	( records() as SEMANTIC_SUBSCRIPT_RECEIVER, byval count as integer, _
 	  byval identity as longint ) as integer
-	dim as integer first = 0, last = count
+	dim as integer first = 0
+	dim as integer last = count
 	while( first < last )
 		dim as integer middle = first + (last - first) \ 2
 		if( records(middle).identity < identity ) then
@@ -84,7 +86,7 @@ end sub
 sub fbSemanticModelRetainCallReceiver _
 	( byval reference as longint, byval receiver as FBSYMBOL ptr )
 	if( (fbSemanticModelFullEnabled( ) = FALSE) or lex.ctx->semantic_probe ) then exit sub
-	if( (reference = 0) or (receiver = NULL) ) then exit sub
+	if( (reference = 0) orelse (receiver = NULL) ) then exit sub
 	if( reference > 0 ) then
 		hRetainSubscriptReceiver(subscript_receivers(), subscript_receiver_count, reference, receiver)
 	else
@@ -121,7 +123,7 @@ sub fbSemanticModelSubscriptReplacement _
 	( byval pointer_expr as ASTNODE ptr, byval index_expr as ASTNODE ptr, _
 	  byval pointer_id as longint, byval index_id as longint )
 	if( (fbSemanticModelFullEnabled( ) = FALSE) or lex.ctx->semantic_probe ) then exit sub
-	if( (pointer_expr = NULL) or (index_expr = NULL) or (pointer_id <= 0) or (index_id <= 0) ) then exit sub
+	if( (pointer_expr = NULL) orelse (index_expr = NULL) orelse (pointer_id <= 0) orelse (index_id <= 0) ) then exit sub
 	dim as ASTNODE ptr call_expr = astSkipNoConvCAST(pointer_expr)
 	'' BYREF pointer getters have a language-value DEREF around the CALL.
 	'' The parser may attach the source binding to that result wrapper.
@@ -154,7 +156,8 @@ sub fbSemanticModelSubscriptReplacement _
 	if( receiver->class <> FB_SYMBCLASS_STRUCT ) then exit sub
 	dim as FBSYMBOL ptr selected, parameter
 	dim as FB_ERRMSG error_number = FB_ERRMSG_OK
-	dim as string status = "no-overload", mode = "none"
+	dim as string status = "no-overload"
+	dim as string mode = "none"
 	dim as integer receiver_compatible = FALSE
 	if( receiver->udt.ext <> NULL ) then
 		dim as FBSYMBOL ptr head = symbGetUDTOpOvlTb(receiver)(AST_OP_PTRINDEX - AST_OP_SELFBASE)

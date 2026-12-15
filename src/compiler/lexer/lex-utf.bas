@@ -28,14 +28,12 @@
 #include once "core/fbint.bi"
 #include once "lexer/lex.bi"
 
-#define UTF16_MAX_BMP        (&h0000FFFF)
 #define UTF16_SUR_HIGH_START (&hD800)
 #define UTF16_SUR_HIGH_END   (&hDBFF)
 #define UTF16_SUR_LOW_START  (&hDC00)
 #define UTF16_SUR_LOW_END    (&hDFFF)
 #define UTF16_HALFSHIFT      10
 #define UTF16_HALFBASE       (&h0010000UL)
-#define UTF16_HALFMASK       (&h3FFUL)
 #define UTF32_BYTE3_SHIFT    24
 #define UTF8_CONTINUATION_PAYLOAD_BITS 6
 #define SINGLE_BYTE_CODEPOINT_MAX 255
@@ -68,7 +66,7 @@
 '' UTF-8
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
-	dim shared as ubyte utf8_trailingTb(0 to 255) => _
+	dim shared as const ubyte utf8_trailingTb(0 to 255) => _
 	{ _
 		0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,_
 		0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,_
@@ -80,221 +78,73 @@
 		2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2, 3,3,3,3,3,3,3,3,4,4,4,4,5,5,5,5 _
 	}
 
-	dim shared as uinteger utf8_offsetsTb(0 to 5) => _
+	dim shared as const uinteger utf8_offsetsTb(0 to 5) => _
 	{ _
 		&h00000000UL, &h00003080UL, &h000E2080UL, &h03C82080UL, &hFA082080UL, &h82082080UL _
 	}
 
-'':::::
-#if sizeof(wstring) = 1
-private function hUTF8ToChar( ) as integer static
-	dim as ubyte src(0 to 6)
-	dim as ubyte ptr p
-	dim as uinteger c
-	dim as ubyte ptr dst
-	dim as integer chars, extbytes, i
-
-	dst = cast( ubyte ptr, @lex.ctx->buffw )
-	chars = 0
-
-	do while( chars < LEX_MAXBUFFCHARS )
-		if( eof( env.inf.num ) ) then
-			exit do
-		end if
-
-		if( get( #env.inf.num, , src(0) ) <> 0 ) then
-			exit do
-		end if
-
-		extbytes = utf8_trailingTb(src(0))
-
-		c = 0
-		p = @src(0)
-		if( extbytes > 0 ) then
-			if( get( #env.inf.num, , src(1), extbytes ) <> 0 ) then
-				exit do
-			end if
-
-			i = extbytes
-			do
-				c += *p
-				p += 1
-				c shl= UTF8_CONTINUATION_PAYLOAD_BITS
-				i -= 1
-			loop while( i > 0 )
-		end if
-
-		c += *p
-
-		c -= utf8_offsetsTb(extbytes)
-
-		if( c > SINGLE_BYTE_CODEPOINT_MAX ) then
-			c = asc( "?" )
-		end if
-
-		*dst = c
-		dst += 1
-		chars += 1
-	loop
-
-	function = chars
-
-end function
-#endif
-
-'':::::
 #if sizeof(wstring) = 2
-private function hUTF8ToUTF16LE( ) as integer static
-	dim as ubyte src(0 to 6)
-	dim as ubyte ptr p
-	dim as uinteger c
-	dim as ushort ptr dst
-	dim as integer chars, extbytes, i
+#include once "support/utf16.bi"
 
-	dst = cast( ushort ptr, @lex.ctx->buffw )
-	chars = 0
+'' Do not consume the first byte of a character unless the entire pair
+'' will fit. The scanner requests a new buffer as soon as bufflen runs out.
+const LAST_SCALAR_START = LEX_MAXBUFFCHARS - FB_UTF16_PAIR_UNITS
 
-	do while( chars < LEX_MAXBUFFCHARS )
-		if( eof( env.inf.num ) ) then
-			exit do
-		end if
-
-		if( get( #env.inf.num, , src(0) ) <> 0 ) then
-			exit do
-		end if
-
-		extbytes = utf8_trailingTb(src(0))
-
-		c = 0
-		p = @src(0)
-		if( extbytes > 0 ) then
-			if( get( #env.inf.num, , src(1), extbytes ) <> 0 ) then
-				exit do
-			end if
-
-			i = extbytes
-			do
-				c += *p
-				p += 1
-				c shl= UTF8_CONTINUATION_PAYLOAD_BITS
-				i -= 1
-			loop while( i > 0 )
-		end if
-
-		c += *p
-
-		c -= utf8_offsetsTb(extbytes)
-
-		'' create surrogate?
-		if( c > UTF16_MAX_BMP ) then
-			if( chars < LEX_MAXBUFFCHARS-1 ) then
-				*dst = ((c - UTF16_HALFBASE) shr UTF16_HALFSHIFT) + UTF16_SUR_HIGH_START
-				dst += 1
-				chars += 1
-			end if
-
-			c = (c and UTF16_HALFMASK) + UTF16_SUR_LOW_START
-		end if
-
-		*dst = c
-		dst += 1
+private sub hStoreUTF16( byval c as uinteger, byref chars as integer )
+	if( c >= FB_UTF16_FIRST_SUPPLEMENTARY ) then
+		dim as uinteger lead, trail
+		hMakeWstrPair( c, lead, trail )
+		lex.ctx->buffw[chars] = cushort( lead )
 		chars += 1
-	loop
-
-	function = chars
-
-end function
-#endif
-
-'':::::
-#if sizeof(wstring) = 4
-private function hUTF8ToUTF32LE( ) as integer static
-	dim as ubyte src(0 to 6)
-	dim as ubyte ptr p
-	dim as uinteger c
-	dim as ulong ptr dst
-	dim as integer chars, extbytes, i
-
-	dst = cast( ulong ptr, @lex.ctx->buffw )
-	chars = 0
-
-	do while( chars < LEX_MAXBUFFCHARS )
-		if( eof( env.inf.num ) ) then
-			exit do
-		end if
-
-		if( get( #env.inf.num, , src(0) ) <> 0 ) then
-			exit do
-		end if
-
-		extbytes = utf8_trailingTb(src(0))
-
-		c = 0
-		p = @src(0)
-		if( extbytes > 0 ) then
-			if( get( #env.inf.num, , src(1), extbytes ) <> 0 ) then
-				exit do
-			end if
-
-			i = extbytes
-			do
-				c += *p
-				p += 1
-				c shl= UTF8_CONTINUATION_PAYLOAD_BITS
-				i -= 1
-			loop while( i > 0 )
-		end if
-
-		c += *p
-
-		c -= utf8_offsetsTb(extbytes)
-
-		*dst = c
-		dst += 1
-		chars += 1
-	loop
-
-	function = chars
-
-end function
-#endif
-
-'':::::
-#if sizeof(wstring) = 4
-private function hUTF8ToUTF32BE( ) as integer static
-	dim as ulong ptr dst
-	dim as uinteger c
-	dim as integer i, chars
-
-	chars = hUTF8ToUTF32LE( )
-
-	dst = cast( ulong ptr, @lex.ctx->buffw )
-	for i = 1 to chars
-		c = *dst
-		*dst = U32_SWAP( c )
-		dst += 1
-	next
-
-	function = chars
-
-end function
+		c = trail
+	end if
+	lex.ctx->buffw[chars] = cushort( c )
+	chars += 1
+end sub
+#else
+const LAST_SCALAR_START = LEX_MAXBUFFCHARS - 1
 #endif
 
 '':::::
 sub lexReadUTF8( )
-	dim as integer chars
+	dim as ubyte src(0 to ubound( utf8_offsetsTb ))
+	dim as integer chars = 0
+	dim as uinteger bytesread
 
-	#if sizeof(wstring) = 1
-		chars = hUTF8ToChar( )
-	#elseif sizeof(wstring) = 2
-		chars = hUTF8ToUTF16LE( )
-	#else
-		chars = hUTF8ToUTF32LE( )
-	#endif
+	do while( chars <= LAST_SCALAR_START )
+		if( eof( env.inf.num ) ) then exit do
+		if( get( #env.inf.num, , src(0), , bytesread ) <> 0 ) then exit do
+		if( bytesread <> sizeof(ubyte) ) then exit do
+
+		dim as integer extbytes = utf8_trailingTb(src(0))
+		if( extbytes > 0 ) then
+			if( get( #env.inf.num, , src(1), extbytes, bytesread ) <> 0 ) then exit do
+			if( bytesread <> cuint(extbytes) ) then exit do
+		end if
+
+		'' Each continuation byte contributes six bits. The table
+		'' subtracts the accumulated prefix bits for this sequence.
+		dim as uinteger c = src(0)
+		for i as integer = 1 to extbytes
+			c shl= UTF8_CONTINUATION_PAYLOAD_BITS
+			c += src(i)
+		next
+		c -= utf8_offsetsTb(extbytes)
+
+		#if sizeof(wstring) = 1
+			if( c > SINGLE_BYTE_CODEPOINT_MAX ) then c = asc( "?" )
+			lex.ctx->buffw[chars] = cubyte( c )
+			chars += 1
+		#elseif sizeof(wstring) = 2
+			hStoreUTF16( c, chars )
+		#else
+			lex.ctx->buffw[chars] = culng( c )
+			chars += 1
+		#endif
+	loop
 
 	lex.ctx->bufflen = chars
 	lex.ctx->buffptrw = @lex.ctx->buffw
-
 end sub
 
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
@@ -345,6 +195,25 @@ private function hUTF16LEToChar( ) as integer static
 end function
 #endif
 
+#if (not defined(__FB_BIGENDIAN__)) and ((sizeof(wstring) = 2) or (sizeof(wstring) = 4))
+private function hReadNativeWide( ) as integer
+	'' GET on a fixed WSTRING reserves the last code unit for NUL.
+	'' The returned count is in bytes, even for a partial unit at EOF.
+	'' Keep that byte in the physical offset but expose only whole units.
+	const MAX_POSITION = cint((not cuint(0)) shr 1)
+	dim as uinteger bytesread = 0
+	if( get( #env.inf.num, , lex.ctx->buffw, , bytesread ) <> 0 ) then return 0
+	if( (bytesread > LEX_MAXBUFFCHARS * sizeof(wstring)) orelse _
+	    (bytesread > cuint(MAX_POSITION - lex.ctx->filepos)) ) then
+		errReportEx( FB_ERRMSG_FILEACCESSERROR, env.inf.name, -1 )
+		return 0
+	end if
+	lex.ctx->physfilepos = lex.ctx->filepos + cint(bytesread)
+	return cint(bytesread \ sizeof(wstring))
+end function
+#endif
+
+'':::::
 '':::::
 #if sizeof(wstring) = 2
 private function hUTF16LEToUTF16LE( ) as integer static
@@ -373,12 +242,7 @@ private function hUTF16LEToUTF16LE( ) as integer static
 
 	function = chars
 #else
-	if( get( #env.inf.num, , lex.ctx->buffw ) = 0 ) then
-		lex.ctx->physfilepos = seek( env.inf.num )
-		function = cunsg(lex.ctx->physfilepos - lex.ctx->filepos) \ len( ushort )
-	else
-		function = 0
-	end if
+	function = hReadNativeWide( )
 #endif
 
 end function
@@ -655,43 +519,21 @@ end function
 
 '':::::
 #if sizeof(wstring) = 2
-private function hUTF32LEToUTF16LE( ) as integer static
+private function hUTF32ToUTF16( byval swapbytes as integer ) as integer
+	dim as integer chars = 0
 	dim as ulong c
-	dim as ushort ptr dst
-	dim as integer chars
+	dim as uinteger bytesread
 
-	dst = cast( ushort ptr, @lex.ctx->buffw )
-	chars = 0
+	do while( chars <= LAST_SCALAR_START )
+		if( eof( env.inf.num ) ) then exit do
+		if( get( #env.inf.num, , c, , bytesread ) <> 0 ) then exit do
+		if( bytesread <> sizeof(ulong) ) then exit do
 
-	do while( chars < LEX_MAXBUFFCHARS )
-		if( eof( env.inf.num ) ) then
-			exit do
-		end if
-
-		if( get( #env.inf.num, , c ) <> 0 ) then
-			exit do
-		end if
-
-		c = U32_FROM_LE( c )
-
-		'' create surrogate?
-		if( c > UTF16_MAX_BMP ) then
-			if( chars < LEX_MAXBUFFCHARS-1 ) then
-				*dst = ((c - UTF16_HALFBASE) shr UTF16_HALFSHIFT) + UTF16_SUR_HIGH_START
-				dst += 1
-				chars += 1
-			end if
-
-			c = (c and UTF16_HALFMASK) + UTF16_SUR_LOW_START
-		end if
-
-		*dst = c
-		dst += 1
-		chars += 1
+		if( swapbytes ) then c = U32_SWAP( c )
+		hStoreUTF16( c, chars )
 	loop
 
 	function = chars
-
 end function
 #endif
 
@@ -723,12 +565,7 @@ private function hUTF32LEToUTF32LE( ) as integer static
 
 	function = chars
 #else
-	if( get( #env.inf.num, , lex.ctx->buffw ) = 0 ) then
-		lex.ctx->physfilepos = seek( env.inf.num )
-		function = cunsg(lex.ctx->physfilepos - lex.ctx->filepos) \ sizeof( ulong )
-	else
-		function = 0
-	end if
+	function = hReadNativeWide( )
 #endif
 
 end function
@@ -750,7 +587,11 @@ sub lexReadUTF32LE( )
 	#if sizeof(wstring) = 1
 		chars = hUTF32LEToChar( )
 	#elseif sizeof(wstring) = 2
-		chars = hUTF32LEToUTF16LE( )
+		#ifdef __FB_BIGENDIAN__
+			chars = hUTF32ToUTF16( TRUE )
+		#else
+			chars = hUTF32ToUTF16( FALSE )
+		#endif
 	#else
 		chars = hUTF32LEToUTF32LE( )
 	#endif
@@ -787,48 +628,6 @@ private function hUTF32BEToChar( ) as integer static
 
 		if( c > SINGLE_BYTE_CODEPOINT_MAX ) then
 			c = asc( "?" )
-		end if
-
-		*dst = c
-		dst += 1
-		chars += 1
-	loop
-
-	function = chars
-
-end function
-#endif
-
-'':::::
-#if sizeof(wstring) = 2
-private function hUTF32BEToUTF16LE( ) as integer static
-	dim as ulong c
-	dim as ushort ptr dst
-	dim as integer chars
-
-	dst = cast( ushort ptr, @lex.ctx->buffw )
-	chars = 0
-
-	do while( chars < LEX_MAXBUFFCHARS )
-		if( eof( env.inf.num ) ) then
-			exit do
-		end if
-
-		if( get( #env.inf.num, , c ) <> 0 ) then
-			exit do
-		end if
-
-		c = U32_FROM_BE( c )
-
-		'' create surrogate?
-		if( c > UTF16_MAX_BMP ) then
-			if( chars < LEX_MAXBUFFCHARS-1 ) then
-				*dst = ((c - UTF16_HALFBASE) shr UTF16_HALFSHIFT) + UTF16_SUR_HIGH_START
-				dst += 1
-				chars += 1
-			end if
-
-			c = (c and UTF16_HALFMASK) + UTF16_SUR_LOW_START
 		end if
 
 		*dst = c
@@ -886,7 +685,11 @@ sub lexReadUTF32BE( )
 	#if sizeof(wstring) = 1
 		chars = hUTF32BEToChar( )
 	#elseif sizeof(wstring) = 2
-		chars = hUTF32BEToUTF16LE( )
+		#ifdef __FB_BIGENDIAN__
+			chars = hUTF32ToUTF16( FALSE )
+		#else
+			chars = hUTF32ToUTF16( TRUE )
+		#endif
 	#else
 		chars = hUTF32BEToUTF32LE( )
 	#endif

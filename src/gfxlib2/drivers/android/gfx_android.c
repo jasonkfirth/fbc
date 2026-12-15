@@ -20,6 +20,8 @@
 #include <string.h>
 #include <time.h>
 
+#include "gfx_android_joystick_devices.inc"
+
 #define FB_ANDROID_LOG_TAG "FreeBASIC"
 #define FB_ANDROID_CONSOLE_LINES 256
 #define FB_ANDROID_CONSOLE_COLS 256
@@ -78,12 +80,18 @@ typedef struct FB_ANDROID_GAMEPAD_STATE
 {
 	int device_id;
 	int seen;
+	int connected;
 	ssize_t buttons;
 	ssize_t dpad;
 	float axis[8];
 	float left_trigger;
 	float right_trigger;
 } FB_ANDROID_GAMEPAD_STATE;
+
+/*
+	Android device IDs are sparse and can change after unplugging.  Keep public
+	GETXPAD slots separate from those IDs so a removed slot can be reused.
+*/
 
 typedef struct FB_ANDROID_TOUCH_STATE
 {
@@ -1262,6 +1270,15 @@ static float gamepad_clamp_trigger(float value)
 	return value;
 }
 
+static void gamepad_clear_state(FB_ANDROID_GAMEPAD_STATE *pad)
+{
+	pad->buttons = 0;
+	pad->dpad = 0;
+	memset(pad->axis, 0, sizeof(pad->axis));
+	pad->left_trigger = 0.0f;
+	pad->right_trigger = 0.0f;
+}
+
 static FB_ANDROID_GAMEPAD_STATE *gamepad_slot_locked(int device_id, int create)
 {
 	FB_ANDROID_GAMEPAD_STATE *free_slot = NULL;
@@ -1276,21 +1293,91 @@ static FB_ANDROID_GAMEPAD_STATE *gamepad_slot_locked(int device_id, int create)
 		    fb_android.gamepad[i].device_id == device_id)
 			return &fb_android.gamepad[i];
 
-		if (!fb_android.gamepad[i].seen && !free_slot)
+		if (!fb_android.gamepad[i].connected && !free_slot)
 			free_slot = &fb_android.gamepad[i];
 	}
 
 	if (!create || !free_slot)
 		return NULL;
 
-	free_slot->seen = 1;
+	gamepad_clear_state(free_slot);
 	free_slot->device_id = device_id;
-	free_slot->buttons = 0;
-	free_slot->dpad = 0;
-	free_slot->left_trigger = 0.0f;
-	free_slot->right_trigger = 0.0f;
-	memset(free_slot->axis, 0, sizeof(free_slot->axis));
+	free_slot->seen = 1;
+	free_slot->connected = 1;
 	return free_slot;
+}
+
+static pthread_mutex_t gamepad_refresh_mutex = PTHREAD_MUTEX_INITIALIZER;
+static time_t gamepad_last_refresh;
+static int gamepad_refresh_attempted;
+
+static int gamepad_device_is_present(int device_id, const int *device_ids,
+	int device_count)
+{
+	int i;
+
+	for (i = 0; i < device_count; ++i) {
+		if (device_ids[i] == device_id)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static void android_refresh_gamepad_devices(void)
+{
+	int device_ids[FB_ANDROID_GAMEPAD_MAX];
+	int device_count;
+	JavaVM *vm = NULL;
+	time_t now;
+	int i;
+
+	pthread_mutex_lock(&gamepad_refresh_mutex);
+	now = time(NULL);
+	if (now == (time_t)-1) {
+		pthread_mutex_unlock(&gamepad_refresh_mutex);
+		return;
+	}
+	if (gamepad_refresh_attempted &&
+	    (gamepad_last_refresh != (time_t)-1) &&
+	    (now >= gamepad_last_refresh) &&
+	    ((now - gamepad_last_refresh) < 1)) {
+		pthread_mutex_unlock(&gamepad_refresh_mutex);
+		return;
+	}
+	gamepad_refresh_attempted = TRUE;
+	gamepad_last_refresh = now;
+
+	pthread_mutex_lock(&fb_android.mutex);
+	if (fb_android.activity != NULL)
+		vm = fb_android.activity->vm;
+	pthread_mutex_unlock(&fb_android.mutex);
+	if (!fb_android_list_gamepad_devices(vm, device_ids,
+		FB_ANDROID_GAMEPAD_MAX, &device_count)) {
+		pthread_mutex_unlock(&gamepad_refresh_mutex);
+		return;
+	}
+
+	pthread_mutex_lock(&fb_android.mutex);
+	for (i = 0; i < FB_ANDROID_GAMEPAD_MAX; ++i) {
+		FB_ANDROID_GAMEPAD_STATE *pad = &fb_android.gamepad[i];
+
+		if (pad->seen && !gamepad_device_is_present(pad->device_id,
+			device_ids, device_count) && pad->connected) {
+			pad->connected = 0;
+			gamepad_clear_state(pad);
+		}
+	}
+	for (i = 0; i < device_count; ++i) {
+		FB_ANDROID_GAMEPAD_STATE *pad;
+
+		pad = gamepad_slot_locked(device_ids[i], TRUE);
+		if (pad && !pad->connected) {
+			gamepad_clear_state(pad);
+			pad->connected = 1;
+		}
+	}
+	pthread_mutex_unlock(&fb_android.mutex);
+	pthread_mutex_unlock(&gamepad_refresh_mutex);
 }
 
 static ssize_t gamepad_key_button(int32_t keycode)
@@ -3185,10 +3272,11 @@ int fb_hAndroidGetJoystick(int id, ssize_t *buttons,
 
 	if ((id < 0) || (id >= FB_ANDROID_GAMEPAD_MAX))
 		return FALSE;
+	android_refresh_gamepad_devices();
 
 	pthread_mutex_lock(&fb_android.mutex);
 	pad = &fb_android.gamepad[id];
-	if (!pad->seen)
+	if (!pad->seen || !pad->connected)
 	{
 		pthread_mutex_unlock(&fb_android.mutex);
 		return FALSE;
@@ -3227,6 +3315,7 @@ int fb_hAndroidGetXPad(int id, ssize_t *buttons,
 
 	if ((id < 0) || (id >= FB_ANDROID_GAMEPAD_MAX))
 		return XPAD_STATUS_MISSING;
+	android_refresh_gamepad_devices();
 
 	pthread_mutex_lock(&fb_android.mutex);
 	pad = &fb_android.gamepad[id];
@@ -3234,6 +3323,11 @@ int fb_hAndroidGetXPad(int id, ssize_t *buttons,
 	{
 		pthread_mutex_unlock(&fb_android.mutex);
 		return XPAD_STATUS_MISSING;
+	}
+	if (!pad->connected)
+	{
+		pthread_mutex_unlock(&fb_android.mutex);
+		return XPAD_STATUS_DISCONNECTED;
 	}
 
 	if (buttons) {

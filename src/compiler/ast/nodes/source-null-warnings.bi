@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC source diagnostics
 	File: ast/nodes/source-null-warnings.bi
+	Private implementation include for ast-node-proc.bas.
 	Purpose: Warn when an evaluated memory access has a provably null address.
 	Responsibilities: Inspect immediate straight-line pointer assignments, stop at
 	unknown effects or control flow, and distinguish memory access from address use.
@@ -62,7 +63,7 @@ private function hSourceKnownNull(byval n as ASTNODE ptr) as integer
 	if( n->var_.ofs <> 0 ) then return FALSE
 	var sym = n->sym
 	if( sym = NULL orelse symbIsVar(sym) = FALSE ) then return FALSE
-	if( symbIsLocal(sym) = FALSE or symbIsStatic(sym) or symbIsParamVar(sym) or symbIsRef(sym) ) then return FALSE
+	if( symbIsLocal(sym) = FALSE orelse symbIsStatic(sym) orelse symbIsParamVar(sym) orelse symbIsRef(sym) ) then return FALSE
 	if( symbIsShared(sym) or symbIsTemp(sym) ) then return FALSE
 	var previous = ast.proc.curr->r
 	for count as integer = 1 to 64

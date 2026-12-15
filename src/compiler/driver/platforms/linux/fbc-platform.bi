@@ -77,7 +77,7 @@ private function fbcLinuxPlatformAddCCompilerCpuOptions _
 		return TRUE
 	end select
 
-	function = FALSE
+	return FALSE
 end function
 
 function fbcLinuxPlatformArmUsesHardFloatAbi( ) as integer
@@ -145,7 +145,7 @@ private function fbcLinuxPlatformHasLibrary( byval libname as const zstring ptr 
 
 	filename = "lib" + *libname + ".so"
 	found = fbcFindLibFile( strptr( filename ) )
-	function = (len( found ) > 0)
+	return (len( found ) > 0)
 end function
 
 private sub fbcLinuxPlatformAddLibraryIfPresent( byval libname as const zstring ptr )

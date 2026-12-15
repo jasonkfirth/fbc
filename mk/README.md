@@ -290,7 +290,7 @@ Useful high-level targets:
 - `make compiler-smoke`
 - `make compiler-semantic-model-smoke`
 - `make compiler-semantic-model-test`
-- `make compiler-semantic-corpus-test` (the maintained OMA programs)
+- `make compiler-semantic-corpus-test` (requires the OMA runner in `local_build_scripts/`)
 - `make compiler-structure-test`
 - `make compiler-host-policy-test`
 - `make compiler-storage-test`

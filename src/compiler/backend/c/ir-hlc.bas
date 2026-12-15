@@ -2,6 +2,7 @@
 '' -----------------------------------------
 ''
 '' File: backend/c/ir-hlc.bas
+'' Ownership: The emitter owns the output file, section buffers and expression pools until _emitEnd().
 ''
 '' Purpose:
 ''
@@ -127,6 +128,7 @@
 #include once "backend/ir.bi"
 #include once "runtime/rtl.bi"
 #include once "support/containers/flist.bi"
+#include once "support/utf16.bi"
 #include once "lexer/lex.bi"
 #include once "parser/parser.bi"
 #include once "backend/ir-private.bi"
@@ -158,9 +160,40 @@
 '' Note that _emitBegin() is called before parsing has even started,
 '' so the global declarations can't be emitted from there already.
 
-const MAX_SECTIONS = FB_MAXSCOPEDEPTH * 2 + 1
+'' The implicit main starts at scope zero and can still contain the
+'' full nesting limit. Reserve a header/body pair for each such scope
+'' plus separate pairs for the module and the enclosing procedure.
+const SECTIONS_PER_SCOPE = 2
+const FIRST_PROC_HEADER = SECTIONS_PER_SCOPE
+const FIRST_PROC_BODY = FIRST_PROC_HEADER + 1
+const MAX_SECTIONS = (FB_MAXSCOPEDEPTH + 2) * SECTIONS_PER_SCOPE
 const SECTION_BUFFER_INITIAL_CAPACITY = 8192
 const SECTION_TAB_BUFFER_LENGTH = 64
+
+'' The lists grow by blocks. Keep small, per-procedure tables separate from
+'' the expression and statement pools used throughout the translation unit.
+const C_SMALL_LIST_NODES = 8
+const C_LOCAL_LIST_NODES = 16
+const C_POOL_NODES = 32
+const C_PROC_HASH_BUCKETS = 128
+const C_LOCAL_HASH_BUCKETS = 256
+
+'' Address folding must stop before a signed byte offset overflows.
+const C_INT32_MAX as longint = 2147483647LL
+const C_INT32_MIN as longint = -2147483648LL
+const C_INT64_MAX as longint = 9223372036854775807LL
+const C_INT64_MIN as longint = -C_INT64_MAX - 1
+'' Bound recursion through nested casts, members and pointer offsets.
+const C_ADDRESS_DEPTH = 64
+const C_BITS_PER_BYTE = 8
+const C_HEX_DIGITS_PER_BYTE = 2
+const C_INITIALIZER_SEPARATOR = ", "
+
+enum C_GLOBAL_PASS
+	C_GLOBAL_IDLE
+	C_GLOBAL_DECLARE
+	C_GLOBAL_DEFINE
+end enum
 
 type SECTIONENTRY
 	buffer          as ubyte ptr
@@ -333,7 +366,7 @@ type IRHLCCTX
 	assertid                as uinteger '' Unique enum names for pre-C11 layout checks.
 	codeptrid               as uinteger '' Typed representation-transfer temporaries.
 
-	globalvarpass           as integer  '' Global var emitting is done in 2 passes; this allows the callbacks to identify the current pass.
+	globalvarpass           as C_GLOBAL_PASS
 	computedgotoaddress     as integer  '' A real label address or required entry reference has been emitted.
 	computedgotoentry       as integer  '' Only Clang needs an otherwise unreferenced entry address.
 	computedgotodispatch    as integer  '' One target slot and dispatch block per C activation.
@@ -392,7 +425,7 @@ declare sub hCFormatLocalsInit()
 declare sub hCFormatLocalsFinish()
 declare sub hCFormatLocalsClear()
 declare sub hCFormatLocalsInvalidate(byval translations_only as integer = FALSE)
-declare sub hCFormatLocalStore(byval vr as IRVREG ptr, byval value as EXPRNODE ptr)
+declare sub hCFormatLocalStore(byref vr as IRVREG, byval value as EXPRNODE ptr)
 declare sub hCLiteralStorageFinish()
 
 declare sub hCStartupInit()
@@ -444,11 +477,11 @@ declare sub hCStaticArrayInitializers(byval proc as FBSYMBOL ptr)
 #include once "backend/c/c-comparison-folding.bi"
 
 declare sub hBuildStrLit( byref ln as string, byval z as zstring ptr, _
-	byval length as longint, byval paddedlength as longint )
+	byval length as longint )
 
 private sub hAppendCObjectAlias( byref ln as string, byref object_name as string )
 	ln += " __asm__("
-	hBuildStrLit( ln, strptr(object_name), len(object_name) + 1, 0 )
+	hBuildStrLit( ln, strptr(object_name), len(object_name) + 1 )
 	ln += ")"
 end sub
 
@@ -491,17 +524,17 @@ dim shared as const zstring ptr dtypeName(0 to FB_DATATYPES-1) = _
 
 private sub _init( )
 	irhlInit( )
-	listInit( @c_pointer_views, 8, sizeof(CPOINTERVIEW), LIST_FLAGS_CLEAR )
-	listInit(@c_auto_descriptors, 8, sizeof(CAUTODESC), LIST_FLAGS_CLEAR)
-	listInit(@c_scalar_stores, 32, sizeof(CSCALARSTORE), LIST_FLAGS_CLEAR)
-	listInit(@c_scalar_dependencies, 32, sizeof(CSCALARDEPENDENCY), LIST_FLAGS_CLEAR)
-	listInit( @ctx.anonstack, 8, sizeof( FBSYMBOL ptr ), LIST_FLAGS_NOCLEAR )
-	listInit( @ctx.exprnodes, 32, sizeof( EXPRNODE ), LIST_FLAGS_CLEAR )
-	listInit( @ctx.exprcache, 8, sizeof( EXPRCACHENODE ), LIST_FLAGS_NOCLEAR )
-	listInit( @ctx.alignmentviews, 8, sizeof(CALIGNVIEW), LIST_FLAGS_CLEAR )
-	listInit( @ctx.arraycallbacks, 8, sizeof(CARRAYCALLBACK), LIST_FLAGS_CLEAR )
-	listInit( @ctx.threadcallbacks, 8, sizeof(CTHREADCALLBACK), LIST_FLAGS_CLEAR )
-	listInit( @ctx.gfxblenders, 8, sizeof(CGFXBLENDER), LIST_FLAGS_CLEAR )
+	listInit( @c_pointer_views, C_SMALL_LIST_NODES, sizeof(CPOINTERVIEW), LIST_FLAGS_CLEAR )
+	listInit(@c_auto_descriptors, C_SMALL_LIST_NODES, sizeof(CAUTODESC), LIST_FLAGS_CLEAR)
+	listInit(@c_scalar_stores, C_POOL_NODES, sizeof(CSCALARSTORE), LIST_FLAGS_CLEAR)
+	listInit(@c_scalar_dependencies, C_POOL_NODES, sizeof(CSCALARDEPENDENCY), LIST_FLAGS_CLEAR)
+	listInit( @ctx.anonstack, C_SMALL_LIST_NODES, sizeof( FBSYMBOL ptr ), LIST_FLAGS_NOCLEAR )
+	listInit( @ctx.exprnodes, C_POOL_NODES, sizeof( EXPRNODE ), LIST_FLAGS_CLEAR )
+	listInit( @ctx.exprcache, C_SMALL_LIST_NODES, sizeof( EXPRCACHENODE ), LIST_FLAGS_NOCLEAR )
+	listInit( @ctx.alignmentviews, C_SMALL_LIST_NODES, sizeof(CALIGNVIEW), LIST_FLAGS_CLEAR )
+	listInit( @ctx.arraycallbacks, C_SMALL_LIST_NODES, sizeof(CARRAYCALLBACK), LIST_FLAGS_CLEAR )
+	listInit( @ctx.threadcallbacks, C_SMALL_LIST_NODES, sizeof(CTHREADCALLBACK), LIST_FLAGS_CLEAR )
+	listInit( @ctx.gfxblenders, C_SMALL_LIST_NODES, sizeof(CGFXBLENDER), LIST_FLAGS_CLEAR )
 	irSetOption( IR_OPT_FPUIMMEDIATES or IR_OPT_MISSINGOPS )
 
 	if( fbIs64bit( ) ) then
@@ -605,7 +638,7 @@ private sub sectionAppend _
 	'' allocation followed by an out-of-bounds copy.
 	required = e->bufferlen + bytes
 	if( required < e->bufferlen ) then
-		error( 4 )
+		error( FB_RTERROR_OUTOFMEM )
 		exit sub
 	end if
 
@@ -633,7 +666,7 @@ private sub sectionAppend _
 		'' leaking the existing section and copying through NULL on failure.
 		newbuffer = reallocate( e->buffer, newcapacity )
 		if( newbuffer = NULL ) then
-			error( 4 )
+			error( FB_RTERROR_OUTOFMEM )
 			exit sub
 		end if
 
@@ -689,7 +722,7 @@ end sub
 
 private function sectionInsideProc( ) as integer
 	'' 0 and 1 are toplevel, 2+ means inside proc
-	function = (ctx.section >= 2)
+	function = (ctx.section >= FIRST_PROC_HEADER)
 end function
 
 private sub sectionEnd( )
@@ -745,7 +778,7 @@ end sub
 private sub hWriteDeclaration( byref s as string )
 	'' The preceding section is this block's declaration header. Moving only
 	'' storage declarations leaves calls and runtime initialization in order.
-	if( ctx.section >= 3 ) then
+	if( ctx.section >= FIRST_PROC_BODY ) then
 		var section = sectionGosub( ctx.section - 1 )
 		hWriteLine( s )
 		sectionReturn( section )
@@ -1028,6 +1061,10 @@ private sub hAppendCtorAttrib _
 		byval observe as integer = TRUE _
 	)
 
+	if( proc = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	if( hCStartupGrouped(proc) ) then
 		if( in_front = FALSE ) then ln += " "
 		ln += hCStartupAttributeToken(proc)
@@ -1079,6 +1116,10 @@ private function hGetMangledNameForASM _
 		byval underscore_prefix as integer _
 	) as string
 
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return ""
+	end if
 	dim as string mangled
 	dim as string libcname
 	if( irUsesClangCCompiler() ) then
@@ -1113,31 +1154,29 @@ private function hGetMangledNameForASM _
 		end if
 	end if
 
-	function = mangled
+	return mangled
 end function
 
 private function hNeedAbiAlias( byval proc as FBSYMBOL ptr ) as integer
-	function = FALSE
-
+	if( proc = NULL ) then return FALSE
 	if( irUsesClangCCompiler() ) then
 		if( len( irGetBuiltinLibcName( proc ) ) > 0 ) then return TRUE
 	end if
 
 	if( (symbGetMangling(proc) = FB_MANGLING_CDECL) andalso _
 	    ((proc->stats and FB_SYMBSTATS_HASALIAS) <> 0) andalso _
-	    (left(*proc->id.alias, 10) <> "__builtin_") ) then
+	    (left(*proc->id.alias, len("__builtin_")) <> "__builtin_") ) then
 		return TRUE
 	end if
 
 	'' rtlib mangling?  Expect we always need the asm alias
 	if( symbGetMangling( proc ) = FB_MANGLING_RTLIB ) then
-		function = TRUE
-		exit function
+		return TRUE
 	end if
 
 	'' Only on systems where gcc would use the @N suffix
 	if( fbGetCpuFamily( ) <> FB_CPUFAMILY_X86 ) then
-		exit function
+		return FALSE
 	end if
 
 	select case( env.clopt.target )
@@ -1145,18 +1184,18 @@ private function hNeedAbiAlias( byval proc as FBSYMBOL ptr ) as integer
 	     FB_COMPTARGET_XBOX
 
 		if( symbGetProcMode( proc ) = FB_FUNCMODE_FASTCALL ) then
-			exit function
+			return FALSE
 		end if
 
 	case else
-		exit function
+		return FALSE
 	end select
 
 	select case( symbGetProcMode( proc ) )
 	'' stdcallms/pascal must be emitted as stdcall and need the alias to
 	'' avoid the @N suffix.
 	case FB_FUNCMODE_STDCALL_MS, FB_FUNCMODE_PASCAL
-		function = TRUE
+		return TRUE
 
 	'' For stdcall with @N suffix, if the function has a hidden UDT result
 	'' pointer parameter, or UDT's passed byval, we need the alias to get
@@ -1165,9 +1204,9 @@ private function hNeedAbiAlias( byval proc as FBSYMBOL ptr ) as integer
 	'' or byval UDTs).  It should be safe to always generate the alias
 	'' ourselves since we already must control for the special cases.
 	case FB_FUNCMODE_STDCALL
-		function = TRUE
+		return TRUE
 	case else
-		'' Other conventions do not need a separately emitted alias.
+		return FALSE
 	end select
 end function
 
@@ -1232,14 +1271,14 @@ private function hEmitLibcSizeParam _
 		function = (param_index = 0)
 
 	case "calloc"
-		function = (param_index = 0) or (param_index = 1)
+		function = (param_index = 0) orelse (param_index = 1)
 
 	case "realloc"
 		function = (param_index = 1)
 
 	case "fread", "fwrite"
 		'' Both item width and item count use C size_t.
-		function = (param_index = 1) or (param_index = 2)
+		function = (param_index = 1) orelse (param_index = 2)
 
 	case "memset", "memcpy", "memmove"
 		function = (param_index = 2)
@@ -1349,6 +1388,10 @@ private function hGetProcObjectName _
 		byval proc as FBSYMBOL ptr, _
 		byref identifier as const string _
 	) as string
+	if( proc = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return ""
+	end if
 	dim as string object_name
 	if( hNeedAbiAlias(proc) ) then
 		object_name = hGetMangledNameForASM(proc, TRUE)
@@ -1365,7 +1408,8 @@ private function hGetProcObjectName _
 		if( fastcall_target ) then
 			if( symbProcReturnsOnStack(proc) ) then bytes = env.pointersize
 			dim as integer count = 0, dtype = 0
-			dim as FBSYMBOL ptr subtype = NULL, param = symbGetProcHeadParam(proc)
+			dim as FBSYMBOL ptr subtype = NULL
+			dim as FBSYMBOL ptr param = symbGetProcHeadParam(proc)
 			do while( param <> NULL )
 				count += 1
 				if( count > symbGetProcParams(proc) ) then
@@ -1379,12 +1423,13 @@ private function hGetProcObjectName _
 				end if
 				symbGetRealParamDtype(param, dtype, subtype)
 				dim as longint length = symbCalcLen(dtype, subtype)
-				if( (length <= 0) or (length > &h7fffffff) ) then
+				if( (length <= 0) orelse (length > C_INT32_MAX) ) then
 					fbSemanticLinkFail( )
 					return ""
 				end if
 				'' Win32 C argument slots are rounded up to four bytes.
-				bytes += ((length + 3) \ 4) * 4
+				const SLOT_BYTES = 4
+				bytes += ((length + SLOT_BYTES - 1) \ SLOT_BYTES) * SLOT_BYTES
 				param = param->next
 			loop
 		end if
@@ -1400,7 +1445,7 @@ end function
 private sub hObserveProcObjectName( byval proc as FBSYMBOL ptr, byref identifier as const string )
 	if( (fbSemanticLinkProcedureObjectNeeded(proc) = FALSE) and _
 	    (fbSemanticModelObjectNameNeeded(proc) = FALSE) ) then exit sub
-	if( (left(identifier, 10) = "__builtin_") and (hNeedAbiAlias(proc) = FALSE) ) then
+	if( (left(identifier, len("__builtin_")) = "__builtin_") and (hNeedAbiAlias(proc) = FALSE) ) then
 		'' The C compiler can inline or rewrite a builtin. Its identifier is
 		'' not evidence of an object symbol with that spelling.
 		fbSemanticModelEmissionName(proc, "object", "", "unavailable", "backend-intrinsic")
@@ -1412,6 +1457,7 @@ private sub hObserveProcObjectName( byval proc as FBSYMBOL ptr, byref identifier
 end sub
 
 private function hProcDoesNotReturn( byval proc as FBSYMBOL ptr ) as integer
+	if( proc = NULL ) then return FALSE
 	if( symbGetProcIsNoReturn( proc ) ) then return TRUE
 	if( symbGetIsRTL( proc ) andalso (*symbGetMangledName( proc ) = FB_RTL_END) ) then
 		'' END, SYSTEM and STOP share the runtime's terminating exit() path.
@@ -1497,6 +1543,31 @@ private function hEmitProcHeader _
 	dim as string semantic_result, semantic_convention, semantic_role
 	dim as integer deferred_prototype = ((options and EMITPROC_ISPROTO) <> 0)
 
+	'' Validate the hidden result before opening a signature or entering
+	'' prototype mode. A failed lookup must leave both states untouched.
+	if( proc = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return ""
+	end if
+	dim as integer cabi_clongdouble_result = _
+		hUsesCLongDoubleCABI( proc ) andalso _
+		hIsCLongDoubleType( symbGetProcRealType( proc ), _
+		                     symbGetProcRealSubtype( proc ) )
+	var has_hidden_result = symbProcReturnsOnStack( proc ) andalso (cabi_clongdouble_result = FALSE)
+	dim as FBSYMBOL ptr hidden = NULL
+	if( has_hidden_result ) then
+		'' Prototypes carry the return subtype. Definitions have a result variable.
+		if( deferred_prototype ) then
+			hidden = symbGetSubType( proc )
+		elseif( proc->proc.ext <> NULL ) then
+			hidden = proc->proc.ext->res
+		end if
+		if( hidden = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, "missing hidden result parameter" )
+			return ""
+		end if
+	end if
+
 	'' A prototype needs record identity and pointer alignment, not its fields.
 	'' Keep its aliases separate from later completed-record access aliases.
 	if( deferred_prototype ) then c_pointer_prototypes += 1
@@ -1510,17 +1581,13 @@ private function hEmitProcHeader _
 	if( (options and EMITPROC_ISPROCPTR) = 0 ) then
 		'' Naked bodies are defined in file-scope ASM, outside C's static
 		'' definition rules. Their prototype must describe that native entry.
-		if( (symbIsPrivate(proc) andalso (symbIsNaked(proc) = FALSE)) or readonly_variant <> NULL ) then
+		if( (symbIsPrivate(proc) andalso (symbIsNaked(proc) = FALSE)) orelse readonly_variant <> NULL ) then
 			ln += "static "
 		end if
 	end if
 
 	'' Function result type (is 'void' for subs)
 	mangled = *symbGetMangledName( proc )
-	dim as integer cabi_clongdouble_result = _
-		hUsesCLongDoubleCABI( proc ) andalso _
-		hIsCLongDoubleType( symbGetProcRealType( proc ), _
-		                     symbGetProcRealSubtype( proc ) )
 	if( cabi_clongdouble_result ) then
 		semantic_result = "long double"
 	elseif( hEmitLibcSizeResult( mangled ) ) then
@@ -1616,19 +1683,10 @@ private function hEmitProcHeader _
 	ln += "( "
 
 	'' If returning a struct, there's an extra parameter
-	dim as FBSYMBOL ptr hidden = NULL
-	if( symbProcReturnsOnStack( proc ) andalso (cabi_clongdouble_result = FALSE) ) then
-		dim as integer semantic_hidden_dtype
-		dim as FBSYMBOL ptr semantic_hidden_subtype
-		if( options and EMITPROC_ISPROTO ) then
-			hidden = symbGetSubType( proc )
-			semantic_hidden_dtype = typeAddrOf( symbGetType( hidden ) )
-			semantic_hidden_subtype = hidden
-		else
-			hidden = proc->proc.ext->res
-			semantic_hidden_dtype = typeAddrOf( symbGetType( hidden ) )
-			semantic_hidden_subtype = symbGetSubtype( hidden )
-		end if
+	if( hidden <> NULL ) then
+		dim as FBSYMBOL ptr semantic_hidden_subtype = hidden
+		if( deferred_prototype = FALSE ) then semantic_hidden_subtype = symbGetSubtype( hidden )
+		dim as integer semantic_hidden_dtype = typeAddrOf( symbGetType( hidden ) )
 		dim as string semantic_hidden = hEmitType(semantic_hidden_dtype, semantic_hidden_subtype)
 		ln += semantic_hidden
 		fbSemanticModelBackendAbiParameter(semantic_signature, NULL, 0, 1, "hidden-result", semantic_hidden, _
@@ -1645,7 +1703,7 @@ private function hEmitProcHeader _
 	dim as DZSTRING params
 	DZstrZero( params )
 
-	if( (hidden = NULL) and (param = NULL) ) then
+	if( (has_hidden_result = FALSE) andalso (param = NULL) ) then
 		ln += "void"
 	end if
 
@@ -1697,14 +1755,14 @@ private function hEmitProcHeader _
 				end if
 				DZstrConcatAssign( params, semantic_parameter )
 				dim as string semantic_kind = "value"
-				if( (dtype <> semantic_original_dtype) or (subtype <> semantic_original_subtype) ) then semantic_kind = "libc-adjusted"
+				if( (dtype <> semantic_original_dtype) orelse (subtype <> semantic_original_subtype) ) then semantic_kind = "libc-adjusted"
 				fbSemanticModelBackendAbiParameter(semantic_signature, param, 0, 1, semantic_kind, semantic_parameter, dtype, subtype)
 			end if
 
 			if( (options and EMITPROC_ISPROTO) = 0 ) then
 				var parameter_identifier = hCNativeParameterName(proc, param, dtype, subtype)
 				DZstrConcatAssign( params, " " + parameter_identifier )
-				if( options = 0 andalso readonly_variant = NULL ) then hCAbiParameter(abi_first, abi_last, param, len(*params.data))
+				if( options = 0 andalso readonly_variant = NULL ) then hCAbiParameter(abi_first, abi_last, param, cuint(len(*params.data)))
 			end if
 		end if
 
@@ -1715,7 +1773,7 @@ private function hEmitProcHeader _
 		end if
 	wend
 
-	abi_prefix = len(ln)
+	abi_prefix = cuint(len(ln))
 	if( params.data <> NULL ) then
 		ln += *params.data
 	end if
@@ -1725,7 +1783,7 @@ private function hEmitProcHeader _
 	if( (options and EMITPROC_ISPROCPTR) = 0 andalso readonly_variant = NULL andalso _
 	    builtin_address_id = NULL ) then hObserveProcObjectName(proc, mangled)
 
-	if( ((options and EMITPROC_ISPROCPTR) = 0) and _
+	if( ((options and EMITPROC_ISPROCPTR) = 0) andalso _
 	    ((options and EMITPROC_ISPROTO) <> 0)        ) then
 		'' Add asm("mangledname") alias if needed.
 		'' asm() can only be be used on prototypes.
@@ -1753,7 +1811,7 @@ private function hEmitProcHeader _
 		fbSemanticModelBackendAbiEnd(semantic_signature, ln)
 	end if
 	if( deferred_prototype ) then c_pointer_prototypes -= 1
-	function = ln
+	return ln
 end function
 
 private function hCReadOnlyCallee(byval proc as FBSYMBOL ptr) as CREADONLYPROC ptr
@@ -1782,27 +1840,33 @@ end function
 
 
 private function hGetUdtTag( byval sym as FBSYMBOL ptr ) as string
+	if( sym = NULL ) then return ""
 	if( symbIsStruct( sym ) ) then
 		if( symbGetUDTIsUnion( sym ) ) then
-			function = "union "
+			return "union "
 		else
-			function = "struct "
+			return "struct "
 		end if
 	end if
+	return ""
 end function
 
 private function hGetUdtId( byval sym as FBSYMBOL ptr ) as string
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return ""
+	end if
 	dim as string id
 	dim as zstring ptr mangled
 
 	if( typeGetMangleDt( symbGetFullType( sym ) ) = FB_DATATYPE_VA_LIST ) then
 		'' gcc's __builtin_va_list needs an exact name
 		select case symbGetValistType( symbGetFullType( sym ), symbGetSubtype( sym ) )
-		case FB_CVA_LIST_BUILTIN_C_STD, FB_CVA_LIST_BUILTIN_PPC, _
+		case FB_CVA_LIST_BUILTIN_C_STD, _
+		     FB_CVA_LIST_BUILTIN_PPC, _
 		     FB_CVA_LIST_BUILTIN_AARCH64, FB_CVA_LIST_BUILTIN_ARM, _
 		     FB_CVA_LIST_BUILTIN_S390X
-				function = *sym->id.alias
-				exit function
+			return *sym->id.alias
 		end select
 	end if
 
@@ -1813,15 +1877,15 @@ private function hGetUdtId( byval sym as FBSYMBOL ptr ) as string
 	id = "fb_type_"
 	mangled = symbGetMangledName( sym )
 	for i as integer = 0 to len( *mangled ) - 1
-		dim as ubyte ch = cubyte( (*mangled)[i] )
+		dim as ubyte ch = (*mangled)[i]
 		select case ch
 		case asc( "A" ) to asc( "Z" ), asc( "a" ) to asc( "z" ), asc( "0" ) to asc( "9" )
 			id += chr( ch )
 		case else
-			id += "_" + hex( ch, 2 )
+			id += "_" + hex( ch, C_HEX_DIGITS_PER_BYTE )
 		end select
 	next
-	function = id
+	return id
 end function
 
 private function hGetUdtName( byval sym as FBSYMBOL ptr ) as string
@@ -1860,10 +1924,10 @@ private sub hEmitUDT( byval s as FBSYMBOL ptr, byval is_ptr as integer )
 		'' sections. Map the old scope to its declaration section so a local
 		'' record is complete before its hoisted variables. Clamp to the
 		'' current scope when static locals need a child type in their parent.
-		if( ctx.section >= 2 ) then
-			var current_scope_section = (ctx.section \ 2) + 1
+		if( sectionInsideProc( ) ) then
+			var current_scope_section = (ctx.section \ SECTIONS_PER_SCOPE) + 1
 			if( section > current_scope_section ) then section = current_scope_section
-			if( section >= 2 ) then section = (section - 1) * 2
+			if( section >= SECTIONS_PER_SCOPE ) then section = (section - 1) * SECTIONS_PER_SCOPE
 		elseif( section > ctx.section ) then
 			section = ctx.section
 		end if
@@ -1925,13 +1989,17 @@ end sub
 
 '' Returns "[N]" (N = array size) if the symbol is an array or a fixlen string.
 private function hEmitArrayDecl( byval sym as FBSYMBOL ptr ) as string
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return ""
+	end if
 	dim as string s
 	dim as DZSTRING dimensions
 	DZstrZero( dimensions )
 
 	'' even dllimport'ed arrays are emitted as pointers, not arrays
 	if( symbIsImport( sym ) ) then
-		exit function
+		return ""
 	end if
 
 	'' Emit all array dimensions individually
@@ -1968,7 +2036,7 @@ private function hEmitArrayDecl( byval sym as FBSYMBOL ptr ) as string
 		end if
 	end if
 
-	function = s
+	return s
 end function
 
 #include once "backend/c/c-overaligned-locals.bi"
@@ -1980,6 +2048,10 @@ private sub hEmitVarDecl _
 		byval varini as zstring ptr _
 	)
 
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	if( hCStaticCodeFind(sym) <> NULL ) then
 		fbSemanticModelEmissionName(sym, "object", "", "none", "c-constant-static-value")
 		exit sub
@@ -1994,7 +2066,7 @@ private sub hEmitVarDecl _
 			'' External tables need only an address, so their record can stay incomplete.
 			hWriteDeclaration( "struct " + vtabletag + ";" )
 		else
-			if( (ctx.varinisym <> sym) or (varini = NULL) or _
+			if( (ctx.varinisym <> sym) orelse (varini = NULL) orelse _
 			    (ctx.vtableelements <> symbGetArrayElements(sym)) ) then
 				errReportEx( FB_ERRMSG_INTERNAL, "invalid C virtual table initializer" )
 				exit sub
@@ -2134,7 +2206,7 @@ private sub hEmitVarDecl _
 		end if
 		if( len(directive) > 0 ) then
 			ln += " __asm__("
-			hBuildStrLit( ln, strptr(directive), len(directive) + 1, 0 )
+			hBuildStrLit( ln, strptr(directive), len(directive) + 1 )
 			ln += ");"
 		end if
 	end if
@@ -2280,8 +2352,12 @@ end sub
 #include once "backend/c/c-static-array-storage.bi"
 
 private sub hMaybeEmitLocalVar( byval sym as FBSYMBOL ptr )
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	assert( symbIsLocal( sym ) )
-	if( errorhelper or hCErrCapture( sym ) >= 0 ) then exit sub
+	if( errorhelper orelse hCErrCapture( sym ) >= 0 ) then exit sub
 
 	'' Fake dynamic array symbol? Descriptor will be emitted instead
 	if( symbGetIsDynamic( sym ) ) then
@@ -2419,6 +2495,10 @@ private sub hAllocGlobalVar( byval sym as FBSYMBOL ptr )
 end sub
 
 private sub hMaybeEmitGlobalVar( byval sym as FBSYMBOL ptr )
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	assert( symbIsLocal( sym ) = FALSE )
 
 	'' String literals? Emitted inline instead of as global vars
@@ -2444,7 +2524,7 @@ private sub hMaybeEmitGlobalVar( byval sym as FBSYMBOL ptr )
 	if( storage <> NULL ) then c_leaf_current = storage->leaf
 
 	select case( ctx.globalvarpass )
-	case 1
+	case C_GLOBAL_DECLARE
 		if( symbGetAttrib( sym ) and (FB_SYMBATTRIB_COMMON or FB_SYMBATTRIB_PUBLIC or FB_SYMBATTRIB_EXTERN) ) then
 			'' Emit externs as prototypes only for now;
 			'' their initializers may reference other not-yet-emitted globals
@@ -2454,7 +2534,7 @@ private sub hMaybeEmitGlobalVar( byval sym as FBSYMBOL ptr )
 			hAllocGlobalVar( sym )
 		end if
 
-	case 2
+	case C_GLOBAL_DEFINE
 		'' Emit allocated externs
 		if( symbGetAttrib( sym ) and (FB_SYMBATTRIB_COMMON or FB_SYMBATTRIB_PUBLIC) ) then
 			hAllocGlobalVar( sym )
@@ -2473,6 +2553,10 @@ private sub hMaybeEmitGlobalVarExceptDataStmt( byval sym as FBSYMBOL ptr )
 end sub
 
 private sub hMaybeEmitProcProto( byval s as FBSYMBOL ptr )
+	if( s = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as integer section = any
 
 	'' A private parsed body can be discarded during AST flushing. Its
@@ -2566,7 +2650,7 @@ private function hFindParentAnonAlreadyOnStack _
 		parent = parent->parent
 	loop while( parent )
 
-	function = NULL
+	return NULL
 end function
 
 private sub hPushAnonParents _
@@ -2615,7 +2699,7 @@ private function hFieldNeedsRuntimeAlignment _
 		return TRUE
 	end if
 
-	function = FALSE
+	return FALSE
 end function
 
 declare function hCExplicitRecordLayout( byval udt as FBSYMBOL ptr ) as integer
@@ -2632,7 +2716,7 @@ private function hCRecordAlignment( byval udt as FBSYMBOL ptr ) as integer
 	var fld = symbUdtGetFirstField( udt )
 	while( fld <> NULL )
 		if( fld->var_.align > alignment andalso _
-		    ((packing <= 0) orelse (fld->var_.align <= packing)) ) then
+		    ((packing = 0) orelse (fld->var_.align <= packing)) ) then
 			alignment = fld->var_.align
 		end if
 		if( hFieldNeedsRuntimeAlignment( fld ) ) then
@@ -2647,6 +2731,10 @@ end function
 
 private sub hEmitCRecordField _
 	( byval fld as FBSYMBOL ptr, byval align as integer, byval explicitlayout as integer )
+	if( fld = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as integer skip = FALSE, dtype = any
 	dim as integer field_typealign = any, naturalalign = any, effectivealign = any
 	dim as FBSYMBOL ptr subtype = any
@@ -2671,9 +2759,9 @@ private sub hEmitCRecordField _
 	'' GCC on s390x gives __int128 an eight-byte ABI alignment, while
 	'' FreeBASIC's 128-bit integer layout uses sixteen-byte alignment.
 	'' Raise the C field alignment so generated records keep FB offsets.
-	if( typeGetDtOnly(dtype) = FB_DATATYPE_INTEGER128 or _
+	if( typeGetDtOnly(dtype) = FB_DATATYPE_INTEGER128 orelse _
 	    typeGetDtOnly(dtype) = FB_DATATYPE_UINTEGER128 ) then
-		if( typeCalcNaturalAlign(dtype, subtype) > 8 ) then
+		if( typeCalcNaturalAlign(dtype, subtype) > sizeof(longint) ) then
 			DZstrConcatAssign( ln, " __attribute__((aligned(" + _
 				str(typeCalcNaturalAlign(dtype, subtype)) + ")))" )
 		end if
@@ -2723,7 +2811,7 @@ private sub hEmitCRecordField _
 		'' that are already packed to the same alignment,
 		'' gcc would show a warning in that case.
 		if( typeGet( dtype ) = FB_DATATYPE_STRUCT ) then
-			var fieldudtalign = symbGetUDTAlign( subtype )
+			dim as integer fieldudtalign = symbGetUDTAlign( subtype )
 			if( fieldudtalign > 0 ) then
 				fieldudtalign = hCRecordAlignment( subtype )
 				skip or= (align >= fieldudtalign)
@@ -2743,14 +2831,14 @@ private sub hEmitCRecordField _
 	if( explicitlayout = FALSE andalso (align <= 0 orelse skip) andalso _
 	    (field_typealign = 0) ) then
 		if( typeGet( dtype ) = FB_DATATYPE_STRUCT ) then
-			var effectivealign = typeCalcNaturalAlign( dtype, subtype )
-			if ( align > 0 andalso align < effectivealign ) then
-				effectivealign = align
+			var nestedalign = typeCalcNaturalAlign( dtype, subtype )
+			if ( align > 0 andalso align < nestedalign ) then
+				nestedalign = align
 			end if
 			var fieldudtalign = symbGetUDTAlign( subtype )
-			if( fieldudtalign > 0 andalso effectivealign > fieldudtalign ) then
+			if( fieldudtalign > 0 andalso nestedalign > fieldudtalign ) then
 				DZstrConcatAssign( ln, _
-					" __attribute__((aligned(" + str( effectivealign ) + ")))" )
+					" __attribute__((aligned(" + str( nestedalign ) + ")))" )
 			end if
 		end if
 	end if
@@ -2811,6 +2899,10 @@ private sub hEmitStructWithFields( byval s as FBSYMBOL ptr )
 end sub
 
 private sub hEmitStruct( byval s as FBSYMBOL ptr, byval is_ptr as integer )
+	if( s = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as integer emit_fields = any, naturalcalignment = 1
 	dim as string ln
 
@@ -2907,7 +2999,7 @@ private sub hEmitStruct( byval s as FBSYMBOL ptr, byval is_ptr as integer )
 			hWriteLine( "union {", TRUE )
 			sectionIndent( )
 			hWriteLine( body_declaration & ";", TRUE )
-			hWriteLine( "uint" & str( body_alignment * 8 ) & " fb_c_struct_align;", TRUE )
+			hWriteLine( "uint" & str( body_alignment * C_BITS_PER_BYTE ) & " fb_c_struct_align;", TRUE )
 			sectionUnindent( )
 			body_declaration = "}"
 		elseif( (env.clopt.target <> FB_COMPTARGET_RISCOS) andalso _
@@ -2958,9 +3050,9 @@ private sub hWriteX86F2I _
 	dim as string rtype_suffix, ptype_suffix
 	if( env.clopt.asmsyntax = FB_ASMSYNTAX_ATT ) then
 		select case( typeGetSize( rtype ) )
-		case 4
+		case sizeof( long )
 			rtype_suffix = "l"
-		case 8
+		case sizeof( longint )
 			rtype_suffix = "q"
 		end select
 		if( ptype = FB_DATATYPE_SINGLE ) then
@@ -2970,9 +3062,9 @@ private sub hWriteX86F2I _
 		end if
 	else
 		select case( typeGetSize( rtype ) )
-		case 4
+		case sizeof( long )
 			rtype_suffix = " dword ptr"
-		case 8
+		case sizeof( longint )
 			rtype_suffix = " qword ptr"
 		end select
 		if( ptype = FB_DATATYPE_SINGLE ) then
@@ -3062,7 +3154,7 @@ private sub hWriteGenericF2I _
 		hWriteLine( "{", TRUE )
 		sectionIndent( )
 			hWriteLine( hEmitType( ptype, NULL ) + " rounded = __builtin_" + callname + "( value );", TRUE )
-			if( (rtype = FB_DATATYPE_INTEGER128) or (rtype = FB_DATATYPE_UINTEGER128) ) then
+			if( (rtype = FB_DATATYPE_INTEGER128) orelse (rtype = FB_DATATYPE_UINTEGER128) ) then
 				'' A native C cast is defined only when the rounded value fits.
 				'' Reject invalid inputs as the runtime fallback does. Compare in
 				'' double precision because 2^128 cannot be represented in SINGLE.
@@ -3176,7 +3268,7 @@ private function _emitBegin( ) as integer
 	ctx.assertid = 0
 	ctx.codeptrid = 0
 	ctx.varinisym = NULL
-	ctx.globalvarpass = 0
+	ctx.globalvarpass = C_GLOBAL_IDLE
 	hUpdateCurrentFileName( env.inf.name )
 
 	'' header
@@ -3194,7 +3286,7 @@ private function _emitBegin( ) as integer
 	hWriteLine( "typedef unsigned int       uint32;", TRUE )
 	hWriteLine( "typedef   signed long long  int64;", TRUE )
 	hWriteLine( "typedef unsigned long long uint64;", TRUE )
-	if( fbGetBits( ) = 32 ) then
+	if( fbIs64bit( ) = FALSE ) then
 		'' Use the shared two-word runtime representation instead of relying on
 		'' native __int128 support. Match target layout, including the smaller
 		'' alignment required by Windows CE and classic m68k object formats.
@@ -3221,7 +3313,7 @@ private function _emitBegin( ) as integer
 	'' body
 	sectionBegin( )
 
-	function = TRUE
+	return TRUE
 end function
 
 private sub hWriteFloatEqual( byref suffix as string, byval dtype as integer )
@@ -3347,11 +3439,11 @@ private sub _emitEnd( )
 	''
 
 	hCGlobalStoragePrepare()
-	ctx.globalvarpass = 1
+	ctx.globalvarpass = C_GLOBAL_DECLARE
 	symbForEachGlobal( FB_SYMBCLASS_VAR, @hMaybeEmitGlobalVarExceptDataStmt )
 	irForEachDataStmt( @hMaybeEmitGlobalVar )
 
-	ctx.globalvarpass = 2
+	ctx.globalvarpass = C_GLOBAL_DEFINE
 	symbForEachGlobal( FB_SYMBCLASS_VAR, @hMaybeEmitGlobalVarExceptDataStmt )
 	irForEachDataStmt( @hMaybeEmitGlobalVar )
 
@@ -3573,7 +3665,7 @@ private function hEmitType _
 
 	select case as const( typeGetDtOnly( dtype ) )
 	case FB_DATATYPE_INTEGER128, FB_DATATYPE_UINTEGER128
-		if( fbGetBits( ) = 32 ) then
+		if( fbIs64bit( ) = FALSE ) then
 			s = "FB_INT128"
 		else
 			s = *dtypeName(typeGetDtOnly( dtype ))
@@ -3625,13 +3717,13 @@ private function hEmitType _
 
 	if( ptrcount > 0 ) then
 		var declsection = 0
-		var useviews = (c_pointer_raw_types = 0) and (typeGetDtOnly(dtype) <> FB_DATATYPE_VA_LIST)
+		var useviews = (c_pointer_raw_types = 0) andalso (typeGetDtOnly(dtype) <> FB_DATATYPE_VA_LIST)
 		if( useviews ) then declsection = hCPointerViewSection(dtype, subtype)
 		for i as integer = ptrcount - 1 to 0 step -1
 			if( useviews ) then
 				'' Each extra indirection addresses a pointer-sized object too.
 				'' Keep its real pointed-to type and all intervening const levels.
-				var needsview = (i < ptrcount - 1) or (typeGetDtOnly(dtype) = FB_DATATYPE_FUNCTION)
+				var needsview = (i < ptrcount - 1) orelse (typeGetDtOnly(dtype) = FB_DATATYPE_FUNCTION)
 				if( needsview = FALSE ) then
 					needsview = (typeGetDtOnly(dtype) <> FB_DATATYPE_VOID) and (s <> "void") and (s <> "const void")
 					if( typeGetSize(typeGetDtOnly(dtype)) = 1 ) then needsview = FALSE
@@ -3685,6 +3777,7 @@ private sub exprFreeNode( byval n as EXPRNODE ptr )
 end sub
 
 private sub exprFreeTree( byval n as EXPRNODE ptr )
+	if( n = NULL ) then exit sub
 	if( n->l ) then
 		exprFreeTree( n->l )
 	end if
@@ -3719,7 +3812,7 @@ private function exprNewIMMi _
 
 	'' Integer literals can only be emitted as either 32bit int or 64bit long long,
 	'' if other types are needed, an exprNewCAST() should be done afterwards.
-	if( typeGetSize( dtype ) = 8 ) then
+	if( typeGetSize( dtype ) = sizeof( longint ) ) then
 		dtype = iif( typeIsSigned( dtype ), FB_DATATYPE_LONGINT, FB_DATATYPE_ULONGINT )
 	else
 		dtype = iif( typeIsSigned( dtype ), FB_DATATYPE_LONG, FB_DATATYPE_ULONG )
@@ -3747,6 +3840,7 @@ end function
 
 private function symbIsCArray( byval sym as FBSYMBOL ptr ) as integer
 	'' No bydesc/byref, those are emitted as pointers...
+	if( sym = NULL ) then return FALSE
 	if( symbIsRef( sym ) or symbIsParamVarBydescOrByref( sym ) or symbIsImport( sym ) ) then
 		return FALSE
 	end if
@@ -3800,9 +3894,9 @@ private function exprNewCAST _
 	'' both booleans or none). Keep C ABI types with distinct spellings because
 	'' varargs and formatting distinguish CLong from LongInt. C char is distinct
 	'' from BASIC's unsigned character value because plain char is target-specific.
-	if( (typeGetSizeType( l->dtype ) = typeGetSizeType( dtype )) and _
-	    (not typeIsPtr( l->dtype )) and (not typeIsPtr( dtype )) and _
-	    (typeGetMangleDt( l->dtype ) = typeGetMangleDt( dtype )) and _
+	if( (typeGetSizeType( l->dtype ) = typeGetSizeType( dtype )) andalso _
+	    (not typeIsPtr( l->dtype )) andalso (not typeIsPtr( dtype )) andalso _
+	    (typeGetMangleDt( l->dtype ) = typeGetMangleDt( dtype )) andalso _
 	    ((typeGetDtAndPtrOnly(l->dtype) = FB_DATATYPE_CHAR) = _
 	     (typeGetDtAndPtrOnly(dtype) = FB_DATATYPE_CHAR)) ) then
 		return l
@@ -3836,7 +3930,7 @@ private function exprNewCAST _
 	    typeGetSize(dtype) = env.pointersize andalso typeGetSize(l->dtype) = env.pointersize ) then
 		n->virtual_origin = l->virtual_origin
 	end if
-	function = n
+	return n
 end function
 
 private function exprNewValueCAST _
@@ -3878,6 +3972,10 @@ private function exprNewMACRO _
 end function
 
 private function exprNewSYM( byval sym as FBSYMBOL ptr ) as EXPRNODE ptr
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return exprNewIMMi( 0 )
+	end if
 	dim as EXPRNODE ptr n = any
 	dim as integer dtype = any
 	dim as FBSYMBOL ptr subtype = any
@@ -3886,7 +3984,10 @@ private function exprNewSYM( byval sym as FBSYMBOL ptr ) as EXPRNODE ptr
 	'' since that's what it will be emitted as.
 	if( symbIsVar( sym ) and symbIsDynamic( sym ) ) then
 		sym = sym->var_.array.desc
-		assert( sym )
+		if( sym = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, "missing C array descriptor" )
+			return exprNewIMMi( 0 )
+		end if
 	end if
 
 	if( symbIsLabel( sym ) ) then
@@ -3936,7 +4037,7 @@ private function exprNewSYM( byval sym as FBSYMBOL ptr ) as EXPRNODE ptr
 		n->sym = sym
 	end if
 
-	function = n
+	return n
 end function
 
 #include once "backend/c/c-pointer-arithmetic.bi"
@@ -3971,19 +4072,19 @@ private function typeCBop _
 	b = typeGet( b )
 
 	'' Float types take precedence (?)
-	if( (a = FB_DATATYPE_DOUBLE) or (b = FB_DATATYPE_DOUBLE) ) then
+	if( (a = FB_DATATYPE_DOUBLE) orelse (b = FB_DATATYPE_DOUBLE) ) then
 		return FB_DATATYPE_DOUBLE
 	end if
-	if( (a = FB_DATATYPE_SINGLE) or (b = FB_DATATYPE_SINGLE) ) then
+	if( (a = FB_DATATYPE_SINGLE) orelse (b = FB_DATATYPE_SINGLE) ) then
 		return FB_DATATYPE_SINGLE
 	end if
 
 	'' Promote 8bit/16bit types to 32bit,
 	'' and normalize 32bit types to FB_DATATYPE_LONG
-	if( typeGetSize( a ) <= 4 ) then
+	if( typeGetSize( a ) <= sizeof( long ) ) then
 		a = iif( typeIsSigned( a ), FB_DATATYPE_LONG, FB_DATATYPE_ULONG )
 	end if
-	if( typeGetSize( b ) <= 4 ) then
+	if( typeGetSize( b ) <= sizeof( long ) ) then
 		b = iif( typeIsSigned( b ), FB_DATATYPE_LONG, FB_DATATYPE_ULONG )
 	end if
 
@@ -3995,7 +4096,7 @@ private function typeCBop _
 
 	'' Promote to 64bit, iff a 64bit operand is involved,
 	'' and normalize to FB_DATATYPE_LONGINT
-	if( (typeGetSize( a ) = 8) or (typeGetSize( b ) = 8) ) then
+	if( (typeGetSize( a ) = sizeof( longint )) or (typeGetSize( b ) = sizeof( longint )) ) then
 		a = iif( typeIsSigned( a ), FB_DATATYPE_LONGINT, FB_DATATYPE_ULONGINT )
 		b = iif( typeIsSigned( b ), FB_DATATYPE_LONGINT, FB_DATATYPE_ULONGINT )
 	end if
@@ -4006,7 +4107,7 @@ private function typeCBop _
 		b = typeToUnsigned( b )
 	end if
 
-	function = a
+	return a
 end function
 
 private function exprNewUOP _
@@ -4088,11 +4189,12 @@ private function exprNewUOP _
 	n->op = op
 	if( use_dos_asin ) then n = exprNewCAST( dtype, NULL, n )
 
-	function = n
+	return n
 end function
 
 private function exprIsNullPointerConstant( byval n as EXPRNODE ptr ) as integer
 
+	if( n = NULL ) then return FALSE
 	if( n->class <> EXPRCLASS_CAST ) then
 		return FALSE
 	end if
@@ -4101,17 +4203,19 @@ private function exprIsNullPointerConstant( byval n as EXPRNODE ptr ) as integer
 	end if
 
 	var literal = n->l
-	return (literal->class = EXPRCLASS_IMM) andalso _
+	return (literal <> NULL) andalso (literal->class = EXPRCLASS_IMM) andalso _
 	       (typeGetClass( literal->dtype ) = FB_DATACLASS_INTEGER) andalso _
 	       (literal->val.i = 0)
 end function
 
 '' Recognize only constant zero addresses. Dynamic operands remain in the tree.
 private function exprIsZeroAddress( byval n as EXPRNODE ptr ) as integer
-	while( n->class = EXPRCLASS_CAST )
+	do
+		if( n = NULL ) then return FALSE
+		if( n->class <> EXPRCLASS_CAST ) then exit do
 		if( typeGetClass(n->dtype) <> FB_DATACLASS_INTEGER ) then return FALSE
 		n = n->l
-	wend
+	loop
 	return n->class = EXPRCLASS_IMM andalso _
 	       typeGetClass(n->dtype) = FB_DATACLASS_INTEGER andalso n->val.i = 0
 end function
@@ -4187,7 +4291,7 @@ private function exprNewBOP _
 	'' IR can erase pointer qualifiers here, so retaining its typed zero cast
 	'' can make nested const pointers appear incompatible. Argument casts keep
 	'' their pointer type and width because they do not pass through this path.
-	if( (op = AST_OP_EQ) or (op = AST_OP_NE) ) then
+	if( (op = AST_OP_EQ) orelse (op = AST_OP_NE) ) then
 		if( typeIsPtr( l->dtype ) andalso exprIsNullPointerConstant( r ) ) then
 			var ptrcast = r
 			r = r->l
@@ -4232,7 +4336,7 @@ private function exprNewBOP _
 	'' converting after a C pointer step would already have evaluated
 	'' invalid address formation. Actual loads/stores keep their own
 	'' access paths, and each operand remains in this expression once.
-	if( (op = AST_OP_ADD or op = AST_OP_SUB) andalso typeIsPtr(dtype) ) then
+	if( (op = AST_OP_ADD orelse op = AST_OP_SUB) andalso typeIsPtr(dtype) ) then
 		dim as EXPRNODE ptr pointer_value = NULL, offset_value = NULL
 		dim as integer pointer_on_left = FALSE
 		if( typeIsPtr(l->dtype) andalso typeIsPtr(r->dtype) = FALSE ) then
@@ -4276,12 +4380,12 @@ private function exprNewBOP _
 	n->l = l
 	n->r = r
 	n->op = op
-	if( (op = AST_OP_ADD or op = AST_OP_SUB) andalso _
+	if( (op = AST_OP_ADD orelse op = AST_OP_SUB) andalso _
 	    typeGetClass(dtype) = FB_DATACLASS_INTEGER andalso typeGetSize(dtype) = env.pointersize ) then
 		n->virtual_origin = l->virtual_origin or r->virtual_origin
 	end if
 
-	function = n
+	return n
 end function
 
 #include once "backend/c/c-address-arithmetic.bi"
@@ -4332,18 +4436,18 @@ private function hEmitInt _
 		'' literal, and 2147483648 is too big to fit into a signed int,
 		'' so according to C99 it is an unsigned int. We must add a cast
 		'' to make it signed.
-		if( (typeGetSize( dtype ) = 8) or typeIsInteger128Scalar( dtype ) ) then
-			if( value = -9223372036854775808ull ) then
+		if( (typeGetSize( dtype ) = sizeof( longint )) orelse typeIsInteger128Scalar( dtype ) ) then
+			if( value = C_INT64_MIN ) then
 				s = "(int64)" + s + "u"
 			end if
 			s += "ll"
 		else
-			if( value = -2147483648u ) then
+			if( value = C_INT32_MIN ) then
 				s = "(int32)" + s + "u"
 			end if
 		end if
 	else
-		if( (typeGetSize( dtype ) = 8) or typeIsInteger128Scalar( dtype ) ) then
+		if( (typeGetSize( dtype ) = sizeof( longint )) orelse typeIsInteger128Scalar( dtype ) ) then
 			s = str( culngint( value ) ) + "ull"
 		else
 			s = str( culng( value ) ) + "u"
@@ -4364,76 +4468,62 @@ private function hEmitFloat _
 	dtype = typeGetDtAndPtrOnly( dtype )
 
 	dim as string s
-	dim as ulong expval = any
-
-	expval = (*cast( ulongint ptr, @value )) shr 32
-
-	select case( expval )
-	'' +/- infinity?
-	case &h7FF00000UL, &hFFF00000UL
-		if( dtype = FB_DATATYPE_DOUBLE ) then
-			if( expval and &h80000000ul ) then
-				s += "(-__builtin_inf())"
-			else
-				s += "__builtin_inf()"
-			end if
+	'' All immediates arrive as binary64. Infinity has an all-ones exponent
+	'' and a zero fraction. A NaN payload can occupy either 32-bit half.
+	const SIGN_BIT = &h8000000000000000ull
+	const INFINITY_BITS = &h7FF0000000000000ull
+	dim as ulongint bits = fbHostFloatBits( value )
+	dim as ulongint magnitude = bits and (not SIGN_BIT)
+	if( magnitude >= INFINITY_BITS ) then
+		var negative = (bits and SIGN_BIT) <> 0
+		if( magnitude = INFINITY_BITS ) then
+			s = iif( dtype = FB_DATATYPE_DOUBLE, "__builtin_inf()", "__builtin_inff()" )
 		else
-			if( expval and &h80000000ul ) then
-				s += "(-__builtin_inff())"
-			else
-				s += "__builtin_inff()"
-			end if
+			if( irHlcPlatformEmitNan( dtype, negative, s ) ) then return s
+			s = iif( dtype = FB_DATATYPE_DOUBLE, "__builtin_nan( """" )", "__builtin_nanf( """" )" )
 		end if
+		if( negative ) then s = "(-" + s + ")"
+		return s
+	end if
 
-	'' +/- NaN? Quiet-NaN's only
-	case &h7FF80000UL, &hFFF80000UL
-		if( irHlcPlatformEmitNan _
-			( dtype, (expval and &h80000000ul), s ) = FALSE ) then
-			if( dtype = FB_DATATYPE_DOUBLE ) then
-				if( expval and &h80000000ul ) then
-					s += "(-__builtin_nan( """" ))"
-				else
-					s += "__builtin_nan( """" )"
-				end if
-			else
-				if( expval and &h80000000ul ) then
-					s += "(-__builtin_nanf( """" ))"
-				else
-					s += "__builtin_nanf( """" )"
-				end if
-			end if
-		end if
-
-	case else
-
-		if( irHlcPlatformEmitFiniteFloat( value, s ) = FALSE ) then
-			'' Convert to exact representation using C99-compatible hex format.
-			s = hFloatToHex_C99( value )
-		end if
-
-		'' float type suffix
-		if( dtype = FB_DATATYPE_SINGLE ) then
-			s += "f"
-		end if
-
-	end select
-
-	function = s
+	if( irHlcPlatformEmitFiniteFloat( value, s ) = FALSE ) then
+		'' Convert to exact representation using C99-compatible hex format.
+		s = hFloatToHex_C99( value )
+	end if
+	if( dtype = FB_DATATYPE_SINGLE ) then s += "f"
+	return s
 end function
 
 '' ISO C requires support for 4095 characters in one concatenated string
 '' literal, excluding its terminator. Longer data uses an array initializer.
 const C_STRING_LITERAL_LIMIT = 4095
 
+'' Adjacent question marks followed by one of these characters form a
+'' trigraph in older C dialects. Split both narrow and wide literals.
+private function hEndsTrigraph( byval ch as uinteger ) as integer
+	select case ch
+	case asc( "=" ), asc( "/" ), asc( "'" ), asc( "(" ), asc( ")" ), _
+	     asc( "!" ), asc( "<" ), asc( ">" ), asc( "-" )
+		return TRUE
+	end select
+	return FALSE
+end function
+
 private sub hBuildStrLit _
 	( _
 		byref ln as string, _
 		byval z as zstring ptr, _
-		byval length as longint, _  '' including null terminator
-		byval paddedlength as longint _
+		byval length as longint _  '' including null terminator
 	)
 
-	dim as integer ch = any
+	'' An empty dynamic string may have a null data pointer. For a
+	'' nonempty string, look ahead only within the supplied byte count.
+	if( (length < 1) orelse ((z = NULL) andalso (length > 1)) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	dim as longint payload = length - 1
+	dim as ubyte ch = any
 	dim as DZSTRING buffer
 
 	DZstrZero( buffer )
@@ -4451,15 +4541,15 @@ private sub hBuildStrLit _
 
 	'' Don't bother emitting the null terminator explicitly - gcc will add
 	'' it automatically already
-	for i as integer = 0 to length - 2
+	for i as longint = 0 to payload - 1
 		ch = (*z)[i]
 
 		if( hCharNeedsEscaping( ch, asc( """" ) ) ) then
 			'' Emit in \xNN escape form
-			DZstrConcatAssign( buffer, $"\x" + hex( ch, 2 ) )
+			DZstrConcatAssign( buffer, $"\x" + hex( ch, C_HEX_DIGITS_PER_BYTE ) )
 
 			'' Is there an 0-9, a-f or A-F char following?
-			if( hIsValidHexDigit( (*z)[i+1] ) ) then
+			if( (i + 1 < payload) andalso hIsValidHexDigit( (*z)[i+1] ) ) then
 				'' Split up the string literal to prevent
 				'' the compiler from treating this following
 				'' char as part of the escape sequence
@@ -4467,27 +4557,15 @@ private sub hBuildStrLit _
 			end if
 		elseif( ch = asc( "?" ) ) then
 			DZstrConcatAssignC( buffer, asc( "?" ) )
-			'' If the following string literal content would form a
-			'' trigraph, it must be escaped
-			if( (*z)[i+1] = asc( "?" ) ) then
-				assert( (i+2) < length )  '' null terminator not yet reached
-				select case( (*z)[i+2] )
-				case asc( "=" ), asc( "/" ), asc( "'" ), _
-				     asc( "(" ), asc( ")" ), asc( "!" ), _
-				     asc( "<" ), asc( ">" ), asc( "-" )
-					'' Split up the string literal between the two '??', ditto
-					DZstrConcatAssign( buffer, """ """ )
-				end select
+			if( (i < payload - len( "??" )) andalso ((*z)[i+1] = asc( "?" )) andalso _
+			    hEndsTrigraph( (*z)[i+len( "??" )] ) ) then
+				DZstrConcatAssign( buffer, """ """ )
 			end if
 		else
 			'' Emit as-is
 			DZstrConcatAssignC( buffer, ch )
 		end if
 	next
-
-	if( paddedlength > length ) then
-		DZstrConcatAssign( buffer, space( paddedlength-length ) )
-	end if
 
 	DZstrConcatAssign( buffer, """" )
 
@@ -4506,19 +4584,24 @@ private sub hBuildNumericStrLit _
 		byval length as longint _  '' including null terminator
 	)
 
-	assert(z <> NULL and length > 0)
+	const BYTES_PER_LINE = 32
+	const SIGNED_CHAR_MAX = 127
+	if( (length < 1) orelse ((z = NULL) andalso (length > 1)) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as DZSTRING buffer
 	DZstrZero(buffer)
 	DZstrAssign(buffer, strptr(ln))
 	DZstrConcatAssign(buffer, "{ ")
 	for i as longint = 0 to length - 1
 		if( i > 0 ) then DZstrConcatAssign(buffer, ", ")
-		if( i mod 32 = 0 ) then DZstrConcatAssign(buffer, !"\n")
+		if( i mod BYTES_PER_LINE = 0 ) then DZstrConcatAssign(buffer, !"\n")
 		dim as uinteger ch = 0
 		if( i < length - 1 ) then ch = cptr(ubyte ptr, z)[i]
 		'' The backing array has C char elements. Explicit conversion retains
 		'' high byte values with either signed or unsigned plain char.
-		if( ch > 127 ) then DZstrConcatAssign(buffer, "(char)")
+		if( ch > SIGNED_CHAR_MAX ) then DZstrConcatAssign(buffer, "(char)")
 		DZstrConcatAssign(buffer, str(ch))
 	next
 	DZstrConcatAssign(buffer, " }")
@@ -4531,6 +4614,12 @@ private function hUseNumericWstrLit( ) as integer
 	'' unsigned UTF-32 code units. Numeric arrays keep literal storage
 	'' compatible with the target WCHAR type regardless of that ABI choice.
 	function = fbTargetWcharIsUtf32( )
+end function
+
+'' A null literal denotes an empty source. Avoid arithmetic on that pointer.
+private function hWstrLitEnd( byval w as wstring ptr ) as wstring ptr
+	if( w = NULL ) then return NULL
+	return w + len( *w )
 end function
 
 private sub hBuildNumericWstrLit _
@@ -4550,9 +4639,11 @@ private sub hBuildNumericWstrLit _
 	DZstrConcatAssign( buffer, "(" + hEmitType( env.target.wchar, NULL ) + "[]){ " )
 
 	src = w
-	src_end = w + len( *w )
-	for i as longint = 0 to length - 1
-		if( i > 0 ) then
+	src_end = hWstrLitEnd( w )
+	var wcharsize = fbGetTargetWcharSize()
+	dim as longint emitted_units = 0
+	while( emitted_units < length )
+		if( emitted_units > 0 ) then
 			DZstrConcatAssign( buffer, ", " )
 		end if
 
@@ -4562,18 +4653,17 @@ private sub hBuildNumericWstrLit _
 			ch = 0
 		end if
 
-		if( (fbGetTargetWcharSize() = 2) and (ch >= &h10000ul) and (ch <= &h10FFFFul) ) then
-			'' The encoded source holds a code point, while UTF-16 storage
-			'' counts both surrogate code units in length.
-			ch -= &h10000ul
-			DZstrConcatAssign(buffer, hEmitInt(env.target.wchar, (ch shr 10) + &hD800ul))
-			i += 1
-			if( i >= length ) then exit for
-			DZstrConcatAssign(buffer, ", ")
-			ch = (ch and &h3FFul) + &hDC00ul
+		dim as uinteger lead, trail
+		if( hSplitWstrSurrogates( ch, wcharsize, lead, trail ) ) then
+			DZstrConcatAssign( buffer, hEmitInt( env.target.wchar, lead ) )
+			emitted_units += 1
+			if( emitted_units >= length ) then exit while
+			DZstrConcatAssign( buffer, ", " )
+			ch = trail
 		end if
 		DZstrConcatAssign( buffer, hEmitInt( env.target.wchar, ch ) )
-	next
+		emitted_units += 1
+	wend
 
 	DZstrConcatAssign( buffer, " }" )
 
@@ -4600,7 +4690,7 @@ private sub hBuildWstrLit _
 
 	'' (ditto)
 
-	if( hUseNumericWstrLit() or length - 1 > C_STRING_LITERAL_LIMIT ) then
+	if( hUseNumericWstrLit() orelse length - 1 > C_STRING_LITERAL_LIMIT ) then
 		hBuildNumericWstrLit( ln, w, length )
 		exit sub
 	end if
@@ -4621,8 +4711,8 @@ private sub hBuildWstrLit _
 	'' Don't bother emitting the null terminator explicitly - gcc will add
 	'' it automatically already
 	src = w
-	src_end = w + len( *w )
-	for i as integer = 0 to length - 2
+	src_end = hWstrLitEnd( w )
+	for i as integer = 1 to length - 1
 		if( src >= src_end ) then
 			exit for
 		end if
@@ -4632,27 +4722,22 @@ private sub hBuildWstrLit _
 		'' A UTF-16 target needs two C wide-literal code units for a
 		'' supplementary Unicode code point. The compiler's host WSTRING may
 		'' hold that code point in one UTF-32 element, so split it explicitly.
-		if( (wcharsize = 2) and (ch >= &h10000ul) and (ch <= &h10FFFFul) ) then
-			ch -= &h10000ul
-			DZstrConcatAssign( buffer, $"\x" + hex( (ch shr 10) + &hD800ul, 4 ) )
-			DZstrConcatAssign( buffer, chr( 34 ) + " " + *strstart )
-			DZstrConcatAssign( buffer, $"\x" + hex( (ch and &h3FFul) + &hDC00ul, 4 ) )
-			DZstrConcatAssign( buffer, chr( 34 ) + " " + *strstart )
+		dim as uinteger lead, trail
+		if( hSplitWstrSurrogates( ch, wcharsize, lead, trail ) ) then
+			DZstrConcatAssign( buffer, $"\x" + hex( lead, sizeof( ushort ) * C_HEX_DIGITS_PER_BYTE ) )
+			DZstrConcatAssign( buffer, """" + " " + *strstart )
+			DZstrConcatAssign( buffer, $"\x" + hex( trail, sizeof( ushort ) * C_HEX_DIGITS_PER_BYTE ) )
+			DZstrConcatAssign( buffer, """" + " " + *strstart )
 			continue for
 		end if
 
 		if( hCharNeedsEscaping( ch, asc( """" ) ) ) then
-			DZstrConcatAssign( buffer, $"\x" + hex( ch, wcharsize * 2 ) )
-			DZstrConcatAssign( buffer, chr( 34 ) + " " + *strstart )
+			DZstrConcatAssign( buffer, $"\x" + hex( ch, wcharsize * C_HEX_DIGITS_PER_BYTE ) )
+			DZstrConcatAssign( buffer, """" + " " + *strstart )
 		elseif( ch = asc( "?" ) ) then
 			DZstrConcatAssignC( buffer, asc( "?" ) )
-			if( (src < src_end) andalso (*src = asc( "?" )) ) then
-				select case( cint( src[1] ) )
-				case asc( "=" ), asc( "/" ), asc( "'" ), _
-				     asc( "(" ), asc( ")" ), asc( "!" ), _
-				     asc( "<" ), asc( ">" ), asc( "-" )
-					DZstrConcatAssign( buffer, chr( 34 ) + " " + *strstart )
-				end select
+			if( (src + 1 < src_end) andalso (*src = asc( "?" )) andalso hEndsTrigraph( cuint( src[1] ) ) ) then
+				DZstrConcatAssign( buffer, """" + " " + *strstart )
 			end if
 		else
 			DZstrConcatAssignC( buffer, ch )
@@ -4745,11 +4830,11 @@ private function hUopToStr _
 	is_builtin = FALSE
 
 	select case( op )
-	case AST_OP_ADDROF : function = @"&"
-	case AST_OP_DEREF  : function = @"*"
-	case AST_OP_NEG    : function = @"-"
-	case AST_OP_NOT    : function = @"~"
-	case AST_OP_BOOLNOT: function = @"!"
+	case AST_OP_ADDROF : return @"&"
+	case AST_OP_DEREF  : return @"*"
+	case AST_OP_NEG    : return @"-"
+	case AST_OP_NOT    : return @"~"
+	case AST_OP_BOOLNOT: return @"!"
 
 	case AST_OP_ABS
 		is_builtin = TRUE
@@ -4762,28 +4847,28 @@ private function hUopToStr _
 
 		select case as const( typeGetSizeType( dtype ) )
 		case FB_SIZETYPE_FLOAT32
-			function = @"__builtin_fabsf"
+			return @"__builtin_fabsf"
 		case FB_SIZETYPE_FLOAT64
-			function = @"__builtin_fabs"
+			return @"__builtin_fabs"
 		case FB_SIZETYPE_INT64, FB_SIZETYPE_UINT64
-			function = @"__builtin_llabs"
+			return @"__builtin_llabs"
 		case else
-			function = @"__builtin_abs"
+			return @"__builtin_abs"
 		end select
 
 	case else
 		is_builtin = TRUE
-		function = hFloatUopToStr( op, dtype )
+		return hFloatUopToStr( op, dtype )
 	end select
 
 end function
 
-private sub hImm2Text( byref s as string, byval n as EXPRNODE ptr )
-	if( typeGetClass( n->dtype ) = FB_DATACLASS_FPOINT ) then
-		s += hEmitFloat( n->dtype, n->val.f )
+private sub hImm2Text( byref s as string, byref n as EXPRNODE )
+	if( typeGetClass( n.dtype ) = FB_DATACLASS_FPOINT ) then
+		s += hEmitFloat( n.dtype, n.val.f )
 	else
-		assert( (n->dtype <> FB_DATATYPE_BOOLEAN) orelse ((n->val.i = 1) or (n->val.i = 0)) )
-		s += hEmitInt( n->dtype, n->val.i )
+		assert( (n.dtype <> FB_DATATYPE_BOOLEAN) orelse ((n.val.i = 1) or (n.val.i = 0)) )
+		s += hEmitInt( n.dtype, n.val.i )
 	end if
 end sub
 
@@ -4805,6 +4890,10 @@ end sub
 #include once "backend/c/c-error-continuations.bi"
 
 private sub hSym2Text( byref s as string, byval sym as FBSYMBOL ptr, byval native_storage as integer = FALSE )
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	var capture_name = hCErrSymbolText( sym )
 	if( len(capture_name) ) then s += capture_name: exit sub
 	hCLeafReference( sym )
@@ -4817,7 +4906,7 @@ private sub hSym2Text( byref s as string, byval sym as FBSYMBOL ptr, byval nativ
 		elseif( symbGetType(sym) = FB_DATATYPE_WCHAR ) then
 			hBuildWstrLit(s, symbGetVarLitTextW(sym), symbGetWstrLength(sym) + 1)
 		else
-			hBuildStrLit(s, hUnescape(symbGetVarLitText(sym)), symbGetStrLength(sym) + 1, 0)
+			hBuildStrLit(s, hUnescape(symbGetVarLitText(sym)), symbGetStrLength(sym) + 1)
 		end if
 	else
 		if( symbIsLabel( sym ) ) then
@@ -4826,7 +4915,7 @@ private sub hSym2Text( byref s as string, byval sym as FBSYMBOL ptr, byval nativ
 			'' Clang needs a real GNU label-address expression in procedures
 			'' containing computed gotos. Error-continuation lowering can replace
 			'' that expression with a helper call, which does not satisfy Clang.
-			if( sectionInsideProc() and left(label_address, 2) = "&&" ) then
+			if( sectionInsideProc() andalso left(label_address, len("&&")) = "&&" ) then
 				ctx.computedgotoaddress = TRUE
 			end if
 			s += label_address
@@ -4848,6 +4937,10 @@ end sub
 private sub hExprFlush( byval n as EXPRNODE ptr, byval need_parens as integer )
 	dim as integer is_builtin = any
 
+	if( n = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	select case as const( n->class )
 	case EXPRCLASS_DISCARD
 		'' The comma expression evaluates once, then produces the proven C bool.
@@ -4948,7 +5041,7 @@ private sub hExprFlush( byval n as EXPRNODE ptr, byval need_parens as integer )
 		ctx.exprtext += ")"
 
 	case EXPRCLASS_IMM
-		hImm2Text( ctx.exprtext, n )
+		hImm2Text( ctx.exprtext, *n )
 
 	case EXPRCLASS_VTABLE
 		ctx.exprtext += "(" + hEmitType(n->dtype, n->subtype) + ")&"
@@ -5127,11 +5220,11 @@ private sub hExprFlush( byval n as EXPRNODE ptr, byval need_parens as integer )
 		case else
 			var left_type = typeGetDtAndPtrOnly( n->l->dtype )
 			var right_type = typeGetDtAndPtrOnly( n->r->dtype )
-			if( ((n->op = AST_OP_EQ) or (n->op = AST_OP_NE)) andalso _
-			    ((left_type = FB_DATATYPE_SINGLE) or (left_type = FB_DATATYPE_DOUBLE) or _
-			     (right_type = FB_DATATYPE_SINGLE) or (right_type = FB_DATATYPE_DOUBLE)) ) then
+			if( ((n->op = AST_OP_EQ) orelse (n->op = AST_OP_NE)) andalso _
+			    ((left_type = FB_DATATYPE_SINGLE) orelse (left_type = FB_DATATYPE_DOUBLE) orelse _
+			     (right_type = FB_DATATYPE_SINGLE) orelse (right_type = FB_DATATYPE_DOUBLE)) ) then
 				if( n->op = AST_OP_NE ) then ctx.exprtext += "!"
-				if( (left_type = FB_DATATYPE_DOUBLE) or (right_type = FB_DATATYPE_DOUBLE) ) then
+				if( (left_type = FB_DATATYPE_DOUBLE) orelse (right_type = FB_DATATYPE_DOUBLE) ) then
 					ctx.exprtext += "fb_c_f64_equal("
 					ctx.usedbuiltins or= BUILTIN_F64_EQUAL
 					hCLeafNativeReference("fb_c_f64_equal")
@@ -5175,13 +5268,13 @@ private sub hExprFlush( byval n as EXPRNODE ptr, byval need_parens as integer )
 			var leftdtype = typeGetDtAndPtrOnly(n->l->dtype)
 			var rightdtype = typeGetDtAndPtrOnly(n->r->dtype)
 			var unsigned_offset = _
-				((n->op = AST_OP_ADD) or (n->op = AST_OP_SUB)) andalso _
-				((leftdtype = FB_DATATYPE_UINT) or (leftdtype = FB_DATATYPE_ULONG) or _
+				((n->op = AST_OP_ADD) orelse (n->op = AST_OP_SUB)) andalso _
+				((leftdtype = FB_DATATYPE_UINT) orelse (leftdtype = FB_DATATYPE_ULONG) orelse _
 				 (leftdtype = FB_DATATYPE_ULONGINT)) andalso _
 				(typeGetSize(n->l->dtype) = env.pointersize) andalso _
 				(typeHasMangleDt(n->l->dtype) = FALSE) andalso _
 				(typeHasMangleDt(n->r->dtype) = FALSE) andalso _
-				((rightdtype = FB_DATATYPE_INTEGER) or (rightdtype = FB_DATATYPE_LONG) or _
+				((rightdtype = FB_DATATYPE_INTEGER) orelse (rightdtype = FB_DATATYPE_LONG) orelse _
 				 (rightdtype = FB_DATATYPE_LONGINT)) andalso _
 				(typeGetSize(n->r->dtype) = env.pointersize)
 			if( procedure_compare ) then
@@ -5260,7 +5353,7 @@ private sub exprDump( byval n as EXPRNODE ptr )
 		s += *n->text
 
 	case EXPRCLASS_IMM
-		hImm2Text( s, n )
+		hImm2Text( s, *n )
 
 	case EXPRCLASS_SYM, EXPRCLASS_VTABLE
 		hSym2Text( s, n->sym )
@@ -5344,7 +5437,7 @@ private function exprNewOFFSET _
 		l = exprNewBOP( AST_OP_ADD, l, exprNewIMMi( ofs ) )
 	end if
 
-	function = l
+	return l
 end function
 
 private function hIsScalarLoadType _
@@ -5424,7 +5517,7 @@ private function hSymBaseMayBeUnaligned _
 	'' so comparing against it can hide a reduced alignment.  Treat any
 	'' explicitly field-aligned UDT conservatively; memcpy-based scalar access
 	'' remains correct when N happens to satisfy the scalar's natural alignment.
-	function = TRUE
+	return TRUE
 end function
 
 private function hVregBaseMayBeUnaligned _
@@ -5440,7 +5533,7 @@ private function hVregBaseMayBeUnaligned _
 		return hVregBaseMayBeUnaligned( vreg->vidx )
 	end if
 
-	function = hSymBaseMayBeUnaligned( vreg->sym )
+	return hSymBaseMayBeUnaligned( vreg->sym )
 end function
 
 private function hExprBaseMayBeUnaligned _
@@ -5454,17 +5547,17 @@ private function hExprBaseMayBeUnaligned _
 
 	select case as const n->class
 	case EXPRCLASS_SYM
-		function = hSymBaseMayBeUnaligned( n->sym )
+		return hSymBaseMayBeUnaligned( n->sym )
 
 	case EXPRCLASS_CAST, EXPRCLASS_UOP, EXPRCLASS_MEMBER, EXPRCLASS_INDEX, EXPRCLASS_ARRAYADDR
-		function = hExprBaseMayBeUnaligned( n->l )
+		return hExprBaseMayBeUnaligned( n->l )
 
 	case EXPRCLASS_BOP
-		function = hExprBaseMayBeUnaligned( n->l ) or _
+		return hExprBaseMayBeUnaligned( n->l ) or _
 		           hExprBaseMayBeUnaligned( n->r )
 
 	case else
-		function = FALSE
+		return FALSE
 	end select
 end function
 
@@ -5508,7 +5601,7 @@ private function hAddrNeedsUnalignedAccess _
 		return TRUE
 	end if
 
-	function = (hExprConstOffsetMod( addr, align ) <> 0)
+	return (hExprConstOffsetMod( addr, align ) <> 0)
 end function
 
 private function exprNewUnalignedLoad _
@@ -5547,6 +5640,10 @@ private function exprNewVREG _
 		byval write_value as integer = TRUE _
 	) as EXPRNODE ptr
 
+	if( vreg = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return exprNewIMMi( 0 )
+	end if
 	dim as EXPRNODE ptr l = any
 	dim as integer dtype = any, have_offset = any
 	dim as EXPRNODE ptr byte_index = NULL
@@ -5833,7 +5930,7 @@ private function exprNewVREG _
 		    typeGetSize(vreg->dtype) = env.pointersize ) then virtual_origin = TRUE
 		l->virtual_origin or= virtual_origin
 	end if
-	function = l
+	return l
 end function
 
 private function exprNewVREGAddr _
@@ -5860,8 +5957,7 @@ private function exprNewVREGAddr _
 				l = exprNewIMMi( vreg->ofs )
 			end if
 
-			function = l
-			exit function
+			return l
 		end if
 
 		var is_c_array = symbIsCArray( vreg->sym )
@@ -5910,7 +6006,7 @@ private function exprNewVREGAddr _
 		l = exprNewIMMi( 0 )
 	end select
 
-	function = l
+	return l
 end function
 
 private function hGetUnalignedLvalueAddr _
@@ -5941,9 +6037,9 @@ private function hGetUnalignedLvalueAddr _
 		'' is no longer part of the emitted expression.
 		var addr = lvalue->l
 		exprFreeNode(lvalue)
-		function = addr
+		return addr
 	else
-		function = NULL
+		return NULL
 	end if
 end function
 
@@ -6008,8 +6104,14 @@ private sub exprSTORE _
 		byval has_sidefx as integer = FALSE _
 	)
 
+	if( (vr = NULL) orelse (r = NULL) ) then
+		'' The store takes ownership of the expression even on failure.
+		exprFreeTree( r )
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	static as string ln, tempvar
-	hCFormatLocalStore(vr, r)
+	hCFormatLocalStore(*vr, r)
 	dim as EXPRNODE ptr l = NULL
 	dim as EXPRNODE ptr addr = NULL
 	if( typeIsPtr(vr->dtype) ) then
@@ -6017,10 +6119,16 @@ private sub exprSTORE _
 		'' integer result in a pointer cast. Preserve those conversions, but
 		'' evaluate the call once in an integer temporary before applying them.
 		dim as EXPRNODE ptr ptr call_result = @r
-		while( (*call_result)->class = EXPRCLASS_CAST )
-			call_result = @((*call_result)->l)
+		dim as EXPRNODE ptr value = r
+		while( value->class = EXPRCLASS_CAST )
+			call_result = @value->l
+			value = *call_result
+			if( value = NULL ) then
+				exprFreeTree( r )
+				errReportEx( FB_ERRMSG_INTERNAL, "missing C cast operand" )
+				exit sub
+			end if
 		wend
-		var value = *call_result
 		if( typeIsPtr(value->dtype) = FALSE andalso _
 		    typeGetClass(value->dtype) = FB_DATACLASS_INTEGER ) then
 			if( value->class = EXPRCLASS_CALL orelse _
@@ -6331,6 +6439,10 @@ end sub
 
 '' v1 = cast( <v1's dtype>, v2 )
 private sub _emitConvert( byval v1 as IRVREG ptr, byval v2 as IRVREG ptr )
+	if( (v1 = NULL) orelse (v2 = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	var r = exprNewVREG( v2 )
 	if( irIsREG(v2) andalso _
 	    ((r->class = EXPRCLASS_CALL) orelse _
@@ -6449,6 +6561,10 @@ private sub _emitLoadRes( byval v1 as IRVREG ptr, byval vr as IRVREG ptr )
 	'' The frontend can append a synthetic result load after a terminating
 	'' body. It is not a return edge in the procedure's settled C contract.
 	if( hProcDoesNotReturn( ctx.currproc ) ) then exit sub
+	if( (v1 = NULL) orelse (vr = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	_emitStore( vr, v1 )
 	if( hUsesCLongDoubleCABI( ctx.currproc ) andalso _
 	    hIsCLongDoubleType( vr->dtype, vr->subtype ) ) then
@@ -6494,6 +6610,10 @@ private sub _emitAddr _
 		byval vr as IRVREG ptr _
 	)
 
+	if( (v1 = NULL) orelse (vr = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as EXPRNODE ptr l = NULL
 
 	select case( op )
@@ -6536,6 +6656,10 @@ end sub
 #include once "backend/c/c-gfx-callbacks.bi"
 
 private function hCAllocationArgument( byval value as EXPRNODE ptr ) as EXPRNODE ptr
+	if( value = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 	'' FB accepts const object pointers for DEALLOCATE and REALLOCATE.
 	'' Their C entry points require void*. C11 6.2.5p28 guarantees identical
 	'' representations for void* and const void*. Copy the pointer objects;
@@ -6558,6 +6682,10 @@ end function
 
 private function hCMutablePointerArgument _
 	(byval dtype as integer, byval subtype as FBSYMBOL ptr, byval value as EXPRNODE ptr) as EXPRNODE ptr
+	if( value = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 	if( typeGetPtrCnt(dtype) <> 1 orelse typeGetPtrCnt(value->dtype) <> 1 ) then
 		return exprNewCAST(dtype, subtype, value)
 	end if
@@ -6707,7 +6835,7 @@ private sub hDoCall _
 					allocation_argument = hEmitMutableLibcPtrParam(mangled, param_index)
 					hAdjustCParamType( mangled, param_index, dtype, subtype )
 				end if
-				if( (dtype <> semantic_original_dtype) or (subtype <> semantic_original_subtype) ) then semantic_kind = "libc-adjusted"
+				if( (dtype <> semantic_original_dtype) orelse (subtype <> semantic_original_subtype) ) then semantic_kind = "libc-adjusted"
 				if( hCReadOnlyParam(readonly_variant, arg->param) ) then
 					dtype = typeAddrOf(typeSetIsConst(typeDeref(dtype)))
 					semantic_kind = "readonly-implementation"
@@ -6977,6 +7105,10 @@ private sub _emitJmpTb _
 	dim as string temp
 	dim as EXPRNODE ptr l = any
 
+	if( (v1 = NULL) orelse (deflabel = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	var dtype = v1->dtype
 	hCFormatLocalsInvalidate()
 	assert( (dtype = FB_DATATYPE_UINT) or (dtype = FB_DATATYPE_ULONGINT) )
@@ -6993,6 +7125,10 @@ private sub _emitJmpTb _
 		exit sub
 	end if
 
+	if( (values = NULL) orelse (labels = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	'' Preserve the unique-ID allocation used by the old table declaration.
 	'' Later source/model names must not depend on the C dispatch spelling.
 	symbUniqueId( )
@@ -7274,12 +7410,12 @@ private sub hCopyQuotedAsmText _
 		byref asmcode as string, _
 		byref i as integer _
 	)
-	dim as integer quotemark = asmcode[i - 1]
+	dim as ubyte quotemark = asmcode[i - 1]
 	dim as integer length = len( asmcode )
 	DZstrConcatAssignC( result, quotemark )
 	i += 1
 	while( i <= length )
-		dim as integer ch = asmcode[i - 1]
+		dim as ubyte ch = asmcode[i - 1]
 		DZstrConcatAssignC( result, ch )
 		i += 1
 		if( (ch = asc( "\" )) andalso (i <= length) ) then
@@ -7300,15 +7436,15 @@ private function hMoveAsmSegmentPrefixes( byref asmcode as string ) as string
 	'' Clang needs segment prefixes outside address brackets, as in gs:[address].
 	'' Keep quoted assembler data intact, including escaped quotes in .ascii strings.
 	while( i <= length )
-		dim as integer ch = asmcode[i - 1]
-		if( (ch = asc( QUOTE )) or (ch = asc( "'" )) ) then
+		dim as ubyte ch = asmcode[i - 1]
+		if( (ch = asc( QUOTE )) orelse (ch = asc( "'" )) ) then
 			hCopyQuotedAsmText( result, asmcode, i )
 			continue while
 		elseif( ch = asc( "[" ) ) then
 			dim as integer j = i + 1
 			'' Intel operands permit spaces and ASCII horizontal tabs (9).
 			while( (j <= length) andalso _
-			       ((asmcode[j - 1] = asc( " " )) orelse (asmcode[j - 1] = 9)) )
+			       ((asmcode[j - 1] = asc( " " )) orelse (asmcode[j - 1] = asc(!"\t"))) )
 				j += 1
 			wend
 			if( j + 1 <= length ) then
@@ -7317,7 +7453,7 @@ private function hMoveAsmSegmentPrefixes( byref asmcode as string ) as string
 				case "cs", "ds", "es", "fs", "gs", "ss"
 					dim as integer k = j + 2
 					while( (k <= length) andalso _
-					       ((asmcode[k - 1] = asc( " " )) orelse (asmcode[k - 1] = 9)) )
+					       ((asmcode[k - 1] = asc( " " )) orelse (asmcode[k - 1] = asc(!"\t"))) )
 						k += 1
 					wend
 					if( (k <= length) andalso (asmcode[k - 1] = asc( ":" )) ) then
@@ -7349,8 +7485,8 @@ private function hStripSimpleAsmPlaceholderBrackets( byref asmcode as string ) a
 
 	while( i <= length )
 		dim as integer matched = FALSE
-		dim as integer ch = asmcode[i - 1]
-		if( (ch = asc( QUOTE )) or (ch = asc( "'" )) ) then
+		dim as ubyte ch = asmcode[i - 1]
+		if( (ch = asc( QUOTE )) orelse (ch = asc( "'" )) ) then
 			hCopyQuotedAsmText( result, asmcode, i )
 			continue while
 		end if
@@ -7359,7 +7495,7 @@ private function hStripSimpleAsmPlaceholderBrackets( byref asmcode as string ) a
 			dim as integer j = i + 1
 			'' Spaces and ASCII horizontal tabs (9) do not change a %N operand.
 			while( (j <= length) andalso _
-			       ((asmcode[j - 1] = asc( " " )) orelse (asmcode[j - 1] = 9)) )
+			       ((asmcode[j - 1] = asc( " " )) orelse (asmcode[j - 1] = asc(!"\t"))) )
 				j += 1
 			wend
 			if( (j <= length) andalso (asmcode[j - 1] = asc( "%" )) ) then
@@ -7377,7 +7513,7 @@ private function hStripSimpleAsmPlaceholderBrackets( byref asmcode as string ) a
 				if( j > digits ) then
 					dim as integer afterdigits = j
 					while( (j <= length) andalso _
-					       ((asmcode[j - 1] = asc( " " )) orelse (asmcode[j - 1] = 9)) )
+					       ((asmcode[j - 1] = asc( " " )) orelse (asmcode[j - 1] = asc(!"\t"))) )
 						j += 1
 					wend
 					if( (j <= length) andalso (asmcode[j - 1] = asc( "]" )) ) then
@@ -7430,9 +7566,9 @@ private sub _emitAsmLine( byval asmtokenhead as ASTASMTOK ptr )
 	dim as integer uses_label, labelindex, labelindexbase
 	dim as TLIST seenlabellist, seenvarlist, seenaddresslist
 	dim as integer automatic_count, address_count
-	listInit( @seenlabellist, 8, sizeof( FBSYMBOL ptr ) )
-	listInit( @seenvarlist, 8, sizeof( FBSYMBOL ptr ) )
-	listInit( @seenaddresslist, 8, sizeof( FBSYMBOL ptr ) )
+	listInit( @seenlabellist, C_SMALL_LIST_NODES, sizeof( FBSYMBOL ptr ) )
+	listInit( @seenvarlist, C_SMALL_LIST_NODES, sizeof( FBSYMBOL ptr ) )
+	listInit( @seenaddresslist, C_SMALL_LIST_NODES, sizeof( FBSYMBOL ptr ) )
 	var n = asmtokenhead
 	while( n )
 		if( n->type = AST_ASMTOK_SYMB ) then
@@ -7523,7 +7659,7 @@ private sub _emitAsmLine( byval asmtokenhead as ASTASMTOK ptr )
 			'' -asm att: String literals containing the ASM, tokens for the constraints lists, etc.
 			'' Symbol references in the asm strings for -asm att must use the ASM name already,
 			'' since we don't parse the string literal content.
-			if( sectionInsideProc( ) and env.clopt.asmsyntax = FB_ASMSYNTAX_INTEL ) then
+			if( sectionInsideProc( ) andalso env.clopt.asmsyntax = FB_ASMSYNTAX_INTEL ) then
 				'' Raw Intel text has no C operands. Escape literal percent signs
 				'' before adding the generated %N and %= placeholders separately.
 				asmtext = hReplace( asmtext, "%", "%%" )
@@ -7666,10 +7802,10 @@ private sub _emitAsmLine( byval asmtokenhead as ASTASMTOK ptr )
 		''
 		template_start = len(ln)
 		if( address_count > 0 ) then
-			hBuildStrLit(clang_template, strptr(asmcode), len(asmcode) + 1, 0)
+			hBuildStrLit(clang_template, strptr(asmcode), len(asmcode) + 1)
 			asmcode = hCAsmGCCAddressTemplate(asmcode, automatic_count)
 		end if
-		hBuildStrLit( ln, strptr( asmcode ), len( asmcode ) + 1, 0 )
+		hBuildStrLit( ln, strptr( asmcode ), len( asmcode ) + 1 )
 		template_end = len(ln)
 
 		'' Only when inside normal procedures
@@ -7787,7 +7923,7 @@ end sub
 private function hVarIniFieldPrefix( ) as string
 	var initializer_scope = ctx.variniscopes
 	if( initializer_scope = NULL ) then return ""
-	if( initializer_scope->is_array or initializer_scope->udt = NULL ) then return ""
+	if( initializer_scope->is_array orelse initializer_scope->udt = NULL ) then return ""
 
 	'' C promotes anonymous members, but positional values still need the
 	'' anonymous aggregate's braces. Name the BASIC member directly instead.
@@ -7806,7 +7942,7 @@ end function
 
 private sub hVarIniSeparator( )
 	if( ctx.variniscopes <> NULL ) then
-		ctx.varini += ", "
+		ctx.varini += C_INITIALIZER_SEPARATOR
 		ctx.variniscopes->emitted_elements += 1
 	end if
 end sub
@@ -7822,6 +7958,10 @@ private sub hAppendVtableSlot( byval dtype as integer, byval subtype as FBSYMBOL
 end sub
 
 private sub _emitVarIniI( byval sym as FBSYMBOL ptr, byval value as longint )
+	if( sym = NULL ) then
+		hVarIniFail( "missing integer initializer symbol" )
+		exit sub
+	end if
 	if( hIsVtableInitializer( ) ) then
 		'' The ABI header and abstract slots use native null object pointers.
 		if( value <> 0 ) then
@@ -7833,7 +7973,7 @@ private sub _emitVarIniI( byval sym as FBSYMBOL ptr, byval value as longint )
 	var dtype = symbGetType( sym ) or typeGetConstMask( symbGetFullType( sym ) )
 
 	'' AST stores boolean true as -1, but we emit it as 1 for gcc compatibility
-	if( (dtype = FB_DATATYPE_BOOLEAN) and (value <> 0) ) then
+	if( (dtype = FB_DATATYPE_BOOLEAN) andalso (value <> 0) ) then
 		value = 1
 	end if
 
@@ -7856,13 +7996,14 @@ end sub
 
 private function hEmitInt128Word( byval value as longint ) as string
 	var result = hex( culngint( value ) )
-	if( len( result ) < 16 ) then result = string( 16 - len( result ), "0" ) + result
+	const WORD_DIGITS = sizeof( ulongint ) * C_HEX_DIGITS_PER_BYTE
+	if( len( result ) < WORD_DIGITS ) then result = string( WORD_DIGITS - len( result ), "0" ) + result
 	function = result
 end function
 
 private sub _emitVarIni128( byval sym as FBSYMBOL ptr, byval low as longint, byval high as longint )
 	dim as string value
-	if( fbGetBits( ) = 32 ) then
+	if( fbIs64bit( ) = FALSE ) then
 		'' This is a static initializer, not an aggregate-valued expression.
 		'' Braces keep file-scope and nested two-word values constant in C11.
 		value = "{ 0x" + hEmitInt128Word( low ) + _
@@ -7881,6 +8022,10 @@ private sub _emitVarIni128( byval sym as FBSYMBOL ptr, byval low as longint, byv
 end sub
 
 private sub _emitVarIniF( byval sym as FBSYMBOL ptr, byval value as double )
+	if( sym = NULL ) then
+		hVarIniFail( "missing floating-point initializer symbol" )
+		exit sub
+	end if
 	var dtype = symbGetType( sym )
 	var l = exprNewIMMf( value, dtype )
 	if( symbIsRef( sym ) ) then
@@ -7898,6 +8043,10 @@ private sub _emitVarIniOfs _
 		byval ofs as longint _
 	)
 
+	if( (sym = NULL) orelse (rhs = NULL) ) then
+		hVarIniFail( "incomplete address initializer" )
+		exit sub
+	end if
 	if( hCStaticCodeFind(sym) <> NULL ) then exit sub
 
 	if( hIsVtableInitializer( ) ) then
@@ -7957,7 +8106,7 @@ private sub _emitVarIniStr _
 		byval noterm as integer _
 	)
 
-	if( varlength < 0 or litlength < 0 or literal = NULL ) then
+	if( varlength < 0 orelse litlength < 0 orelse literal = NULL ) then
 		hVarIniFail("invalid C string initializer length or literal")
 		exit sub
 	end if
@@ -7997,7 +8146,7 @@ private sub _emitVarIniStr _
 	elseif( litlength > C_STRING_LITERAL_LIMIT ) then
 		hBuildNumericStrLit(ctx.varini, decoded, litlength + 1)
 	else
-		hBuildStrLit( ctx.varini, decoded, litlength + 1, 0 )
+		hBuildStrLit( ctx.varini, decoded, litlength + 1 )
 	end if
 
 	hVarIniSeparator( )
@@ -8024,7 +8173,7 @@ private sub hAppendWstrVarIniCodeUnit _
 		end if
 
 		if( hCharNeedsEscaping( codeunit, asc( "'" ) ) ) then
-			DZstrConcatAssign( initializer, $"\x" + hex( codeunit, wcharsize * 2 ) )
+			DZstrConcatAssign( initializer, $"\x" + hex( codeunit, wcharsize * C_HEX_DIGITS_PER_BYTE ) )
 		else
 			DZstrConcatAssignC( initializer, codeunit )
 		end if
@@ -8067,7 +8216,7 @@ private sub _emitVarIniWstr _
 	end if
 
 	src = literal
-	src_end = literal + len( *literal )
+	src_end = hWstrLitEnd( literal )
 	'' Keep the internal encoding until the reader consumes it once.
 	'' Fixed buffers count target code units, including both surrogate halves.
 	dim as longint emitted_units = 0
@@ -8079,14 +8228,14 @@ private sub _emitVarIniWstr _
 
 		ch = hReadWstrChar( src, src_end )
 
-		if( (wcharsize = 2) and (ch >= &h10000ul) and (ch <= &h10FFFFul) ) then
-			ch -= &h10000ul
-			hAppendWstrVarIniCodeUnit( initializer, (ch shr 10) + &hD800ul, _
+		dim as uinteger lead, trail
+		if( hSplitWstrSurrogates( ch, wcharsize, lead, trail ) ) then
+			hAppendWstrVarIniCodeUnit( initializer, lead, _
 			                               wcharsize, use_numeric )
 			emitted_units += 1
 			if( emitted_units >= litlength ) then exit while
 			DZstrConcatAssign( initializer, ", " )
-			hAppendWstrVarIniCodeUnit( initializer, (ch and &h3FFul) + &hDC00ul, _
+			hAppendWstrVarIniCodeUnit( initializer, trail, _
 			                               wcharsize, use_numeric )
 		else
 			hAppendWstrVarIniCodeUnit( initializer, ch, wcharsize, use_numeric )
@@ -8164,18 +8313,70 @@ private function hVarIniArrayDimensions( byval sym as FBSYMBOL ptr ) as integer
 	return count
 end function
 
+private function hVarIniHasFixedStringDefault( byref fld as FBSYMBOL ) as integer
+	var dtype = symbGetType( @fld )
+	if( symbIsRef( @fld ) orelse typeIsPtr( dtype ) ) then return FALSE
+
+	select case dtype
+	case FB_DATATYPE_FIXSTR
+		return TRUE
+	case FB_DATATYPE_STRUCT
+		var udt = symbGetSubtype( @fld )
+		if( udt = NULL ) then return FALSE
+		var member = symbUdtGetFirstField( udt )
+		while( member <> NULL )
+			if( symbIsDynamic( member ) = FALSE ) then
+				if( hVarIniHasFixedStringDefault( *member ) ) then return TRUE
+			end if
+			member = symbUdtGetNextInitableField( member )
+		wend
+	end select
+	return FALSE
+end function
+
+private function hVarIniRepeatArrayInitializer _
+	( _
+		byval fld as FBSYMBOL ptr, _
+		byval dimension as integer, _
+		byref element_initializer as const string _
+	) as string
+	if( dimension >= symbGetArrayDimensions( fld ) ) then return element_initializer
+
+	var count = symbArrayUbound( fld, dimension ) - symbArrayLbound( fld, dimension ) + 1
+	var initializer = "{ "
+	for i as longint = 0 to count - 1
+		if( i > 0 ) then initializer += ", "
+		initializer += hVarIniRepeatArrayInitializer( fld, dimension + 1, element_initializer )
+	next
+	initializer += " }"
+	return initializer
+end function
+
 private function hVarIniZeroField _
 	( _
 		byval fld as FBSYMBOL ptr, _
 		byval array_element as integer = FALSE _
 	) as string
 
+	if( fld = NULL ) then
+		hVarIniFail( "missing zero-initialized field" )
+		return ""
+	end if
+	var dtype = symbGetType( fld )
+
 	'' An array of pointers still needs array braces. Include fixed strings'
-	'' extra C dimension, then initialize one complete element at each level.
+	'' extra C dimension for dimensions other than fixed strings, whose bytes
+	'' must each receive the BASIC space default explicitly.
 	if( array_element = FALSE ) then
 		var dimensions = hVarIniArrayDimensions( fld )
+		if( dtype = FB_DATATYPE_FIXSTR ) then
+			dimensions = symbGetArrayDimensions( fld )
+		end if
 		if( dimensions > 0 ) then
 			var value = hVarIniZeroField( fld, TRUE )
+			if( hVarIniHasFixedStringDefault( *fld ) ) then
+				return hVarIniRepeatArrayInitializer( fld, 0, value )
+			end if
 			for i as integer = 1 to dimensions
 				value = "{ " + value + " }"
 			next
@@ -8183,8 +8384,7 @@ private function hVarIniZeroField _
 		end if
 	end if
 
-	var dtype = symbGetType( fld )
-	if( symbIsRef( fld ) or typeIsPtr( dtype ) ) then return "0"
+	if( symbIsRef( fld ) orelse typeIsPtr( dtype ) ) then return "0"
 	if( symbIsBuiltinVaListType( dtype, symbGetSubtype( fld ) ) ) then
 		select case symbGetValistType( dtype, symbGetSubtype( fld ) )
 		case FB_CVA_LIST_BUILTIN_POINTER, FB_CVA_LIST_BUILTIN_VOID_POINTER
@@ -8194,6 +8394,15 @@ private function hVarIniZeroField _
 		end select
 	end if
 	select case dtype
+	case FB_DATATYPE_FIXSTR
+		'' C string literals omit their final NUL when the array has exactly
+		'' the literal's length, so every fixed-string byte can default to space.
+		var length = symbGetSizeOf( fld )
+		if( length > 0 ) then
+			return """" + space( length ) + """"
+		end if
+		'' C does not permit an empty array initializer.
+		return "{ 0 }"
 	case FB_DATATYPE_STRUCT
 		var udt = symbGetSubtype( fld )
 		if( udt = NULL ) then
@@ -8217,7 +8426,7 @@ private function hVarIniZeroField _
 		return "{ 0, 0, 0 }"
 	case FB_DATATYPE_INTEGER128, FB_DATATYPE_UINTEGER128
 		'' The 32-bit C representation stores low and high 64-bit words.
-		if( fbGetBits( ) = 32 ) then return "{ 0, 0 }"
+		if( fbIs64bit( ) = FALSE ) then return "{ 0, 0 }"
 	end select
 	return "0"
 end function
@@ -8271,14 +8480,14 @@ private sub _emitVarIniScopeEnd( )
 
 	'' Trim separator at the end, to make the output look a bit more clean
 	'' (this isn't needed though, since the extra comma is allowed in C)
-	if( right( ctx.varini, 2 ) = ", " ) then
+	if( right( ctx.varini, len( C_INITIALIZER_SEPARATOR ) ) = C_INITIALIZER_SEPARATOR ) then
 		'' fbc doesn't optimize this very well and on long strings it becomes expensive
 		'' it's built in to the run-time, so revert to normal expression
 		'' if we don't have fb_leftself defined yet.
 		#ifndef fb_leftself
-			ctx.varini = left( ctx.varini, len( ctx.varini ) - 2 )
+			ctx.varini = left( ctx.varini, len( ctx.varini ) - len( C_INITIALIZER_SEPARATOR ) )
 		#else
-			fb_leftself( ctx.varini, len( ctx.varini ) - 2 )
+			fb_leftself( ctx.varini, len( ctx.varini ) - len( C_INITIALIZER_SEPARATOR ) )
 		#endif
 	end if
 
@@ -8319,8 +8528,8 @@ end sub
 private sub _emitFbctinfEnd( )
 	'' Cut off unnecessary \0 at the end; gcc will add it automatically,
 	'' since it's a string literal...
-	if( right( ctx.fbctinf, 2 ) = $"\0" ) then
-		ctx.fbctinf = left( ctx.fbctinf, len( ctx.fbctinf ) - 2 )
+	if( right( ctx.fbctinf, len( $"\0" ) ) = $"\0" ) then
+		ctx.fbctinf = left( ctx.fbctinf, len( ctx.fbctinf ) - len( $"\0" ) )
 	end if
 	ctx.fbctinf += """;"
 	hWriteLine( ctx.fbctinf, TRUE )
@@ -8334,6 +8543,10 @@ private sub _emitProcBegin _
 		byval initlabel as FBSYMBOL ptr _
 	)
 
+	if( proc = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	ctx.currproc = proc
 	assert(c_overaligned_locals = NULL)
 	ctx.computedgotoopaque = symbIsNaked( proc )
@@ -8343,16 +8556,16 @@ private sub _emitProcBegin _
 		end if
 	end if
 	hClearCLocalReferences( )
-	hashInit(@c_local_refs, 256, TRUE) '' Fixed buckets; chains admit larger local sets.
-	if( env.clopt.debuginfo ) then hashInit(@c_debug_decls, 256, TRUE)
+	hashInit(@c_local_refs, C_LOCAL_HASH_BUCKETS, TRUE) '' Fixed buckets; chains admit larger local sets.
+	if( env.clopt.debuginfo ) then hashInit(@c_debug_decls, C_LOCAL_HASH_BUCKETS, TRUE)
 	c_local_refs_complete = ((symbIsNaked(proc) = FALSE) and (env.clopt.debuginfo = FALSE))
 	c_abi_body_complete = (symbIsNaked(proc) = FALSE)
 	hMarkReferencedLocals( astGetProc()->l )
 	if( hCComparisonsBegin(astGetProc()->l) ) then
 		'' Recompute storage uses after comparisons lose their value operands.
 		hClearCLocalReferences()
-		hashInit(@c_local_refs, 256, TRUE)
-		if( env.clopt.debuginfo ) then hashInit(@c_debug_decls, 256, TRUE)
+		hashInit(@c_local_refs, C_LOCAL_HASH_BUCKETS, TRUE)
+		if( env.clopt.debuginfo ) then hashInit(@c_debug_decls, C_LOCAL_HASH_BUCKETS, TRUE)
 		hMarkReferencedLocals(astGetProc()->l)
 	end if
 	dim as integer locals_changed = FALSE
@@ -8367,8 +8580,8 @@ private sub _emitProcBegin _
 	if( locals_changed ) then
 		'' Rebuild the storage index after removing unobserved stores.
 		hClearCLocalReferences()
-		hashInit(@c_local_refs, 256, TRUE)
-		if( env.clopt.debuginfo ) then hashInit(@c_debug_decls, 256, TRUE)
+		hashInit(@c_local_refs, C_LOCAL_HASH_BUCKETS, TRUE)
+		if( env.clopt.debuginfo ) then hashInit(@c_debug_decls, C_LOCAL_HASH_BUCKETS, TRUE)
 		hMarkReferencedLocals(astGetProc()->l)
 	end if
 	hCStaticArrayInitializers(proc)
@@ -8453,20 +8666,9 @@ private sub _emitProcBegin _
 	sectionIndent( )
 	sectionBegin( )
 
-	'' A parameter can be used only by diagnostics or metadata that are
-	'' compiled out in the generated C. Keep strict C builds warning-free
-	'' without removing any warning classes from the compiler profile.
-	dim as FBSYMBOL ptr unused_param = symbGetProcLastParam( proc )
-	do while( unused_param <> NULL )
-		if( symbGetParamMode( unused_param ) <> FB_PARAMMODE_VARARG ) then
-			dim as integer unused_dtype = any
-			dim as FBSYMBOL ptr unused_subtype = any
-			symbGetRealParamDtype( unused_param, unused_dtype, unused_subtype )
-			hWriteLine( "(void)" + hCNativeParameterName( proc, unused_param, _
-			                                            unused_dtype, unused_subtype ) + ";" )
-		end if
-		unused_param = symbGetProcPrevParam( proc, unused_param )
-	loop
+	'' hCAbiWriteOutput checks the finished body for references. An
+	'' unconditional (void)param here would mark every parameter as used,
+	'' including the ones that need named storage only for debugging.
 
 	'' CLongDouble is stored as a byte-backed UDT in FreeBASIC, while the
 	'' CDecl boundary receives native C long double values.
@@ -8552,9 +8754,10 @@ private sub hDropUnusedProcEntry( byval label as FBSYMBOL ptr )
 		dim as string suffix = "#endif" + NEWLINE
 		dim as string extra = prefix + suffix
 		var previouslen = e->bufferlen
-		sectionAppend( e, strptr(extra), len(extra) )
-		if( e->bufferlen - previouslen <> len(extra) ) then exit sub
-		memmove( e->buffer + ctx.procentryoffset + ctx.procentrybytes + len(extra), _
+		dim as uinteger extra_bytes = cuint(len(extra))
+		sectionAppend( e, strptr(extra), extra_bytes )
+		if( e->bufferlen - previouslen <> extra_bytes ) then exit sub
+		memmove( e->buffer + ctx.procentryoffset + ctx.procentrybytes + extra_bytes, _
 		         e->buffer + ctx.procentryoffset + ctx.procentrybytes, tailbytes )
 		memmove( e->buffer + ctx.procentryoffset + len(prefix), _
 		         e->buffer + ctx.procentryoffset, ctx.procentrybytes )
@@ -8579,6 +8782,10 @@ private sub _emitProcEnd _
 		byval exitlabel as FBSYMBOL ptr _
 	)
 
+	if( proc = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	hAsmEndNames( )
 	dim as string mangled
 	dim as EXPRCACHENODE ptr cachenode = any

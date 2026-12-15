@@ -64,7 +64,7 @@ declare function hBaseMemberAccess( ) as integer
 declare function hForwardCall( ) as integer
 
 function cAssignFunctResult( byval is_return as integer ) as integer
-	dim as FBSYMBOL ptr res = any, subtype = any
+	dim as FBSYMBOL ptr res = any
 	dim as ASTNODE ptr rhs = any, expr = any
 	dim as integer has_ctor = any, has_defctor = any, assignoptions = any
 	dim as LEX_LOCATION semantic_site, semantic_start, semantic_end
@@ -74,8 +74,6 @@ function cAssignFunctResult( byval is_return as integer ) as integer
 	dim as longint semantic_result_expression = 0
 	dim as FBSYMBOL ptr semantic_result_variable = NULL
 	dim as string semantic_reference_form = "value"
-
-	function = FALSE
 
 	res = symbGetProcResult( parser.currproc )
 	if( res = NULL ) then
@@ -209,7 +207,7 @@ function cAssignFunctResult( byval is_return as integer ) as integer
 			dim as integer is_ctorcall = any
 			rhs = astBuildImplicitCtorCallEx( res, rhs, astBydescArrayArg( rhs ), is_ctorcall )
 			if( rhs = NULL ) then
-				exit function
+				return FALSE
 			end if
 
 			if( is_ctorcall ) then
@@ -249,7 +247,7 @@ function cAssignFunctResult( byval is_return as integer ) as integer
 		astAdd( expr )
 	end if
 
-	function = TRUE
+	return TRUE
 end function
 
 sub hMethodCallAddInstPtrOvlArg _
@@ -506,7 +504,6 @@ private function hProcSymbol _
 
 	dim as integer do_call = any
 
-	function = FALSE
 	dim as LEX_LOCATION semantic_site = lexGetCurrentLocation( )
 	dim as longint semantic_nonphysical = lexGetNonphysicalTokenCount( )
 
@@ -580,7 +577,7 @@ private function hProcSymbol _
 	'' skip the '='
 	lexSkipToken( )
 
-	function = cAssignFunctResult( FALSE )
+	return cAssignFunctResult( FALSE )
 end function
 
 '':::::
@@ -591,8 +588,6 @@ private function hVarSymbol _
 	) as integer
 
 	dim as ASTNODE ptr expr = any
-
-	function = FALSE
 
 	'' must process variables here, multiple calls to
 	'' Identifier() will fail if a namespace was explicitly
@@ -616,124 +611,75 @@ private function hVarSymbol _
 		end if
 	end if
 
-	function = cAssignmentOrPtrCallEx( expr )
+	return cAssignmentOrPtrCallEx( expr )
 
 end function
 
-private function hMatchesDefdtype( byval sym as FBSYMBOL ptr, byval defdtype as integer ) as integer
+private function hMatchesDefdtype( byref sym as FBSYMBOL, byval defdtype as integer ) as integer
 	if( defdtype = FB_DATATYPE_STRING ) then
-		select case( symbGetType( sym ) )
+		select case( symbGetType( @sym ) )
 		case FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_FIXSTR, FB_DATATYPE_CHAR
 			function = TRUE
 		case else
 			function = FALSE
 		end select
 	else
-		function = (symbGetType( sym ) = defdtype)
+		function = (symbGetType( @sym ) = defdtype)
 	end if
 end function
 
 ''::::
+'' Without a suffix DEFtype applies only to suffixed variables. A
+'' suffixed RTL procedure or keyword must be named with its suffix.
+private function hMatchesQbName _
+	( byref sym as FBSYMBOL, byval suffix as integer, byval defdtype as integer ) as integer
+
+	if( suffix <> FB_DATATYPE_INVALID ) then return hMatchesDefdtype( sym, suffix )
+	if( symbIsSuffixed( @sym ) = FALSE ) then return TRUE
+
+	select case as const symbGetClass( @sym )
+	case FB_SYMBCLASS_VAR
+		return hMatchesDefdtype( sym, defdtype )
+	case FB_SYMBCLASS_PROC
+		return (symbGetIsRTL( @sym ) = FALSE)
+	case else
+		return FALSE
+	end select
+end function
+
 private function hAssignOrCall_QB _
 	( _
 		byval chain_ as FBSYMCHAIN ptr, _
 		byval iscall as integer _
 	) as integer
 
-	function = FALSE
-
-	dim as zstring ptr id = lexGetText( )
 	dim as integer suffix = lexGetType( )
-	dim as integer defdtype = symbGetDefType( id )
+	dim as integer defdtype = symbGetDefType( lexGetText( ) )
 
 	do while( chain_ <> NULL )
-
 		dim as FBSYMBOL ptr sym = chain_->sym
 		dim as FBSYMBOL ptr var_sym = NULL
-
-		'' no suffix?
-		if( suffix = FB_DATATYPE_INVALID ) then
-			do
-				dim as integer is_match = TRUE
-				'' is the original symbol suffixed?
-				if( symbIsSuffixed( sym ) ) then
-					'' if it's a VAR, lookup the default type (last DEF###) in
-					'' the case symbol could not be found..
-					if( symbGetClass( sym ) = FB_SYMBCLASS_VAR ) then
-						is_match = hMatchesDefdtype( sym, defdtype )
+		while( sym <> NULL )
+			if( hMatchesQbName( *sym, suffix, defdtype ) ) then
+				select case as const symbGetClass( sym )
+				case FB_SYMBCLASS_PROC
+					return hProcSymbol( NULL, sym, iscall )
+				case FB_SYMBCLASS_KEYWORD
+					return cQuirkStmt( sym->key.id )
+				case FB_SYMBCLASS_VAR
+					if( (var_sym = NULL) andalso symbVarCheckAccess( sym ) ) then
+						var_sym = sym
 					end if
-				end if
+				end select
+			end if
+			sym = sym->hash.next
+		wend
 
-				if( is_match ) then
-					select case as const symbGetClass( sym )
-					'' proc?
-					case FB_SYMBCLASS_PROC
-						'' if it's a RTL func, the suffix is obligatory
-						if( symbGetIsRTL( sym ) ) then
-							is_match = (symbIsSuffixed( sym ) = FALSE)
-						end if
-
-						if( is_match ) then
-							return hProcSymbol( NULL, sym, iscall )
-						end if
-
-					'' variable?
-					case FB_SYMBCLASS_VAR
-						if( var_sym = NULL ) then
-							if( symbVarCheckAccess( sym ) ) then
-								var_sym = sym
-							end if
-						end if
-
-					'' quirk-keyword?
-					case FB_SYMBCLASS_KEYWORD
-						'' only if not suffixed
-						if( symbIsSuffixed( sym ) = FALSE ) then
-							return cQuirkStmt( sym->key.id )
-						end if
-
-					end select
-				end if
-
-				sym = sym->hash.next
-			loop while( sym <> NULL )
-
-		'' suffix..
-		else
-			do
-				if( hMatchesDefdtype( sym, suffix ) ) then
-					select case as const symbGetClass( sym )
-					'' proc?
-					case FB_SYMBCLASS_PROC
-						return hProcSymbol( NULL, sym, iscall )
-
-					'' variable?
-					case FB_SYMBCLASS_VAR
-						if( var_sym = NULL ) then
-							if( symbVarCheckAccess( sym ) ) then
-								var_sym = sym
-							end if
-						end if
-
-					'' quirk-keyword?
-					case FB_SYMBCLASS_KEYWORD
-						return cQuirkStmt( sym->key.id )
-
-					end select
-				end if
-
-				sym = sym->hash.next
-			loop while( sym <> NULL )
-		end if
-
-		'' vars have the less priority than keywords and rtl procs
-		if( var_sym <> NULL ) then
-			return hVarSymbol( var_sym, iscall )
-		end if
-
+		'' A variable loses to a procedure or keyword in the same scope.
+		if( var_sym <> NULL ) then return hVarSymbol( var_sym, iscall )
 		chain_ = symbChainGetNext( chain_ )
 	loop
-
+	return FALSE
 end function
 
 private function hAssignOrPtrCall _
@@ -759,7 +705,7 @@ private function hAssignOrPtrCall _
 		end if
 	end if
 
-	function = cAssignmentOrPtrCallEx( expr )
+	return cAssignmentOrPtrCallEx( expr )
 end function
 
 ''::::
@@ -1024,8 +970,7 @@ function cProcCallOrAssign _
 end function
 
 private sub hCtorChain( )
-	dim as FBSYMBOL ptr proc = any, parent = any, this_ = any, ctor_head = any
-	dim as ASTNODE ptr this_expr = any
+	dim as FBSYMBOL ptr parent = any
 
 	'' CONSTRUCTOR() chaining is only allowed inside constructors.
 	if( symbIsConstructor( parser.currproc ) = FALSE ) then
@@ -1061,7 +1006,7 @@ end sub
 
 ''  BaseInit  =  BASE (CtorCall | Initializer)
 private sub hBaseInit( )
-	dim as FBSYMBOL ptr parent = any, base_ = any, subtype = any
+	dim as FBSYMBOL ptr base_ = any, subtype = any
 	dim as ASTNODE ptr initree = any, ctorcall = any
 
 	'' BASE() is only allowed inside constructors...
@@ -1173,7 +1118,7 @@ private function hBaseMemberAccess( ) as integer
 	loop
 
 	dim as FBSYMCHAIN chain_ = (base_, NULL, FALSE)
-	function = hAssignOrCall( symbGetSubType( base_ ), @chain_, FALSE, FB_PARSEROPT_EXPLICITBASE )
+	return hAssignOrCall( symbGetSubType( base_ ), @chain_, FALSE, FB_PARSEROPT_EXPLICITBASE )
 end function
 
 function hForwardCall( ) as integer

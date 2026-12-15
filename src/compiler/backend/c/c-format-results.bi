@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-format-results.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Preserve literal format contracts across native translation calls.
 	Responsibilities: Recognize libc translation signatures, retain their literal
 	arguments and carry native format checking through evaluated result registers.

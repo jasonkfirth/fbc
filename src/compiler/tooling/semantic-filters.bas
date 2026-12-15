@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - native symbol filters
 '' File: tooling/semantic-filters.bas
+'' The module owns the filter stack. A nested lookup must finish before the
+'' enclosing candidate list is resumed.
 '' Purpose: Copy actual class, suffix and default-type filtering decisions.
 '' Responsibilities: Candidate order, native access results and selected symbols.
 '' This file intentionally does NOT contain: name lookup or replacement selection policy.
@@ -68,7 +70,8 @@ end function
 
 private function hSymbol( byval sym as FBSYMBOL ptr ) as string
 	dim as integer symbol_class = 0
-	dim as longint dtype = FB_DATATYPE_INVALID, attrib, pattrib, identity
+	dim as longint dtype = FB_DATATYPE_INVALID
+	dim as longint attrib, pattrib, identity
 	dim as FBSYMBOL ptr owner = NULL
 	if( sym <> NULL ) then
 		symbol_class = sym->class
@@ -91,11 +94,11 @@ end function
 sub fbSemanticModelQualifiedFilterUse( byval lookup_id as longint, byval filter_id as longint, _
 	byval requested_class as integer, byval result as FBSYMBOL ptr )
 	if( hEnabled( ) = FALSE ) then exit sub
-	if( lookup_id <= 0 or filter_id < 0 or filter_id > filter_begins or qualified_uses >= FILTER_EVENT_LIMIT ) then
+	if( lookup_id <= 0 orelse filter_id < 0 orelse filter_id > filter_begins orelse qualified_uses >= FILTER_EVENT_LIMIT ) then
 		fbSemanticModelFailAt("invalid native qualified class-filter link")
 		exit sub
 	end if
-	if( filter_id = 0 and result <> NULL ) then
+	if( filter_id = 0 andalso result <> NULL ) then
 		fbSemanticModelFailAt("native qualified class-filter result has no filter")
 		exit sub
 	end if
@@ -139,7 +142,7 @@ end function
 
 function fbSemanticModelFilterCandidate( byval sym as FBSYMBOL ptr, byval matches as integer, _
 	byref reason as const string ) as integer
-	if( hEnabled( ) = FALSE or filter_depth = 0 ) then return matches
+	if( hEnabled( ) = FALSE orelse filter_depth = 0 ) then return matches
 	if( sym = NULL ) then fbSemanticModelFailAt("native symbol filter has no candidate"): return matches
 	filter_candidates += 1
 	with filter_stack(filter_depth - 1)
@@ -154,9 +157,9 @@ function fbSemanticModelFilterCandidate( byval sym as FBSYMBOL ptr, byval matche
 end function
 
 function fbSemanticModelFilterAccess( byval allowed as integer ) as integer
-	if( hEnabled( ) = FALSE or filter_depth = 0 ) then return allowed
+	if( hEnabled( ) = FALSE orelse filter_depth = 0 ) then return allowed
 	with filter_stack(filter_depth - 1)
-		if( .matched = FALSE or .variable = FALSE or .access_result <> INVALID ) then
+		if( .matched = FALSE orelse .variable = FALSE orelse .access_result <> INVALID ) then
 			fbSemanticModelFailAt("native symbol filter access has no pending variable")
 			return allowed
 		end if
@@ -177,18 +180,18 @@ function fbSemanticModelFilterEnd( byval identity as longint, byval result as FB
 		if( .identity <> identity ) then fbSemanticModelFailAt("native symbol filter end has another entry"): return result
 		select case outcome
 		case "selected"
-			if( result = NULL or .matched = FALSE or (.variable and .access_result <> 1) ) then
+			if( result = NULL orelse .matched = FALSE orelse (.variable andalso .access_result <> 1) ) then
 				fbSemanticModelFailAt("native symbol filter selection has no eligible candidate")
 				return result
 			end if
 			selected = .ordinal
 		case "denied"
-			if( result <> NULL or .matched = FALSE or .access_result <> 0 ) then
+			if( result <> NULL orelse .matched = FALSE orelse .access_result <> 0 ) then
 				fbSemanticModelFailAt("native symbol filter denial has no access result")
 				return result
 			end if
 		case "not-found"
-			if( result <> NULL or .matched ) then fbSemanticModelFailAt("native symbol filter absence contradicts a candidate"): return result
+			if( result <> NULL orelse .matched ) then fbSemanticModelFailAt("native symbol filter absence contradicts a candidate"): return result
 		case else
 			fbSemanticModelFailAt("invalid native symbol filter outcome")
 			return result

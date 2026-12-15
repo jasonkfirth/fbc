@@ -61,17 +61,6 @@ end type
 '' Portable integers and writer dictionary
 '' -------------------------------------------------------------------------
 
-private function FbcSemVarint(byval number as ulongint) as string
-	dim as string result
-	do
-		dim as ubyte part = number and 127
-		number shr= 7
-		if number <> 0 then part or= 128
-		result += chr(part)
-	loop while number <> 0
-	return result
-end function
-
 private function FbcSemGetVarint(byref bytes_text as const string, byref position as long, _
 	byval end_position as long, byref number as ulongint) as integer
 	number = 0
@@ -90,10 +79,10 @@ private function FbcSemGetVarint(byref bytes_text as const string, byref positio
 	return 0
 end function
 
-private function FbcSemHash(byref text as const string) as ulong
+private function FbcSemHash(byval text as const ubyte ptr, byval bytes as integer) as ulong
 	'' FNV-1a's 32-bit offset basis and prime; buckets have a power-of-two count.
 	dim as ulong result = 2166136261U
-	for index as integer = 0 to len(text) - 1
+	for index as integer = 0 to bytes - 1
 		result = culng((culngint(result xor text[index]) * 16777619ULL) and &hffffffffULL)
 	next
 	return result and (FBCSEM_BINARY_HASH_BUCKETS - 1)
@@ -103,7 +92,7 @@ private sub FbcSemRollback(byref dictionary as FbcSemDictionary, byval count as 
 	if count < 0 orelse count > dictionary.count then exit sub
 	while dictionary.count > count
 		dim as long slot = dictionary.count
-		dim as ulong bucket = FbcSemHash(dictionary.values(slot))
+		dim as ulong bucket = FbcSemHash(strptr(dictionary.values(slot)), len(dictionary.values(slot)))
 		dictionary.heads(bucket) = dictionary.links(slot)
 		dictionary.bytes -= len(dictionary.values(slot))
 		dictionary.values(slot) = ""
@@ -111,18 +100,67 @@ private sub FbcSemRollback(byref dictionary as FbcSemDictionary, byval count as 
 	wend
 end sub
 
-private function FbcSemEncodeString(byref dictionary as FbcSemDictionary, _
-	byref text as const string) as string
-	dim as ulong bucket = FbcSemHash(text)
+'' All offsets below are zero based, with an exclusive end. Borrow the
+'' input only for this record. Only a new dictionary entry needs a copy.
+type FbcSemFrame
+	data as string
+	used as integer
+	property_id as integer
+end type
+
+private function FbcSemReserve(byref frame as FbcSemFrame, byval amount as integer) as integer
+	'' The length prefix is outside the record's payload limit.
+	const capacity_limit = FBCSEM_BINARY_MAX_RECORD + 4
+	if amount > capacity_limit - frame.used then return 0
+	dim as integer needed = frame.used + amount
+	if needed <= len(frame.data) then return -1
+	dim as integer capacity = len(frame.data) * 2
+	if capacity < needed then capacity = needed
+	if capacity > capacity_limit then capacity = capacity_limit
+	frame.data += space(capacity - len(frame.data))
+	return len(frame.data) = capacity
+end function
+
+private function FbcSemPutToken(byref frame as FbcSemFrame, byval number as ulongint) as integer
+	do
+		if frame.used >= len(frame.data) andalso FbcSemReserve(frame, 1) = 0 then return 0
+		dim as ubyte part = number and 127
+		number shr= 7
+		if number <> 0 then part or= 128
+		frame.data[frame.used] = part
+		frame.used += 1
+	loop while number <> 0
+	return -1
+end function
+
+private function FbcSemPutString(byref frame as FbcSemFrame, byref dictionary as FbcSemDictionary, _
+	byref text as const string, byval first as integer, byval ending as integer) as integer
+	dim as integer bytes = ending - first
+	if bytes = 0 then return FbcSemPutToken(frame, 0)
+	dim as ulong bucket = FbcSemHash(strptr(text) + first, bytes)
 	dim as long slot = dictionary.heads(bucket)
 	while slot > 0
-		if dictionary.values(slot) = text then return FbcSemVarint((culngint(slot) shl 3) or 3)
+		if len(dictionary.values(slot)) = bytes then
+			dim as integer matched = 0
+			while matched < bytes
+				if dictionary.values(slot)[matched] <> text[first + matched] then exit while
+				matched += 1
+			wend
+			if matched = bytes then return FbcSemPutToken(frame, (culngint(slot) shl 3) or 3)
+		end if
 		slot = dictionary.links(slot)
 	wend
-	if dictionary.count >= FBCSEM_BINARY_MAX_STRINGS orelse _
-	   len(text) > FBCSEM_BINARY_MAX_STRING_BYTES - dictionary.bytes then
-		return FbcSemVarint((culngint(len(text)) shl 3) or 5) + text
-	end if
+	'' A full dictionary still permits literal strings and existing references.
+	dim as integer kind = 5
+	if dictionary.count < FBCSEM_BINARY_MAX_STRINGS andalso _
+	   bytes <= FBCSEM_BINARY_MAX_STRING_BYTES - dictionary.bytes then kind = 4
+	if FbcSemPutToken(frame, (culngint(bytes) shl 3) or kind) = 0 then return 0
+	if FbcSemReserve(frame, bytes) = 0 then return 0
+	for index as integer = first to ending - 1
+		frame.data[frame.used] = text[index]
+		frame.used += 1
+	next
+	if kind = 5 then return -1
 	if dictionary.count + 1 >= dictionary.capacity then
 		dim as long capacity = dictionary.capacity * 2
 		if capacity = 0 then capacity = 256
@@ -131,29 +169,32 @@ private function FbcSemEncodeString(byref dictionary as FbcSemDictionary, _
 		redim preserve dictionary.links(0 to capacity - 1)
 		dictionary.capacity = capacity
 	end if
-	dictionary.count += 1
-	slot = dictionary.count
-	dictionary.values(slot) = text
+	slot = dictionary.count + 1
+	if ubound(dictionary.values) < slot orelse ubound(dictionary.links) < slot then return 0
+	dictionary.values(slot) = mid(text, first + 1, bytes)
+	if len(dictionary.values(slot)) <> bytes then return 0
 	dictionary.links(slot) = dictionary.heads(bucket)
 	dictionary.heads(bucket) = slot
-	dictionary.bytes += len(text)
-	return FbcSemVarint((culngint(len(text)) shl 3) or 4) + text
+	dictionary.bytes += bytes
+	dictionary.count = slot
+	return -1
 end function
 
-private function FbcSemDecimal(byref text as const string, byref magnitude as ulongint, _
-	byref negative as integer) as integer
+#ifndef FBC_SEMANTIC_BINARY_WRITER_ONLY
+private function FbcSemEncodeString(byref dictionary as FbcSemDictionary, _
+	byref text as const string) as string
+	dim as FbcSemFrame frame
+	if FbcSemPutString(frame, dictionary, text, 0, len(text)) = 0 then return ""
+	return left(frame.data, frame.used)
+end function
+#endif
+
+private function FbcSemDecimal(byref text as const string, byval first as integer, _
+	byval ending as integer, byref magnitude as ulongint) as integer
 	magnitude = 0
-	negative = 0
-	dim as integer start = 0
-	if len(text) = 0 then return 0
-	if text[0] = asc("-") then
-		negative = -1
-		start = 1
-	end if
-	if start >= len(text) then return 0
-	if text[start] = asc("0") andalso len(text) - start > 1 then return 0
-	if negative andalso mid(text, start + 1) = "0" then return 0
-	for index as integer = start to len(text) - 1
+	if first >= ending then return 0
+	if text[first] = asc("0") andalso ending - first > 1 then return 0
+	for index as integer = first to ending - 1
 		dim as integer digit = text[index] - asc("0")
 		if digit < 0 orelse digit > 9 then return 0
 		if magnitude > (FBCSEM_BINARY_MAX_INTEGER - digit) \ 10 then return 0
@@ -162,48 +203,51 @@ private function FbcSemDecimal(byref text as const string, byref magnitude as ul
 	return -1
 end function
 
-private function FbcSemEncodeField(byref dictionary as FbcSemDictionary, _
-	byref text as const string) as string
-	if len(text) = 0 then return chr(0)
-	'' Many observation receipts contain their own tab-separated fields, escaped
-	'' once by the outer record. Encode those components too, rather than keeping
-	'' a unique, long textual tuple for every expression or declaration.
-	if instr(text, "%09") > 0 then
-		dim as integer count = 1, cursor = 1
-		do
-			dim as integer separator = instr(cursor, text, "%09")
-			if separator = 0 then exit do
-			count += 1
-			cursor = separator + 3
-		loop while count <= FBCSEM_BINARY_MAX_TUPLE_ITEMS
-		if count <= FBCSEM_BINARY_MAX_TUPLE_ITEMS then
-			dim as string result = FbcSemVarint((culngint(count) shl 3) or 7)
-			cursor = 1
-			for index as integer = 1 to count
-				dim as integer separator = instr(cursor, text, "%09")
-				if separator = 0 then separator = len(text) + 1
-				result += FbcSemEncodeField(dictionary, mid(text, cursor, separator - cursor))
-				cursor = separator + 3
-			next
-			return result
-		end if
-	end if
+private function FbcSemPutScalar(byref frame as FbcSemFrame, byref dictionary as FbcSemDictionary, _
+	byref text as const string, byval first as integer, byval ending as integer) as integer
+	if first = ending then return FbcSemPutToken(frame, 0)
 	dim as ulongint magnitude
-	dim as integer negative
-	if FbcSemDecimal(text, magnitude, negative) then
-		return FbcSemVarint((magnitude shl 3) or iif(negative, 2, 1))
+	if text[first] = asc("-") then
+		'' Preserve the spelling of negative zero and noncanonical decimals.
+		if FbcSemDecimal(text, first + 1, ending, magnitude) andalso magnitude <> 0 then _
+			return FbcSemPutToken(frame, (magnitude shl 3) or 2)
+	elseif FbcSemDecimal(text, first, ending, magnitude) then
+		return FbcSemPutToken(frame, (magnitude shl 3) or 1)
 	end if
-	'' Observation keys frequently append a source identity to a stable name.
-	'' Intern the name once rather than allocating one string for every ID.
-	dim as integer separator = instrrev(text, ":")
-	if separator > 1 andalso separator < len(text) then
-		dim as string suffix = mid(text, separator + 1)
-		if FbcSemDecimal(suffix, magnitude, negative) andalso negative = 0 then
-			dim as string prefix = left(text, separator)
-			return chr(6) + FbcSemEncodeString(dictionary, prefix) + FbcSemVarint(magnitude)
+	'' Indexed observation names share the prefix through the last colon.
+	for separator as integer = ending - 2 to first + 1 step -1
+		if text[separator] <> asc(":") then continue for
+		if FbcSemDecimal(text, separator + 1, ending, magnitude) then
+			if FbcSemPutToken(frame, 6) = 0 then return 0
+			if FbcSemPutString(frame, dictionary, text, first, separator + 1) = 0 then return 0
+			return FbcSemPutToken(frame, magnitude)
 		end if
+		exit for
+	next
+	return FbcSemPutString(frame, dictionary, text, first, ending)
+end function
+
+private function FbcSemPutField(byref frame as FbcSemFrame, byref dictionary as FbcSemDictionary, _
+	byref text as const string, byval first as integer, byval ending as integer) as integer
+	'' Escaped tabs delimit tuple members. Keep oversized tuples scalar, as
+	'' required by the bounded decoder. Empty leading/trailing members count.
+	dim as integer count = 1
+	for index as integer = first to ending - 3
+		if text[index] = asc("%") andalso text[index + 1] = asc("0") andalso text[index + 2] = asc("9") then
+			count += 1
+			if count > FBCSEM_BINARY_MAX_TUPLE_ITEMS then exit for
+		end if
+	next
+	if count > 1 andalso count <= FBCSEM_BINARY_MAX_TUPLE_ITEMS then
+		if FbcSemPutToken(frame, (culngint(count) shl 3) or 7) = 0 then return 0
+		for index as integer = first to ending - 3
+			if text[index] = asc("%") andalso text[index + 1] = asc("0") andalso text[index + 2] = asc("9") then
+				if FbcSemPutScalar(frame, dictionary, text, first, index) = 0 then return 0
+				first = index + 3
+			end if
+		next
 	end if
-	return FbcSemEncodeString(dictionary, text)
+	return FbcSemPutScalar(frame, dictionary, text, first, ending)
 end function
 
 private function FbcSemPart(byref text as const string, byval field_index as integer) as string
@@ -232,29 +276,56 @@ private function FbcSemTagId(byref tag as const string) as integer
 	return FbcSemElementId(tag)
 end function
 
+'' The writer owns one reusable frame. Only the first used bytes belong
+'' to this record. Do not publish them until encoding and backpatching
+'' succeed. A rejected row must also discard its new dictionary entries.
+private function FbcSemBuildFrame(byref frame as FbcSemFrame, byref dictionary as FbcSemDictionary, _
+	byref line_text as const string) as integer
+	frame.used = 0
+	dim as integer tag_end = instr(line_text, chr(9))
+	if tag_end = 0 then return 0
+	dim as integer identity
+	'' Property observations account for most records. Cache the generated
+	'' tag ID in the writer rather than materializing "K" for each lookup.
+	if tag_end = 2 andalso line_text[0] = asc("K") then
+		if frame.property_id = 0 then frame.property_id = FbcSemTagId("K")
+		identity = frame.property_id
+	else
+		identity = FbcSemTagId(left(line_text, tag_end - 1))
+	end if
+	if identity < 1 orelse identity > 255 then return 0
+	const initial_bytes = 128
+	if len(frame.data) < initial_bytes then
+		frame.data = space(initial_bytes)
+		if len(frame.data) <> initial_bytes then return 0
+	end if
+	frame.used = 6  '' Four length bytes followed by the tag and count.
+	frame.data[4] = identity
+	dim as long checkpoint = dictionary.count
+	dim as integer first = tag_end, count = 0
+	for index as integer = first to len(line_text)
+		if index < len(line_text) andalso line_text[index] <> 9 then continue for
+		count += 1
+		if count > 254 orelse FbcSemPutField(frame, dictionary, line_text, first, index) = 0 then
+			FbcSemRollback dictionary, checkpoint
+			frame.used = 0
+			return 0
+		end if
+		first = index + 1
+	next
+	frame.data[5] = count
+	dim as ulong bytes = frame.used - 4
+	for index as integer = 0 to 3
+		frame.data[index] = (bytes shr (index * 8)) and 255
+	next
+	return -1
+end function
+
 private function FbcSemEncodeRecord(byref dictionary as FbcSemDictionary, _
 	byref line_text as const string) as string
-	dim as integer tag_end = instr(line_text, chr(9))
-	if tag_end = 0 then return ""
-	dim as integer identity = FbcSemTagId(left(line_text, tag_end - 1))
-	if identity < 1 orelse identity > 255 then return ""
-	dim as integer count = 1
-	for index as integer = tag_end to len(line_text) - 1
-		if line_text[index] = 9 then count += 1
-	next
-	if count > 254 then return ""
-	dim as string result = chr(identity) + chr(count)
-	dim as integer start = tag_end + 1
-	for index as integer = 1 to count
-		dim as integer ending = instr(start, line_text, chr(9))
-		if ending = 0 then ending = len(line_text) + 1
-		result += FbcSemEncodeField(dictionary, mid(line_text, start, ending - start))
-		start = ending + 1
-	next
-	if len(result) > FBCSEM_BINARY_MAX_RECORD then return ""
-	'' Frames use an explicitly little-endian 32-bit byte length.
-	dim as ulong bytes = len(result)
-	return chr(bytes and 255, (bytes shr 8) and 255, (bytes shr 16) and 255, (bytes shr 24) and 255) + result
+	dim as FbcSemFrame frame
+	if FbcSemBuildFrame(frame, dictionary, line_text) = 0 then return ""
+	return left(frame.data, frame.used)
 end function
 
 private function FbcSemHeader(byref producer as const string, byref mode as const string, _
@@ -282,6 +353,10 @@ end function
 '' Bounded file reader and immutable indexed values
 '' -------------------------------------------------------------------------
 #ifndef FBC_SEMANTIC_BINARY_WRITER_ONLY
+private function FbcSemHeaderNumber(byref text as const string, byref number as ulongint) as integer
+	return FbcSemDecimal(text, 0, len(text), number)
+end function
+
 private sub FbcSemReset(byref reader as FbcSemReader)
 	erase reader.strings
 	erase reader.tags
@@ -360,10 +435,9 @@ private function FbcSemStart(byref reader as FbcSemReader, byref input_bytes as 
 				return 0
 			end if
 			dim as ulongint identity, arity
-			dim as integer negative
-			if FbcSemDecimal(FbcSemPart(line_text, 1), identity, negative) = 0 orelse negative then exit while
+			if FbcSemHeaderNumber(FbcSemPart(line_text, 1), identity) = 0 then exit while
 			if identity < 1 orelse identity > 255 then exit while
-			if FbcSemDecimal(FbcSemPart(line_text, 3), arity, negative) = 0 orelse negative then exit while
+			if FbcSemHeaderNumber(FbcSemPart(line_text, 3), arity) = 0 then exit while
 			if arity < 2 orelse arity > 255 orelse len(reader.tags(identity)) <> 0 then exit while
 			dim as string tag = FbcSemPart(line_text, 2)
 			dim as integer ordinal = FbcSemTagId(tag)
@@ -389,9 +463,8 @@ private function FbcSemStart(byref reader as FbcSemReader, byref input_bytes as 
 			end if
 			capability_names += capability + chr(9)
 			dim as ulongint version_number
-			dim as integer negative
-			if FbcSemDecimal(FbcSemPart(line_text, 2), version_number, negative) = 0 orelse _
-			   negative orelse version_number = 0 then
+			if FbcSemHeaderNumber(FbcSemPart(line_text, 2), version_number) = 0 orelse _
+			   version_number = 0 then
 				reader.failure = "invalid-capability-version:" + capability
 				return 0
 			end if
@@ -480,12 +553,15 @@ private function FbcSemReadValue(byref reader as FbcSemReader, byref position as
 	byval ending as long, byref value as string, byval loading as integer, _
 	byval prefix as integer = 0, byval grouped as integer = 0) as integer
 	dim as ulongint token
-	value = ""
 	if FbcSemGetVarint(reader.bytes_text, position, ending, token) = 0 then return 0
 	dim as integer kind = token and 7
 	dim as ulongint payload = token shr 3
 	select case kind
+	'' A sequential reader reuses its field buffers. Clear only a genuinely
+	'' empty field or the start of an assembled tuple. Every other successful
+	'' branch replaces the old bytes, including the base of an indexed name.
 	case 0
+		value = ""
 		return (payload = 0)
 	case 1, 2
 		value = ltrim(str(payload))
@@ -524,6 +600,7 @@ private function FbcSemReadValue(byref reader as FbcSemReader, byref position as
 		   payload > FBCSEM_BINARY_MAX_INTEGER then return 0
 		value += ltrim(str(payload))
 	case 7
+		value = ""
 		if prefix orelse grouped orelse payload < 2 orelse payload > FBCSEM_BINARY_MAX_TUPLE_ITEMS orelse _
 		   (reader.capabilities and 32) = 0 then return 0
 		for index as integer = 1 to payload

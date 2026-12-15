@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - semantic block observations
 '' File: tooling/semantic-blocks.bas
+'' Module state tracks block and exit ordinals until their final counts are
+'' written. The parser still owns the break lists.
 '' Purpose: Retain block boundaries and exits before native break lists are consumed.
 '' Responsibilities: Copy selected owners, targets, statement intervals and cleanup order.
 '' This file intentionally does NOT contain: branch validation or lifetime inference.
@@ -59,7 +61,7 @@ private sub hProperty( byref key as const string, byref value as const string )
 end sub
 
 private function hInterval( byval first as integer, byval last as integer ) as integer
-	if( (first < 0) or (last < first) ) then
+	if( (first < 0) orelse (last < first) ) then
 		fbSemanticModelFailAt("native block statement interval is reversed")
 		return FALSE
 	end if
@@ -95,7 +97,7 @@ sub fbSemanticModelProcedureBlock( byval node as ASTNODE ptr )
 	dim as longint proc_id = hSymbol(node->sym, FB_SYMBCLASS_PROC)
 	dim as longint entry_id = hSymbol(node->block.initlabel, FB_SYMBCLASS_LABEL)
 	dim as longint exit_id = hSymbol(node->block.exitlabel, FB_SYMBCLASS_LABEL)
-	if( (proc_id = 0) or (entry_id = 0) or (exit_id = 0) ) then exit sub
+	if( (proc_id = 0) orelse (entry_id = 0) orelse (exit_id = 0) ) then exit sub
 	dim as longint identity = hNext(procedure_count)
 	if( identity = 0 ) then exit sub
 	hProperty("native-procedure-block:" + fbSemanticModelNumber(identity), fbSemanticModelNumber(proc_id) + _
@@ -119,7 +121,7 @@ sub fbSemanticModelScopeBlock( byval node as ASTNODE ptr )
 	dim as longint scope_id = hSymbol(node->sym, FB_SYMBCLASS_SCOPE)
 	dim as longint parent_id = hOwner(node->block.parent->sym)
 	dim as longint proc_id = hSymbol(ast.proc.curr->sym, FB_SYMBCLASS_PROC)
-	if( (scope_id = 0) or (parent_id = 0) or (proc_id = 0) ) then exit sub
+	if( (scope_id = 0) orelse (parent_id = 0) orelse (proc_id = 0) ) then exit sub
 	dim as longint identity = hNext(scope_count)
 	if( identity = 0 ) then exit sub
 	hProperty("native-scope-block:" + fbSemanticModelNumber(identity), fbSemanticModelNumber(scope_id) + _
@@ -146,7 +148,7 @@ function fbSemanticModelScopeExit( byval node as ASTNODE ptr ) as longint
 	dim as longint proc_id = hSymbol(ast.proc.curr->sym, FB_SYMBCLASS_PROC)
 	dim as longint owner_id = hOwner(node->break.parent->sym)
 	dim as longint target_id = hSymbol(node->sym, FB_SYMBCLASS_LABEL)
-	if( (proc_id = 0) or (owner_id = 0) or (target_id = 0) ) then return 0
+	if( (proc_id = 0) orelse (owner_id = 0) orelse (target_id = 0) ) then return 0
 	dim as longint identity = hNext(exit_count)
 	if( identity = 0 ) then return 0
 	hProperty("native-scope-exit:" + fbSemanticModelNumber(identity), fbSemanticModelNumber(proc_id) + _
@@ -167,8 +169,9 @@ sub fbSemanticModelExitCleanup( byval branch as ASTNODE ptr, byval variable as F
 		fbSemanticModelFailAt("exit cleanup has no observed scope exit")
 		exit sub
 	end if
-	dim as longint variable_id = hSymbol(variable, FB_SYMBCLASS_VAR), owner_id = hOwner(owner)
-	if( (variable_id = 0) or (owner_id = 0) ) then exit sub
+	dim as longint variable_id = hSymbol(variable, FB_SYMBCLASS_VAR)
+	dim as longint owner_id = hOwner(owner)
+	if( (variable_id = 0) orelse (owner_id = 0) ) then exit sub
 	dim as longint identity = hNext(cleanup_count)
 	if( identity = 0 ) then exit sub
 	if( action <> NULL ) then
@@ -187,7 +190,7 @@ end sub
 
 sub fbSemanticModelCleanupNode( byval node as ASTNODE ptr, byval identity as longint )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (node = NULL) or (identity <= 0) ) then
+	if( (node = NULL) orelse (identity <= 0) ) then
 		fbSemanticModelFailAt("native cleanup node has unavailable inputs")
 		exit sub
 	end if

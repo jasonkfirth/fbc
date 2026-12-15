@@ -1,5 +1,6 @@
 '' Project: FreeBASIC C backend
 '' File: backend/c/c-callback-representation.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Recognize generic callback representation transfers.
 '' Responsibilities: Keep erased callback values distinct from typed call adapters.
 '' This file intentionally does NOT change call signatures or calling conventions.
@@ -42,9 +43,9 @@ end function
 private function hCCallbackRepresentationCast _
 	( byval dtype as integer, byval subtype as FBSYMBOL ptr, _
 	  byval input_dtype as integer, byval input_subtype as FBSYMBOL ptr ) as integer
-	if( typeGetDtAndPtrOnly(dtype) <> typeAddrOf(FB_DATATYPE_FUNCTION) or _
+	if( typeGetDtAndPtrOnly(dtype) <> typeAddrOf(FB_DATATYPE_FUNCTION) orelse _
 	    typeGetDtAndPtrOnly(input_dtype) <> typeAddrOf(FB_DATATYPE_FUNCTION) ) then return FALSE
-	if( subtype = NULL or input_subtype = NULL ) then return FALSE
+	if( subtype = NULL orelse input_subtype = NULL ) then return FALSE
 	if( symbIsProc(subtype) = FALSE or symbIsProc(input_subtype) = FALSE ) then return FALSE
 	'' A generic callback is a stored code address, not a promise that the
 	'' function can be invoked without arguments. APIs such as GCallback

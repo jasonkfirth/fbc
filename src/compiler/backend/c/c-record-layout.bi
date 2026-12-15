@@ -1,6 +1,7 @@
 /'
 Project: FreeBASIC C backend record layout
 File: backend/c/c-record-layout.bi
+Private implementation include for ir-hlc.bas.
 Purpose: Check each emitted named field against its compiler-owned byte offset.
 Responsibilities: Verify promoted anonymous fields without changing record declarations.
 This file intentionally does NOT pack records, add fields or alter aggregate ABI types.

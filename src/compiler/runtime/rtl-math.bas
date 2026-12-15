@@ -29,7 +29,7 @@
 
 declare function hRndCallback( byval sym as FBSYMBOL ptr ) as integer
 
-	dim shared as FB_RTL_PROCDEF funcdata( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata( 0 to ... ) = _
 	{ _
 		/' fb_LongintDIV cdecl ( byval x as longint, byval y as longint ) as longint '/ _
 		( _
@@ -509,10 +509,10 @@ function rtlMathUop _
 	'case AST_OP_FLOOR : sym = PROCLOOKUP( FLOOR )  '' unused
 	case else
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-		exit function
+		return NULL
 	end select
 
-	function = rtlOvlProcCall( sym, expr )
+	return rtlOvlProcCall( sym, expr )
 end function
 
 '' RTL functions to implement BOPs not directly supported by C/LLVM backends
@@ -531,10 +531,10 @@ function rtlMathBop _
 		sym = PROCLOOKUP( ATAN2 )  '' LLVM
 	case else
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-		exit function
+		return NULL
 	end select
 
-	function = rtlOvlProcCall( sym, lexpr, rexpr )
+	return rtlOvlProcCall( sym, lexpr, rexpr )
 end function
 
 private function hRndCallback( byval sym as FBSYMBOL ptr ) as integer

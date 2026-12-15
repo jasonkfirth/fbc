@@ -2,6 +2,7 @@
 '' -----------------------------------------
 ''
 '' File: backend/llvm/ir-llvm-builtins.bi
+'' Private implementation include for ir-llvm.bas.
 ''
 '' Purpose:
 ''
@@ -37,8 +38,9 @@ private sub hDeclareIntrinsic( byref pname as string, byref signature as string 
 end sub
 
 private function hBuiltinConstant _
-	( byval arg as IRVREG ptr, byval minimum as longint, byval maximum as longint ) as integer
-	if( irIsIMM( arg ) = FALSE ) then
+	( byval arg as IRVREG ptr, byval minimum as longint, byval maximum as longint, _
+	  byref value as longint ) as integer
+	if( (arg = NULL) orelse (irIsIMM( arg ) = FALSE) ) then
 		errReport( FB_ERRMSG_EXPECTEDCONST, , ": builtin argument" )
 		return FALSE
 	end if
@@ -47,6 +49,7 @@ private function hBuiltinConstant _
 		errReport( FB_ERRMSG_INVALIDDATATYPES, , ": builtin argument outside permitted range" )
 		return FALSE
 	end if
+	value = arg->value.i
 	return TRUE
 end function
 
@@ -63,6 +66,7 @@ end sub
 private function hBuiltinObjectBytes( byval arg as IRVREG ptr ) as longint
 	'' A pointer variable's storage size says nothing about its pointee.
 	'' Only a direct address of a fixed object supplies a known extent here.
+	if( arg = NULL ) then return -1
 	if( (arg->sym = NULL) or (arg->vidx <> NULL) ) then return -1
 	if( symbIsVar( arg->sym ) = FALSE ) then return -1
 	dim dtype as integer, subtype as FBSYMBOL ptr
@@ -80,22 +84,24 @@ private function hBuiltinObjectBytes( byval arg as IRVREG ptr ) as longint
 end function
 
 private function hEmitBuiltinCall _
-	( byval proc as FBSYMBOL ptr, byval vr as IRVREG ptr, byval level as integer ) as integer
+	( byref proc as FBSYMBOL, byval vr as IRVREG ptr, byval level as integer ) as integer
 
-	var builtin = hGetBuiltin( proc )
-	if( (builtin = LLVM_BUILTIN_NONE) or (builtin = LLVM_BUILTIN_LIBC) ) then return FALSE
+	var builtin = hGetBuiltin( @proc )
+	if( (builtin = LLVM_BUILTIN_NONE) orelse (builtin = LLVM_BUILTIN_LIBC) ) then return FALSE
 
 	'' Consume only this call's arguments. Nested calls share the same list.
 	'' Three operands cover every declaration, including optional prefetch hints.
-	dim args(0 to 2) as IRVREG ptr
+	const BINARY_ARGS = 2
+	const TERNARY_ARGS = 3
+	dim args(0 to TERNARY_ARGS - 1) as IRVREG ptr
 	dim as integer argc = 0
 	dim as longint objectbytes = -1
 	var arg = cptr( IRCALLARG ptr, listGetTail( @irhl.callargs ) )
 	while( arg andalso (arg->level = level) )
 		var prev = cptr( IRCALLARG ptr, listGetPrev( arg ) )
-		if( argc <= ubound( args ) ) then
+		if( (argc <= ubound( args )) andalso (arg->vr <> NULL) ) then
 			if( argc = 0 ) then objectbytes = hBuiltinObjectBytes( arg->vr )
-			args(argc) = hLoadCallArg( arg )
+			args(argc) = hLoadCallArg( *arg )
 		end if
 		argc += 1
 		listDelNode( @irhl.callargs, arg )
@@ -105,11 +111,11 @@ private function hEmitBuiltinCall _
 	dim as integer expected = 1
 	select case( builtin )
 	case LLVM_BUILTIN_OBJECT_SIZE, LLVM_BUILTIN_DYNAMIC_OBJECT_SIZE, LLVM_BUILTIN_EXPECT
-		expected = 2
+		expected = BINARY_ARGS
 	case LLVM_BUILTIN_OVERFLOW, LLVM_BUILTIN_EXPECT_PROBABILITY
-		expected = 3
+		expected = TERNARY_ARGS
 	case LLVM_BUILTIN_PREFETCH
-		if( (argc >= 1) and (argc <= 3) ) then expected = argc
+		if( (argc >= 1) andalso (argc <= TERNARY_ARGS) ) then expected = argc
 	case LLVM_BUILTIN_TRAP, LLVM_BUILTIN_UNREACHABLE
 		expected = 0
 	end select
@@ -117,39 +123,9 @@ private function hEmitBuiltinCall _
 		errReport( FB_ERRMSG_ARGCNTMISMATCH, , ": builtin call" )
 		return TRUE
 	end if
-
-	'' ALIAS can name a builtin without including builtin.bi. Reject malformed
-	'' declarations here instead of sending an invalid intrinsic type to llc.
-	dim as integer validtypes = TRUE
-	select case( builtin )
-	case LLVM_BUILTIN_FFS, LLVM_BUILTIN_CLZ, LLVM_BUILTIN_CTZ, LLVM_BUILTIN_CLRSB, _
-	     LLVM_BUILTIN_POPCOUNT, LLVM_BUILTIN_PARITY, LLVM_BUILTIN_BSWAP, _
-	     LLVM_BUILTIN_OVERFLOW, LLVM_BUILTIN_EXPECT, LLVM_BUILTIN_EXPECT_PROBABILITY
-		validtypes = (typeIsPtr( args(0)->dtype ) = FALSE) and _
-		    (typeGetClass( args(0)->dtype ) = FB_DATACLASS_INTEGER)
-		var bytes = typeGetSize( args(0)->dtype )
-		validtypes and= (bytes = 4) or (bytes = 8) or _
-		    ((builtin = LLVM_BUILTIN_BSWAP) and (bytes = 2))
-		if( (builtin = LLVM_BUILTIN_OVERFLOW) or (builtin = LLVM_BUILTIN_EXPECT) or _
-		    (builtin = LLVM_BUILTIN_EXPECT_PROBABILITY) ) then
-			validtypes and= hEmitType( args(0)->dtype, args(0)->subtype ) = _
-			    hEmitType( args(1)->dtype, args(1)->subtype )
-		end if
-		if( builtin = LLVM_BUILTIN_OVERFLOW ) then
-			validtypes and= hEmitType( args(2)->dtype, args(2)->subtype ) = _
-			    hEmitType( args(0)->dtype, args(0)->subtype ) + "*"
-		elseif( builtin = LLVM_BUILTIN_EXPECT_PROBABILITY ) then
-			validtypes and= typeGetDtAndPtrOnly( args(2)->dtype ) = FB_DATATYPE_DOUBLE
-		end if
-	case LLVM_BUILTIN_OBJECT_SIZE, LLVM_BUILTIN_DYNAMIC_OBJECT_SIZE, LLVM_BUILTIN_PREFETCH
-		validtypes = hEmitType( args(0)->dtype, args(0)->subtype ) = "i8*"
-	end select
-	if( validtypes = FALSE ) then
-		errReport( FB_ERRMSG_INVALIDDATATYPES, , ": invalid builtin declaration: " + *symbGetName( proc ) )
-		return TRUE
-	end if
-
-	if( (builtin = LLVM_BUILTIN_TRAP) or (builtin = LLVM_BUILTIN_UNREACHABLE) ) then
+	'' Consume the whole argument list before rejecting missing operands.
+	'' An early return in the loop would leak them into the enclosing call.
+	if( (builtin = LLVM_BUILTIN_TRAP) orelse (builtin = LLVM_BUILTIN_UNREACHABLE) ) then
 		if( builtin = LLVM_BUILTIN_TRAP ) then
 			hDeclareIntrinsic( "@llvm.trap", "void @llvm.trap()" )
 			hWriteLine( "call void @llvm.trap()" )
@@ -161,8 +137,48 @@ private function hEmitBuiltinCall _
 		return TRUE
 	end if
 
-	dim as string dtype = hEmitType( args(0)->dtype, args(0)->subtype )
-	dim as string operand = hVregToStr( args(0) )
+	var primary = args(0)
+	var secondary = args(1)
+	var third = args(TERNARY_ARGS - 1)
+	if( (primary = NULL) orelse _
+	    ((argc >= BINARY_ARGS) andalso (secondary = NULL)) orelse _
+	    ((argc >= TERNARY_ARGS) andalso (third = NULL)) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return TRUE
+	end if
+
+	dim as string dtype = hEmitType( primary->dtype, primary->subtype )
+
+	'' ALIAS can name a builtin without including builtin.bi. Reject malformed
+	'' declarations here instead of sending an invalid intrinsic type to llc.
+	dim as integer validtypes = TRUE
+	select case( builtin )
+	case LLVM_BUILTIN_FFS, LLVM_BUILTIN_CLZ, LLVM_BUILTIN_CTZ, LLVM_BUILTIN_CLRSB, _
+	     LLVM_BUILTIN_POPCOUNT, LLVM_BUILTIN_PARITY, LLVM_BUILTIN_BSWAP, _
+	     LLVM_BUILTIN_OVERFLOW, LLVM_BUILTIN_EXPECT, LLVM_BUILTIN_EXPECT_PROBABILITY
+		validtypes = (typeIsPtr( primary->dtype ) = FALSE) and _
+		    (typeGetClass( primary->dtype ) = FB_DATACLASS_INTEGER)
+		var bytes = typeGetSize( primary->dtype )
+		validtypes and= (bytes = sizeof(long)) orelse (bytes = sizeof(longint)) orelse _
+		    ((builtin = LLVM_BUILTIN_BSWAP) andalso (bytes = sizeof(short)))
+		if( (builtin = LLVM_BUILTIN_OVERFLOW) orelse (builtin = LLVM_BUILTIN_EXPECT) orelse _
+		    (builtin = LLVM_BUILTIN_EXPECT_PROBABILITY) ) then
+			validtypes and= (dtype = hEmitType( secondary->dtype, secondary->subtype ))
+		end if
+		if( builtin = LLVM_BUILTIN_OVERFLOW ) then
+			validtypes and= (hEmitType( third->dtype, third->subtype ) = dtype + "*")
+		elseif( builtin = LLVM_BUILTIN_EXPECT_PROBABILITY ) then
+			validtypes and= (typeGetDtAndPtrOnly( third->dtype ) = FB_DATATYPE_DOUBLE)
+		end if
+	case LLVM_BUILTIN_OBJECT_SIZE, LLVM_BUILTIN_DYNAMIC_OBJECT_SIZE, LLVM_BUILTIN_PREFETCH
+		validtypes = (dtype = "i8*")
+	end select
+	if( validtypes = FALSE ) then
+		errReport( FB_ERRMSG_INVALIDDATATYPES, , ": invalid builtin declaration: " + *symbGetName( @proc ) )
+		return TRUE
+	end if
+
+	dim as string operand = hVregToStr( primary )
 	dim as string pname, signature
 	dim as IRVREG ptr result = NULL
 
@@ -182,10 +198,10 @@ private function hEmitBuiltinCall _
 		end select
 		if( builtin = LLVM_BUILTIN_CLRSB ) then
 			'' Complement negative values before counting redundant sign bits.
-			var signbits = irhlAllocVreg( args(0)->dtype, NULL )
-			var magnitude = irhlAllocVreg( args(0)->dtype, NULL )
+			var signbits = irhlAllocVreg( primary->dtype, NULL )
+			var magnitude = irhlAllocVreg( primary->dtype, NULL )
 			hWriteLine( hVregToStr( signbits ) + " = ashr " + dtype + " " + operand + _
-			    ", " & (typeGetSize( args(0)->dtype ) * 8 - 1) )
+			    ", " & (typeGetBits( primary->dtype ) - 1) )
 			hWriteLine( hVregToStr( magnitude ) + " = xor " + dtype + " " + operand + _
 			    ", " + hVregToStr( signbits ) )
 			operand = hVregToStr( magnitude )
@@ -195,14 +211,14 @@ private function hEmitBuiltinCall _
 		if( (opname = "ctlz") or (opname = "cttz") ) then
 			signature += ", i1"
 			'' GCC leaves clz/ctz(0) undefined. ffs and clrsb define it.
-			if( (builtin = LLVM_BUILTIN_CLZ) or (builtin = LLVM_BUILTIN_CTZ) ) then
+			if( (builtin = LLVM_BUILTIN_CLZ) orelse (builtin = LLVM_BUILTIN_CTZ) ) then
 				extra = ", i1 true"
 			else
 				extra = ", i1 false"
 			end if
 		end if
 		hDeclareIntrinsic( pname, signature + ")" )
-		result = irhlAllocVreg( args(0)->dtype, NULL )
+		result = irhlAllocVreg( primary->dtype, NULL )
 		hWriteLine( hVregToStr( result ) + " = call " + dtype + " " + pname + _
 		    "(" + dtype + " " + operand + extra + ")" )
 		select case( builtin )
@@ -224,40 +240,46 @@ private function hEmitBuiltinCall _
 		end select
 
 	case LLVM_BUILTIN_OVERFLOW
-		var opname = mid( *proc->id.alias, 11, 4 )
+		'' The C alias starts with the signed operation (sadd, umul, ...)
+		'' followed by an optional width suffix and "_overflow".
+		var opname = mid( *proc.id.alias, len(LLVM_BUILTIN_PREFIX) + 1, len("sadd") )
 		pname = "@llvm." + opname + ".with.overflow." + dtype
 		var pairtype = "{ " + dtype + ", i1 }"
 		hDeclareIntrinsic( pname, pairtype + " " + pname + "(" + dtype + ", " + dtype + ")" )
 		'' The pair and flag registers use names only; their LLVM types are
 		'' not BASIC types. Normalize the i1 flag to the C ABI's i8 boolean.
 		var pair = irhlAllocVreg( FB_DATATYPE_STRUCT, NULL )
-		var value = irhlAllocVreg( args(0)->dtype, NULL )
+		var value = irhlAllocVreg( primary->dtype, NULL )
 		var overflow = irhlAllocVreg( FB_DATATYPE_BOOLEAN, NULL )
 		result = irhlAllocVreg( FB_DATATYPE_BOOLEAN, NULL )
 		hWriteLine( hVregToStr( pair ) + " = call " + pairtype + " " + pname + _
-		    "(" + dtype + " " + operand + ", " + dtype + " " + hVregToStr( args(1) ) + ")" )
+		    "(" + dtype + " " + operand + ", " + dtype + " " + hVregToStr( secondary ) + ")" )
 		hWriteLine( hVregToStr( value ) + " = extractvalue " + pairtype + " " + hVregToStr( pair ) + ", 0" )
 		hWriteLine( "store " + dtype + " " + hVregToStr( value ) + ", " + _
-		    hEmitType( args(2)->dtype, args(2)->subtype ) + " " + hVregToStr( args(2) ) )
+		    hEmitType( third->dtype, third->subtype ) + " " + hVregToStr( third ) )
 		hWriteLine( hVregToStr( overflow ) + " = extractvalue " + pairtype + " " + hVregToStr( pair ) + ", 1" )
 		hWriteLine( hVregToStr( result ) + " = zext i1 " + hVregToStr( overflow ) + " to i8" )
 
 	case LLVM_BUILTIN_OBJECT_SIZE, LLVM_BUILTIN_DYNAMIC_OBJECT_SIZE
-		if( hBuiltinConstant( args(1), 0, 3 ) = FALSE ) then return TRUE
-		var mode = args(1)->value.i
-		var resultdtype = typeGetDtAndPtrOnly( symbGetProcRealType( proc ) )
+		'' The low bit selects the subobject. The next selects the
+		'' minimum extent and changes the unknown-size result to zero.
+		const OBJECT_SIZE_MINIMUM = 2
+		const OBJECT_SIZE_MODE_MAX = OBJECT_SIZE_MINIMUM or 1
+		dim as longint mode
+		if( hBuiltinConstant( secondary, 0, OBJECT_SIZE_MODE_MAX, mode ) = FALSE ) then return TRUE
+		var resultdtype = typeGetDtAndPtrOnly( symbGetProcRealType( @proc ) )
 		if( objectbytes >= 0 ) then
 			result = irhlAllocVrImm( resultdtype, NULL, objectbytes )
 		elseif( (mode and 1) <> 0 ) then
 			'' LLVM tracks the enclosing allocation, not C subobject bounds.
 			'' If the field extent was lost, return GCC's conservative unknown.
-			result = irhlAllocVrImm( resultdtype, NULL, iif( (mode and 2) <> 0, 0, -1 ) )
+			result = irhlAllocVrImm( resultdtype, NULL, iif( (mode and OBJECT_SIZE_MINIMUM) <> 0, 0, -1 ) )
 		else
 			var resulttype = hEmitType( resultdtype, NULL )
 			pname = "@llvm.objectsize." + resulttype + ".p0"
 			hDeclareIntrinsic( pname, resulttype + " " + pname + "(i8*, i1, i1, i1)" )
 			result = irhlAllocVreg( resultdtype, NULL )
-			var minimum = iif( (mode and 2) <> 0, "true", "false" )
+			var minimum = iif( (mode and OBJECT_SIZE_MINIMUM) <> 0, "true", "false" )
 			var isdynamic = iif( builtin = LLVM_BUILTIN_DYNAMIC_OBJECT_SIZE, "true", "false" )
 			hWriteLine( hVregToStr( result ) + " = call " + resulttype + " " + pname + _
 			    "(i8* " + operand + ", i1 " + minimum + ", i1 true, i1 " + isdynamic + ")" )
@@ -268,11 +290,11 @@ private function hEmitBuiltinCall _
 		dim as string extra
 		dim as integer withprobability = FALSE
 		if( builtin = LLVM_BUILTIN_EXPECT_PROBABILITY ) then
-			if( irIsIMM( args(2) ) = FALSE ) then
+			if( irIsIMM( third ) = FALSE ) then
 				errReport( FB_ERRMSG_EXPECTEDCONST, , ": builtin probability" )
 				return TRUE
 			end if
-			if( not ((args(2)->value.f >= 0.0) and (args(2)->value.f <= 1.0)) ) then
+			if( not ((third->value.f >= 0.0) and (third->value.f <= 1.0)) ) then
 				errReport( FB_ERRMSG_INVALIDDATATYPES, , ": builtin probability outside [0, 1]" )
 				return TRUE
 			end if
@@ -280,7 +302,7 @@ private function hEmitBuiltinCall _
 			'' only the optimization probability hint on ARM.
 			if( fbGetCpuFamily( ) <> FB_CPUFAMILY_ARM ) then
 				pname += ".with.probability"
-				extra = ", double " + hVregToStr( args(2) )
+				extra = ", double " + hVregToStr( third )
 				withprobability = TRUE
 			end if
 		end if
@@ -288,20 +310,19 @@ private function hEmitBuiltinCall _
 		signature = dtype + " " + pname + "(" + dtype + ", " + dtype
 		if( withprobability ) then signature += ", double"
 		hDeclareIntrinsic( pname, signature + ")" )
-		result = irhlAllocVreg( args(0)->dtype, NULL )
+		result = irhlAllocVreg( primary->dtype, NULL )
 		hWriteLine( hVregToStr( result ) + " = call " + dtype + " " + pname + _
-		    "(" + dtype + " " + operand + ", " + dtype + " " + hVregToStr( args(1) ) + extra + ")" )
+		    "(" + dtype + " " + operand + ", " + dtype + " " + hVregToStr( secondary ) + extra + ")" )
 
 	case LLVM_BUILTIN_PREFETCH
+		const PREFETCH_HIGH_LOCALITY = 3  '' LLVM locality hints run from none to high.
 		dim as longint rw = 0
-		dim as longint locality = 3
-		if( argc >= 2 ) then
-			if( hBuiltinConstant( args(1), 0, 1 ) = FALSE ) then return TRUE
-			rw = args(1)->value.i
+		dim as longint locality = PREFETCH_HIGH_LOCALITY
+		if( argc >= BINARY_ARGS ) then
+			if( hBuiltinConstant( secondary, 0, 1, rw ) = FALSE ) then return TRUE
 		end if
-		if( argc >= 3 ) then
-			if( hBuiltinConstant( args(2), 0, 3 ) = FALSE ) then return TRUE
-			locality = args(2)->value.i
+		if( argc >= TERNARY_ARGS ) then
+			if( hBuiltinConstant( third, 0, PREFETCH_HIGH_LOCALITY, locality ) = FALSE ) then return TRUE
 		end if
 		'' The fourth operand selects the data cache, as GCC prefetch does.
 		hDeclareIntrinsic( "@llvm.prefetch.p0", "void @llvm.prefetch.p0(i8*, i32, i32, i32)" )

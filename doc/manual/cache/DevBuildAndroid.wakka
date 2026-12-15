@@ -50,6 +50,6 @@ chmod 700 termux-ubuntu-android-bootstrap.sh
 {{fbdoc item="see"}}
 	- ##[[KeyPgDdfbandroid|__FB_ANDROID__]]##
 	- ##[[ProPgEmscriptenWebsocket|emscripten_websocket.bi]]## for the separate JavaScript target
-	- [[https://deb.fbxl.net/docs/guides/packages.md|Package repository guide]]
+	- [[https://deb.fbxl.net/docs/1.20.6/packages.md|Package repository guide]]
 
 {{fbdoc item="back" value="DevToc|Developer pages"}}

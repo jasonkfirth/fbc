@@ -94,7 +94,7 @@ declare function hFloatToHex_C99 _
 
 declare function hCheckFileFormat _
 	( _
-		byval f as integer _
+		byval f as long _
 	) as integer
 
 declare function hCurDir( ) as string

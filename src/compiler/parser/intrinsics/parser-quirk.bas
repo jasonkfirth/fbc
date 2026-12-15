@@ -52,10 +52,9 @@ declare function fbSemanticModelMacroProvenanceEnabled() as integer
 ''
 function cQuirkStmt _
 	( _
-		byval tk as FB_TOKEN = INVALID _
+		byval tk as FB_TOKEN _
 	) as integer
 
-	function = FALSE
 	dim as SEMANTIC_INTRINSIC_SITE semantic_dispatch
 	if( tk <> INVALID ) then fbSemanticModelIntrinsicBegin(semantic_dispatch)
 	dim as string semantic_route
@@ -80,9 +79,8 @@ function cQuirkStmt _
 				CHECK_CODEMASK( )
 				res = cPrintStmt( tk )
 				fbSemanticModelIntrinsicEnd(semantic_dispatch, "statement", "cPrintStmt", tk, res)
-				function = res
 			end if
-			exit function
+			return res
 		end select
 	end if
 
@@ -202,7 +200,7 @@ function cQuirkStmt _
 		res = cGfxStmt( tk )
 	end if
 
-	function = res
+	return res
 
 end function
 
@@ -356,7 +354,7 @@ function cQuirkFunction(byval sym as FBSYMBOL ptr) as ASTNODE ptr
 quirk_function_accepted:
 	fbSemanticModelIntrinsicEnd(semantic_dispatch, "function", semantic_route, tk, funcexpr <> NULL, funcexpr)
 	if( semantic_observe and (funcexpr <> NULL) ) then fbSemanticModelBuiltinFunctionUse(sym, semantic_site)
-	function = funcexpr
+	return funcexpr
 end function
 
 '' end of parser/intrinsics/parser-quirk.bas

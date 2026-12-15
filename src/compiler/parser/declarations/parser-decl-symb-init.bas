@@ -41,9 +41,8 @@ declare sub fbSemanticModelExportImplicitCall _
 		byref source as LEX_LOCATION _
 	)
 
-'' purpose of FB_INITCTX is to track state information for the
-'' current level of initialization and allow passing of necessary information
-'' byref to the parser funtions instead of pushing everything on the stack.
+'' Each cInitializer() call owns its context. Pass it by reference to the
+'' helpers so nested initializers leave the enclosing state intact.
 
 type FB_INITCTX
 	sym         as FBSYMBOL ptr     '' symbol to initialize
@@ -54,13 +53,9 @@ type FB_INITCTX
 	options     as FB_INIOPT        '' behaviour / control options
 	init_expr   as ASTNODE ptr      '' initializing expression to hand back to parent
 	rec_cnt     as integer          '' current UDT recursion count in to hUDTInit()
-	last_ctx    as FB_INITCTX ptr   '' pointer to the last ctx to track global recursion
 	semantic_site as LEX_LOCATION ptr '' declaration anchor for compiler-selected initializer calls
 	semantic_expression as longint ptr '' optional output for the original scalar input
 end type
-
-'' Module state: track all FB_INITCTX in a stack for nested initializers.
-dim shared top_ctx as FB_INITCTX ptr = NULL
 
 declare function hUDTInit _
 	( _
@@ -367,7 +362,7 @@ private function hArrayInit _
 		'' to keep parsing all available elements to determine how
 		'' big the dimension should be.
 		elm_cnt += 1
-		if( (elm_cnt >= elements) and (elements <> -1) ) then
+		if( (elm_cnt >= elements) andalso (elements <> -1) ) then
 			exit do
 		end if
 
@@ -541,8 +536,6 @@ private function hUDTInit( byref ctx as FB_INITCTX ) as integer
 	dim as FBSYMBOL ptr fld = any, first = any
 	dim as FB_INITCTX old_ctx = any
 
-	function = FALSE
-
 	'' ctor?
 	if( (ctx.options and FB_INIOPT_ISOBJ) <> 0 ) then
 		return hUDTInitObject( ctx )
@@ -628,7 +621,7 @@ private function hUDTInit( byref ctx as FB_INITCTX ) as integer
 			'' not first or nothing passed back?
 			if( (fld <> first) or (ctx.init_expr = NULL) ) then
 				errReport( FB_ERRMSG_INVALIDDATATYPES, TRUE )
-				exit function
+				return FALSE
 			end if
 
 			'' try to assign the expression to the parent
@@ -640,7 +633,7 @@ private function hUDTInit( byref ctx as FB_INITCTX ) as integer
 
 			expr = astBuildImplicitCtorCallEx( ctx.sym, expr, INVALID, is_ctorcall )
 			if( expr = NULL ) then
-				exit function
+				return FALSE
 			end if
 
 			'' ')'
@@ -743,7 +736,7 @@ private function hUDTInit( byref ctx as FB_INITCTX ) as integer
 	end if
 	astTypeIniGetOfs( ctx.tree ) = baseofs + sym_len
 
-	function = TRUE
+	return TRUE
 end function
 
 function cInitializer _
@@ -775,10 +768,6 @@ function cInitializer _
 		is_local = FALSE
 	end if
 
-	'' track recursion in to cInitializer() using a stack
-	ctx.last_ctx = top_ctx
-	top_ctx = @ctx
-
 	'' set-up our current ctx
 	ctx.options = options
 	ctx.sym = sym
@@ -808,8 +797,6 @@ function cInitializer _
 			ok = hElmInit( ctx )
 		end if
 	end if
-
-	top_ctx = ctx.last_ctx
 
 	astTypeIniEnd( ctx.tree, (options and FB_INIOPT_ISINI) <> 0 )
 

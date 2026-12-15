@@ -61,7 +61,7 @@ private function irHlcPlatformEmitNan _
 		return TRUE
 	end if
 
-	function = FALSE
+	return FALSE
 end function
 
 #endif

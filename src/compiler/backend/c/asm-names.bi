@@ -1,9 +1,12 @@
 '' Project: FreeBASIC compiler - C inline assembly
 '' File: backend/c/asm-names.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Keep assembly-local names unique when a C optimizer copies a template.
 '' Responsibilities: Record raw name ownership before ASM nodes are consumed,
 ''     preserve references across separate regions, and localize contained labels.
 '' This file intentionally does NOT contain: AST mutation or assembler execution.
+
+const C_ASM_LABEL_NODES = 16  '' Initial block size for procedure labels.
 
 '' The emitter walks one procedure at a time. These tables borrow no AST storage
 '' and are released at procedure/module end, including a subsequent empty unit.
@@ -37,11 +40,13 @@ private function hAsmNamesText _
 
 	dim as DZSTRING result
 	DZstrZero( result )
-	dim as integer i = 1, length = len( code ), linestart = TRUE
+	dim as integer i = 1
+	dim as integer length = len( code )
+	dim as integer linestart = TRUE
 	while( i <= length )
 		var first = i
 		var ch = code[i - 1]
-		if( ch = asc("""") or ch = asc("'") ) then
+		if( ch = asc("""") orelse ch = asc("'") ) then
 			'' Quoted assembler data is opaque, including escaped quotes.
 			var quotechar = ch
 			i += 1
@@ -55,8 +60,8 @@ private function hAsmNamesText _
 				end if
 			wend
 			linestart = FALSE
-		elseif( ch = asc("#") or (ch = asc("/") andalso i < length andalso code[i] = asc("/")) ) then
-			while( i <= length andalso code[i - 1] <> 10 )
+		elseif( ch = asc("#") orelse (ch = asc("/") andalso i < length andalso code[i] = asc("/")) ) then
+			while( i <= length andalso code[i - 1] <> asc(!"\n") )
 				i += 1
 			wend
 		elseif( ch = asc("%") ) then
@@ -74,7 +79,7 @@ private function hAsmNamesText _
 			wend
 			var word = mid( code, first, i - first )
 			var afterword = i
-			while( afterword <= length andalso (code[afterword - 1] = 32 or code[afterword - 1] = 9) )
+			while( afterword <= length andalso (code[afterword - 1] = asc(" ") orelse code[afterword - 1] = asc(!"\t")) )
 				afterword += 1
 			wend
 			var definition = linestart andalso afterword <= length andalso code[afterword - 1] = asc(":")
@@ -114,9 +119,9 @@ private function hAsmNamesText _
 		else
 			i += 1
 			select case ch
-			case 10, asc(";")
+			case asc(!"\n"), asc(";")
 				linestart = TRUE
-			case 9, 13, 32, asc(":")
+			case asc(!"\t"), asc(!"\r"), asc(" "), asc(":")
 				'' Keep a label's following instruction at the statement start.
 			case else
 				linestart = FALSE
@@ -138,7 +143,7 @@ end sub
 
 private sub hAsmBeginNames( byval proc as FBSYMBOL ptr )
 	hAsmEndNames( )
-	if( symbIsNaked(proc) or env.clopt.asmsyntax <> FB_ASMSYNTAX_INTEL ) then exit sub
+	if( symbIsNaked(proc) orelse env.clopt.asmsyntax <> FB_ASMSYNTAX_INTEL ) then exit sub
 	select case fbGetCpuFamily( )
 	case FB_CPUFAMILY_X86, FB_CPUFAMILY_X86_64
 	case else
@@ -159,7 +164,7 @@ private sub hAsmBeginNames( byval proc as FBSYMBOL ptr )
 			wend
 			if( basiclabel ) then inregion = FALSE
 			if( asmnamesactive = FALSE ) then
-				strsetInit( @asmnames, 16 )
+				strsetInit( @asmnames, C_ASM_LABEL_NODES )
 				asmnamesactive = TRUE
 			end if
 			if( inregion = FALSE ) then region += 1
@@ -193,12 +198,13 @@ private sub hAsmBeginNames( byval proc as FBSYMBOL ptr )
 end sub
 
 private function hAsmLocalizeNames( byref code as string ) as string
-	if( asmnamesactive = FALSE or asmnamesopaque ) then return code
+	if( asmnamesactive = FALSE orelse asmnamesopaque ) then return code
 	dim as TSTRSET labels
-	strsetInit( @labels, 16 )
+	strsetInit( @labels, C_ASM_LABEL_NODES )
 	hAsmNamesText( code, labels, C_ASM_NAME_DEFINE )
-	function = hAsmNamesText( code, labels, C_ASM_NAME_EMIT )
+	var localized = hAsmNamesText( code, labels, C_ASM_NAME_EMIT )
 	strsetEnd( @labels )
+	return localized
 end function
 
 '' end of backend/c/asm-names.bi

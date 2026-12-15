@@ -104,6 +104,8 @@ function astBuildVarInc _
 	dim as AST_OPOPT options = any
 	dim as AST_OP op = any
 
+	if( lhs = NULL ) then return NULL
+
 	options = AST_OPOPT_DEFAULT
 	if( typeIsPtr( symbGetType( lhs ) ) ) then
 		options or= AST_OPOPT_LPTRARITH
@@ -116,7 +118,7 @@ function astBuildVarInc _
 		rhs = -rhs
 	end if
 
-	function = astNewSelfBOP( op, astNewVAR( lhs ), _
+	return astNewSelfBOP( op, astNewVAR( lhs ), _
 	                          astNewCONSTi( rhs ), NULL, options )
 
 end function
@@ -135,6 +137,18 @@ function astTypeIsIncompleteValue( byval dtype as integer ) as integer
 end function
 
 private function hNativeInt128Arg( byval call_node as ASTNODE ptr, byval expr as ASTNODE ptr ) as integer
+	if( call_node = NULL ) then
+		if( expr <> NULL ) then astDelTREE( expr )
+		return FALSE
+	end if
+
+	'' NULL tells astNewARG() to synthesize an omitted argument, but all these
+	'' runtime helper parameters are required and must have an expression tree.
+	if( expr = NULL ) then
+		astDelTREE( call_node )
+		return FALSE
+	end if
+
 	if( astNewARG( call_node, expr ) = NULL ) then
 		astDelTREE( call_node )
 		return FALSE
@@ -143,14 +157,24 @@ private function hNativeInt128Arg( byval call_node as ASTNODE ptr, byval expr as
 end function
 
 function astUsesInt128Helpers( ) as integer
+	const C_BACKEND_INT128_FALLBACK_BITS = 32
+
 	select case( env.clopt.backend )
 	case FB_BACKEND_GAS, FB_BACKEND_GAS64
 		return TRUE
 	case FB_BACKEND_GCC, FB_BACKEND_CLANG
 		'' Keep 32-bit C targets independent of compiler-specific __int128 support.
-		return (fbGetBits( ) = 32)
+		return (fbGetBits( ) = C_BACKEND_INT128_FALLBACK_BITS)
+	case FB_BACKEND_LLVM
+		'' LLVM handles regular INTEGER128 arithmetic directly; operations that
+		'' need checked helpers request them at their call sites.
+		return FALSE
+	case FB_BACKENDS
+		'' FB_BACKENDS is the backend count sentinel, not a code generator.
+		return FALSE
+	case else
+		return FALSE
 	end select
-	return FALSE
 end function
 
 function astBuildNativeInt128Address( byval expr as ASTNODE ptr ) as ASTNODE ptr
@@ -207,6 +231,8 @@ function astBuildNativeInt128Address( byval expr as ASTNODE ptr ) as ASTNODE ptr
 end function
 
 function astBuildNativeInt128FromInteger( byval expr as ASTNODE ptr, byval dtype as integer ) as ASTNODE ptr
+	if( expr = NULL ) then return NULL
+
 	dim as FBSYMBOL ptr temp = symbAddTempVar( dtype )
 	dim as ASTNODE ptr call_node = astNewCALL( rtlProcLookup( @FB_RTL_INT128FROMU64, FB_RTL_IDX_INT128FROMU64 ) )
 	dim as integer sign_extend = iif( typeIsSigned( astGetFullType( expr ) ), 1, 0 )
@@ -222,6 +248,8 @@ function astBuildNativeInt128FromInteger( byval expr as ASTNODE ptr, byval dtype
 end function
 
 function astBuildNativeInt128FromFloat( byval expr as ASTNODE ptr, byval dtype as integer ) as ASTNODE ptr
+	if( expr = NULL ) then return NULL
+
 	dim as FBSYMBOL ptr temp = symbAddTempVar( dtype )
 	dim as ASTNODE ptr call_node
 	if( env.clopt.backend = FB_BACKEND_LLVM ) then
@@ -256,6 +284,8 @@ function astBuildNativeInt128ToInteger( byval expr as ASTNODE ptr, byval dtype a
 end function
 
 function astBuildNativeInt128ToFloat( byval expr as ASTNODE ptr, byval dtype as integer ) as ASTNODE ptr
+	if( expr = NULL ) then return NULL
+
 	dim as integer is_signed = typeIsSigned( astGetFullType( expr ) )
 	dim as ASTNODE ptr source_address = astBuildNativeInt128Address( expr )
 	if( source_address = NULL ) then return NULL
@@ -271,11 +301,17 @@ function astBuildNativeInt128ToFloat( byval expr as ASTNODE ptr, byval dtype as 
 end function
 
 function astBuildNativeInt128Copy( byval lhs as ASTNODE ptr, byval rhs as ASTNODE ptr ) as ASTNODE ptr
+	if( (lhs = NULL) orElse (rhs = NULL) ) then
+		astDelTREE( lhs )
+		astDelTREE( rhs )
+		return NULL
+	end if
+
 	dim as integer dtype = astGetFullType( lhs )
 	dim as FBSYMBOL ptr subtype = lhs->subtype
 	dim as ASTNODE ptr destination_address = astNewADDROF( lhs )
 	dim as ASTNODE ptr source_address = astBuildNativeInt128Address( rhs )
-	if( (destination_address = NULL) or (source_address = NULL) ) then
+	if( (destination_address = NULL) orElse (source_address = NULL) ) then
 		astDelTREE( destination_address )
 		astDelTREE( source_address )
 		return NULL
@@ -323,6 +359,11 @@ function astBuildNativeInt128Bop _
 		astDelTREE( rhs )
 		return astNewCONSTi( 0, result_dtype )
 	end if
+	if( (lhs = NULL) orElse (rhs = NULL) ) then
+		astDelTREE( lhs )
+		astDelTREE( rhs )
+		return NULL
+	end if
 
 	dim as FBSYMBOL ptr result = symbAddTempVar( result_dtype )
 	dim as ASTNODE ptr left_address = astBuildNativeInt128Address( lhs )
@@ -332,7 +373,7 @@ function astBuildNativeInt128Bop _
 	end if
 	dim as ASTNODE ptr right_address = NULL
 	dim as ASTNODE ptr shift_count = astNewCONSTi( 0, FB_DATATYPE_ULONGINT )
-	if( (op = AST_OP_SHL) or (op = AST_OP_SHR) ) then
+	if( (op = AST_OP_SHL) orElse (op = AST_OP_SHR) ) then
 		right_address = astNewCONSTi( 0, typeAddrOf( FB_DATATYPE_VOID ) )
 		if( astIsCONST( rhs ) ) then
 			shift_count = astNewCONSTi( astConstGetAsInt64( rhs ), FB_DATATYPE_ULONGINT )
@@ -386,6 +427,7 @@ function astBuildNativeInt128Uop _
 		astDelTREE( expr )
 		return astNewCONSTi( 0, result_dtype )
 	end if
+	if( expr = NULL ) then return NULL
 
 	dim as FBSYMBOL ptr result = symbAddTempVar( result_dtype )
 	dim as ASTNODE ptr source_address = astBuildNativeInt128Address( expr )
@@ -405,6 +447,8 @@ function astBuildVarDtorCall overload _
 
 	'' Scalars without a destructor need no cleanup tree.
 	function = NULL
+	'' Construction may have failed before a cleanup expression exists.
+	if( varexpr = NULL ) then exit function
 	if( typeIsDynamicString( astGetDataType( varexpr ) ) ) then
 		function = rtlStrDelete( varexpr )
 	elseif( typeHasDtor( varexpr->dtype, varexpr->subtype ) ) then
@@ -421,6 +465,7 @@ function astBuildVarDtorCall overload _
 
 	'' assuming conditions were checked already
 	function = NULL
+	if( s = NULL ) then exit function
 
 	assert( symbIsRef( s ) = FALSE )
 
@@ -469,7 +514,16 @@ function astBuildDerefAddrOf overload _
 		byval maybeafield as FBSYMBOL ptr _
 	) as ASTNODE ptr
 
+	if( n = NULL ) then
+		astDelTREE( offsetexpr )
+		return NULL
+	end if
+
 	n = astNewADDROF( n )
+	if( n = NULL ) then
+		astDelTREE( offsetexpr )
+		return NULL
+	end if
 
 	'' Note: should not do +0 here, because astNewBOP() won't (yet)
 	'' remove it immediately. And a +0 BOP between the DEREF/ADDROF prevents
@@ -481,6 +535,7 @@ function astBuildDerefAddrOf overload _
 	'' variables, while it should only be used for field accesses...
 	if( offsetexpr ) then
 		n = astNewBOP( AST_OP_ADD, n, offsetexpr )
+		if( n = NULL ) then return NULL
 	end if
 
 	'' Don't warn on CONST qualifier changes, astBuildDerefAddrOf() is only
@@ -496,6 +551,7 @@ function astBuildDerefAddrOf overload _
 	''        checks and calls astNewCONV()
 
 	n = astNewCONV( typeAddrOf( dtype ), subtype, n, AST_CONVOPT_DONTCHKPTR or AST_CONVOPT_DONTWARNCONST )
+	if( n = NULL ) then return NULL
 	n = astNewDEREF( n )
 
 	if( maybeafield ) then
@@ -504,7 +560,7 @@ function astBuildDerefAddrOf overload _
 		end if
 	end if
 
-	function = n
+	return n
 end function
 
 function astBuildDerefAddrOf overload _
@@ -536,6 +592,8 @@ function astBuildVarField _
 
 	dim as ASTNODE ptr n = any
 
+	if( sym = NULL ) then return NULL
+
 	'' Do implicit DEREF if it's a byref symbol
 	if( symbIsParamVarByRef( sym ) or symbIsImport( sym ) ) then
 		n = astNewDEREF( astNewVAR( sym, , typeAddrOf( symbGetFullType( sym ) ), symbGetSubtype( sym ) ) )
@@ -550,10 +608,12 @@ function astBuildVarField _
 		n = astBuildDerefAddrOf( n, offset, symbGetFullType( sym ), symbGetSubtype( sym ), NULL )
 	end if
 
-	function = n
+	return n
 end function
 
 function astBuildTempVarClear( byval sym as FBSYMBOL ptr ) as ASTNODE ptr
+	if( sym = NULL ) then return NULL
+
 	'' Don't need to clear if it's a STATIC, it will be initialized on
 	'' startup, and e.g. we should definitely not overwrite a string var
 	'' that was already initialized/used (which could happen with a STATIC),
@@ -569,7 +629,7 @@ function astBuildTempVarClear( byval sym as FBSYMBOL ptr ) as ASTNODE ptr
 	'' WITH compound).
 
 	'' Clear variable's memory
-	function = astNewMEM( AST_OP_MEMFILL, astNewVAR( sym ), _
+	return astNewMEM( AST_OP_MEMFILL, astNewVAR( sym ), _
 	                      astNewCONSTi( symbGetSizeOf( sym ) ) )
 end function
 
@@ -805,7 +865,7 @@ function astBuildCall _
 	'' Take care of functions returning BYREF
 	p = astBuildByrefResultDeref( p )
 
-	function = p
+	return p
 end function
 
 function astBuildCtorCall _
@@ -837,7 +897,7 @@ function astBuildCtorCall _
 	loop
 
 	fbSemanticModelObjectOperationEnd(semantic_operation, proc, "built")
-	function = proc
+	return proc
 
 end function
 
@@ -978,13 +1038,15 @@ function astBuildImplicitCtorCall _
 
 	is_ctorcall = TRUE
 	fbSemanticModelObjectOperationEnd(semantic_operation, procexpr, "built")
-	function = procexpr
+	return procexpr
 
 end function
 
 '':::::
 function astBydescArrayArg( byval arg as ASTNODE ptr ) as FB_PARAMMODE
 	function = INVALID
+	'' astIsNIDXARRAY is a direct node-class macro and dereferences its input.
+	if( arg = NULL ) then exit function
 	if( astIsNIDXARRAY( arg ) ) then
 		function = FB_PARAMMODE_BYDESC
 	end if
@@ -1001,6 +1063,18 @@ function astBuildImplicitCtorCallEx _
 
 	dim as FBSYMBOL ptr subtype = any
 
+	function = NULL
+	'' The caller can reach this after expression parsing or AST construction fails.
+	if( sym = NULL ) then
+		astDelTREE( expr )
+		is_ctorcall = FALSE
+		exit function
+	end if
+	if( expr = NULL ) then
+		is_ctorcall = FALSE
+		exit function
+	end if
+
 	subtype = symbGetSubType( sym )
 
 	'' check ctor call
@@ -1009,9 +1083,14 @@ function astBuildImplicitCtorCallEx _
 			is_ctorcall = TRUE
 			'' remove the the anon/temp instance
 			dim as ASTNODE ptr semantic_tree = astCALLCTORToCALL( expr )
+			if( semantic_tree = NULL ) then
+				is_ctorcall = FALSE
+				exit function
+			end if
 			dim as longint semantic_operation = fbSemanticModelObjectOperationBegin("reused-construction", subtype, sym, semantic_tree->sym)
 			fbSemanticModelObjectOperationEnd(semantic_operation, semantic_tree, "reused")
-			return semantic_tree
+			function = semantic_tree
+			exit function
 		end if
 	end if
 
@@ -1133,7 +1212,7 @@ function astBuildMultiDeref _
 		cnt -= 1
 	loop
 
-	function = expr
+	return expr
 
 end function
 
@@ -1153,9 +1232,28 @@ function astBuildArrayDescIniTree _
 	dim as integer dtype = any, dimensions = any, max_dimensions = any, flags = 0
 	dim as FBSYMBOL ptr elm = any, dimtb = any, subtype = any
 
+	function = NULL
+	if( (desc = NULL) orElse (array = NULL) ) then
+		astDelTREE( array_expr )
+		exit function
+	end if
+
 	'' COMMON or EXTERN? Cannot be initialized
 	if( symbIsCommon( array ) or symbIsExtern( array ) ) then
-		return NULL
+		exit function
+	end if
+
+	if( symbIsDynamic( array ) = FALSE ) then
+		'' Fixed array fields need their containing-object access expression.
+		if( array_expr = NULL ) then
+			if( symbIsVar( array ) = FALSE ) then
+				assert( symbIsVar( array ) )
+				exit function
+			end if
+		elseif( symbIsField( array ) = FALSE ) then
+			assert( symbIsField( array ) )
+			exit function
+		end if
 	end if
 
 	assert( symbIsDescriptor( desc ) )
@@ -1179,13 +1277,9 @@ function astBuildArrayDescIniTree _
 	else
 		'' Fixed-size arrays: Initializing the descriptor to point to
 		'' the existing array.
-		if( array_expr ) then
-			'' For fields, the access expression must be given
-			assert( symbIsField( array ) )
-		else
-			'' For vars, we just build it here
-			assert( symbIsVar( array ) )
-			assert( array_expr = NULL )
+		'' For vars, build the access here. Fields must supply their access
+		'' expression because it depends on the containing object.
+		if( array_expr = NULL ) then
 			array_expr = astNewVAR( array )
 		end if
 		array_expr = astNewADDROF( array_expr )
@@ -1199,7 +1293,7 @@ function astBuildArrayDescIniTree _
 		astNewBOP( AST_OP_ADD, astCloneTree( array_expr ), _
 			astNewCONSTi( _
 				iif( symbIsDynamic( array ), _
-					0ll, _
+					0LL, _
 					symbGetArrayDiff( array ) ) ) ), _
 		elm )
 
@@ -1212,7 +1306,7 @@ function astBuildArrayDescIniTree _
 
 	'' .size = len( array ) * elements( array )
 	astTypeIniAddAssign( tree, _
-	                     astNewCONSTi( iif( symbIsDynamic( array ), 0ll, symbGetRealSize( array ) ) ), _
+		                     astNewCONSTi( iif( symbIsDynamic( array ), 0LL, symbGetRealSize( array ) ) ), _
 	                     elm )
 
 	elm = symbGetNext( elm )
@@ -1298,19 +1392,19 @@ end function
 
 private function hConstBound _
 	( _
-		byval arrayexpr as ASTNODE ptr, _
-		byval dimexpr as ASTNODE ptr, _
+		byref arrayexpr as ASTNODE, _
+		byref dimexpr as ASTNODE, _
 		byval is_lbound as integer _
 	) as ASTNODE ptr
 
 	dim as FBSYMBOL ptr array = any
-	dim as integer dimension = any
 	dim as longint bound = any
 
+	'' A failed fold leaves both expressions for the runtime call.
 	function = NULL
 
 	'' We must know the array symbol, it's carrying the bounds information
-	select case( arrayexpr->class )
+	select case( arrayexpr.class )
 	case AST_NODECLASS_VAR, AST_NODECLASS_FIELD, AST_NODECLASS_NIDXARRAY
 		exit select
 
@@ -1318,7 +1412,7 @@ private function hConstBound _
 		exit function
 	end select
 
-	array = arrayexpr->sym
+	array = arrayexpr.sym
 	if( array = NULL ) then
 		exit function
 	end if
@@ -1329,15 +1423,17 @@ private function hConstBound _
 	end if
 
 	'' The dimension argument must be constant
-	if( astIsCONST( dimexpr ) = FALSE ) then
+	if( astIsCONST( @dimexpr ) = FALSE ) then
 		exit function
 	end if
 
-	'' u/lbound()'s dimension argument is 1-based, turn into 0-based
-	assert( astGetDataType( dimexpr ) = FB_DATATYPE_INTEGER )
-	dimension = astConstGetInt( dimexpr ) - 1
-
-	if( (dimension >= 0) and (dimension < symbGetArrayDimensions( array )) ) then
+	'' Check the one-based argument at full width. Subtracting first
+	'' would overflow at the most negative target INTEGER, and narrowing
+	'' to a 32-bit host index first can select a different dimension.
+	assert( astGetDataType( @dimexpr ) = FB_DATATYPE_INTEGER )
+	dim as longint requested = astConstGetInt( @dimexpr )
+	if( (requested > 0) andalso (requested <= symbGetArrayDimensions( array )) ) then
+		dim as integer dimension = cint( requested - 1 )
 		if( is_lbound ) then
 			bound = symbArrayLbound( array, dimension )
 		else
@@ -1350,16 +1446,11 @@ private function hConstBound _
 				exit function
 			end if
 		end if
+	elseif( requested = 0 ) then
+		'' Dimension zero asks for the bounds of the dimension table.
+		bound = iif( is_lbound, 1, symbGetArrayDimensions( array ) )
 	else
-		'' Out-of-bounds dimension argument
-		'' For 0 (1-based, that's -1 when 0-based) we return l/ubound of the
-		'' array's dimTB, with lbound=1 and ubound=dimensions.
-		if( dimension = -1 ) then
-			bound = iif( is_lbound, 1, symbGetArrayDimensions( array ) )
-		else
-			'' Otherwise, return lbound=0 and ubound=-1.
-			bound = iif( is_lbound, 0, -1 )
-		end if
+		bound = iif( is_lbound, 0, -1 )
 	end if
 
 	function = astNewCONSTi( bound )
@@ -1373,31 +1464,42 @@ function astBuildArrayBound _
 		byval selected_dimension as ASTNODE ptr ptr _
 	) as ASTNODE ptr
 
-	dim as ASTNODE ptr expr = any
+	if( selected_dimension <> NULL ) then *selected_dimension = NULL
+	if( (arrayexpr = NULL) orelse (dimexpr = NULL) ) then
+		astDelTree( arrayexpr )
+		astDelTree( dimexpr )
+		return NULL
+	end if
 
-	'' Ensure it's an INTEGER, show overflow warnings
-	'' (normally astNewARG() would do it, but only for the runtime version
-	'' of course, not when evaluated at compile-time)
-	errPushParamLocation( NULL, tk, 2, "dimension" )
-	dimexpr = astNewCONV( FB_DATATYPE_INTEGER, NULL, dimexpr )
+	'' The constant and runtime paths take the same INTEGER dimension.
+	'' A failed conversion leaves the original argument with us. Neither
+	'' expression may be reused as an argument after it has been released.
+	const DIMENSION_PARAM = 2
+	errPushParamLocation( NULL, tk, DIMENSION_PARAM, "dimension" )
+	var converted = astNewCONV( FB_DATATYPE_INTEGER, NULL, dimexpr )
+	if( converted = NULL ) then
+		errReport( FB_ERRMSG_PARAMTYPEMISMATCHAT )
+		errPopParamLocation( )
+		astDelTree( arrayexpr )
+		astDelTree( dimexpr )
+		return NULL
+	end if
 	errPopParamLocation( )
-	'' hConstBound consumes its inputs. Return a private clone when the parser
-	'' needs to export the compiler-selected type with the exact written range.
+
+	'' Export a private copy before folding or passing the dimension on.
 	if( selected_dimension <> NULL ) then
-		*selected_dimension = astCloneTree(dimexpr)
+		*selected_dimension = astCloneTree( converted )
 	end if
 
-	'' Try to evaluate l/ubound( array, dimension ) at compile-time
-	expr = hConstBound( arrayexpr, dimexpr, (tk = FB_TK_LBOUND) )
-
+	var is_lbound = (tk = FB_TK_LBOUND)
+	var expr = hConstBound( *arrayexpr, *converted, is_lbound )
 	if( expr = NULL ) then
-		'' Fall back to run-time l/ubound(), that will work for array
-		'' declarations that can have non-const initializers, and cause
-		'' an error if a constant initializer was expected.
-		expr = rtlArrayBound( arrayexpr, dimexpr, (tk = FB_TK_LBOUND) )
+		return rtlArrayBound( arrayexpr, converted, is_lbound )
 	end if
 
-	function = expr
+	astDelTree( arrayexpr )
+	astDelTree( converted )
+	return expr
 end function
 
 ''

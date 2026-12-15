@@ -2,6 +2,7 @@
 '' -----------------------------------------
 ''
 '' File: backend/llvm/ir-llvm-asm.bi
+'' Private implementation include for ir-llvm.bas.
 ''
 '' Purpose:
 ''
@@ -32,7 +33,7 @@ private function hAsmMemoryPlaceholders( byref text as string ) as string
 			var j = i + 2
 			while( j <= len( text ) )
 				var ch = asc( mid( text, j, 1 ) )
-				if( (ch < asc("0")) or (ch > asc("9")) ) then exit while
+				if( (ch < asc("0")) orelse (ch > asc("9")) ) then exit while
 				j += 1
 			wend
 			if( (j > i + 2) andalso (mid( text, j, 1 ) = "]") ) then

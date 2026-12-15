@@ -119,8 +119,6 @@ private function hCheckWstringOps _
 		byref is_zstr as integer _
 	) as integer
 
-	function = FALSE
-
 	dim as integer ldtype = any, rdtype = any
 
 	ldtype = typeGet( ldfull )
@@ -146,7 +144,7 @@ private function hCheckWstringOps _
 	if( ldtype = FB_DATATYPE_WCHAR ) then
 		'' don't allow, unless it's a pointer
 		if( astIsDEREF( l ) = FALSE ) then
-			exit function
+			return FALSE
 		end if
 
 		'' remap the type or the optimizer will
@@ -155,13 +153,13 @@ private function hCheckWstringOps _
 	else
 		'' same as above..
 		if( astIsDEREF( r ) = FALSE ) then
-			exit function
+			return FALSE
 		end if
 
 		rdfull = typeJoin( rdfull, env.target.wchar )
 	end if
 
-	function = TRUE
+	return TRUE
 end function
 
 private function hCheckZstringOps _
@@ -205,7 +203,7 @@ private sub hCheckEnumOps _
 
 	'' not the same?
 	if( astGetDataType( l ) <> astGetDataType( r ) ) then
-		if( (ldclass <> FB_DATACLASS_INTEGER) or _
+		if( (ldclass <> FB_DATACLASS_INTEGER) orelse _
 			(rdclass <> FB_DATACLASS_INTEGER) ) then
 			errReportWarn( FB_WARNINGMSG_IMPLICITCONVERSION )
 		end if
@@ -237,7 +235,7 @@ private function hCheckConstAndPointerOps _
 
 		if( astPtrCheck( ldtype, l->subtype, FB_PARAMMODE_BYVAL, r ) = FALSE ) then
 			'' if both are UDT, a derived lhs can't be assigned from a base rhs
-			if( typeGetDtOnly( ldtype ) = FB_DATATYPE_STRUCT and typeGetDtOnly( rdtype ) = FB_DATATYPE_STRUCT ) then
+			if( typeGetDtOnly( ldtype ) = FB_DATATYPE_STRUCT andalso typeGetDtOnly( rdtype ) = FB_DATATYPE_STRUCT ) then
 				if( symbGetUDTBaseLevel( astGetSubType( l ), astGetSubType( r ) ) > 0 ) then
 					errReport( FB_ERRMSG_ILLEGALASSIGNMENT, TRUE )
 					exit function
@@ -273,7 +271,7 @@ function astCheckASSIGN _
 	dim as FB_DATATYPE ldtype = any, rdtype = any, ldfull = any, rdfull = any
 	dim as FB_DATACLASS ldclass = any, rdclass = any
 
-	function = FALSE
+	if( (l = NULL) orelse (r = NULL) ) then return FALSE
 
 	if( l->class = AST_NODECLASS_USTRINDEX ) then
 		'' SWAP checks both directions before building either assignment.
@@ -292,37 +290,37 @@ function astCheckASSIGN _
 	rdclass = typeGetClass( rdtype )
 
 	'' strings?
-	if( (ldclass = FB_DATACLASS_STRING) or _
+	if( (ldclass = FB_DATACLASS_STRING) orelse _
 		(rdclass = FB_DATACLASS_STRING) ) then
 
 		'' both not strings?
 		if( ldclass <> rdclass ) then
 			if( hCheckStringOps( l, ldclass, r) = FALSE ) then
-				exit function
+				return FALSE
 			end if
 		end if
 
 		return TRUE
 
 	'' UDT's?
-	elseif( (ldtype = FB_DATATYPE_STRUCT) or _
+	elseif( (ldtype = FB_DATATYPE_STRUCT) orelse _
 			(rdtype = FB_DATATYPE_STRUCT) ) then
 
 		if( hCheckUDTOps( l, r, no_upcast ) = FALSE ) then
-			exit function
+			return FALSE
 		end if
 
 		return TRUE
 
 	'' wstrings?
-	elseif( (ldtype = FB_DATATYPE_WCHAR) or _
+	elseif( (ldtype = FB_DATATYPE_WCHAR) orelse _
 			(rdtype = FB_DATATYPE_WCHAR) ) then
 
 		'' both = wstrings?
 		if( ldtype <> rdtype ) then
 			dim as integer is_zstr
 			if( hCheckWstringOps( l, ldfull, r, rdfull, is_zstr ) = FALSE ) then
-				exit function
+				return FALSE
 			end if
 
 			if( is_zstr ) then
@@ -337,7 +335,7 @@ function astCheckASSIGN _
 		end if
 
 	'' zstrings?
-	elseif( (ldtype = FB_DATATYPE_CHAR) or _
+	elseif( (ldtype = FB_DATATYPE_CHAR) orelse _
 			(rdtype = FB_DATATYPE_CHAR) ) then
 
 		'' both zstrings?
@@ -346,7 +344,7 @@ function astCheckASSIGN _
 		end if
 
 		if( hCheckZstringOps( l, ldfull, r, rdfull ) = FALSE ) then
-			exit function
+			return FALSE
 		end if
 
 		'' hCheckZstringOps() may have remapped the types
@@ -356,14 +354,14 @@ function astCheckASSIGN _
 		rdtype = typeGet( rdfull )
 
 	'' enums?
-	elseif( (ldtype = FB_DATATYPE_ENUM) or _
+	elseif( (ldtype = FB_DATATYPE_ENUM) orelse _
 			(rdtype = FB_DATATYPE_ENUM) ) then
 		hCheckEnumOps( l, ldclass, r, rdclass )
 	end if
 
 	'' check pointers
 	if( hCheckConstAndPointerOps( l, ldfull, r, rdfull ) = FALSE ) then
-		exit function
+		return FALSE
 	end if
 
 	'' convert types if needed
@@ -374,17 +372,17 @@ function astCheckASSIGN _
 			if( astIsCONST( r ) ) then
 				r = astNewCONV( ldfull, l->subtype, r )
 				if( r = NULL ) then
-					exit function
+					return FALSE
 				end if
 			end if
 
 			if( astCheckCONV( ldfull, l->subtype, r ) = FALSE ) then
-				exit function
+				return FALSE
 			end if
 		end if
 	end if
 
-	function = TRUE
+	return TRUE
 end function
 
 function astCheckASSIGNToType _
@@ -398,10 +396,12 @@ function astCheckASSIGNToType _
 	dim as ASTNODE ptr l = any
 
 	l = astNewVAR( NULL, 0, ldtype, lsubtype )
+	if( l = NULL ) then return FALSE
 
-	function = astCheckASSIGN( l, r, no_upcast )
+	var allowed = astCheckASSIGN( l, r, no_upcast )
 
 	astDelTree( l )
+	return allowed
 end function
 
 '' Check whether it's ok to assign
@@ -413,7 +413,8 @@ function astCheckByrefAssign _
 		byval lsubtype as FBSYMBOL ptr, _
 		byval r as ASTNODE ptr _
 	) as integer
-	function = (typeCalcMatch( ldtype, lsubtype, FB_PARAMMODE_BYREF, r->dtype, r->subtype ) > FB_OVLPROC_NO_MATCH)
+	if( r = NULL ) then return FALSE
+	return (typeCalcMatch( ldtype, lsubtype, FB_PARAMMODE_BYREF, r->dtype, r->subtype ) > FB_OVLPROC_NO_MATCH)
 end function
 
 private function hShallowCopy _
@@ -490,14 +491,14 @@ private function hShallowCopy _
 		r = astBuildDerefAddrOf( r, env.pointersize, FB_DATATYPE_BYTE, NULL )
 	end if
 
-	function = astNewMEM( AST_OP_MEMMOVE, l, r, bytestocopy )
+	return astNewMEM( AST_OP_MEMMOVE, l, r, bytestocopy )
 end function
 
 '':::::
 private function hTryAssignOvl _
 	( _
-		byval l as ASTNODE ptr, _
-		byval r as ASTNODE ptr, _
+		byref l as ASTNODE, _
+		byref r as ASTNODE, _
 		byval options as AST_OPOPT, _
 		byref result as ASTNODE ptr _
 	) as integer
@@ -512,12 +513,12 @@ private function hTryAssignOvl _
 	end if
 
 	'' Do not invoke LET for a shallow copy of an already constructed UDT.
-	select case as const astGetDataType( l )
+	select case as const astGetDataType( @l )
 	case FB_DATATYPE_STRUCT ', FB_DATATYPE_CLASS
-		if( astGetDataType( l ) = astGetDataType( r ) ) then
-			if( l->subtype = r->subtype ) then
+		if( astGetDataType( @l ) = astGetDataType( @r ) ) then
+			if( l.subtype = r.subtype ) then
 				if( (options and AST_OPOPT_ISINI) = 0 ) then
-					check_letop = symbCompHasCopyLetOps( l->subtype )
+					check_letop = symbCompHasCopyLetOps( l.subtype )
 				else
 					check_letop = FALSE
 				end if
@@ -526,23 +527,23 @@ private function hTryAssignOvl _
 	end select
 
 	if( check_letop ) then
-		proc = symbFindSelfBopOvlProc( AST_OP_ASSIGN, l, r, @err_num )
+		proc = symbFindSelfBopOvlProc( AST_OP_ASSIGN, @l, @r, @err_num )
 		if( proc <> NULL ) then
 			'' A variable initialized by LET must start in a defined state,
 			'' because the overload may choose not to initialize every field.
 			if( options and AST_OPOPT_ISINI ) then
-				if( symbGetCompDefCtor( l->subtype ) <> NULL ) then
-					result = astBuildCtorCall( l->subtype, astCloneTree( l ) )
+				if( symbGetCompDefCtor( l.subtype ) <> NULL ) then
+					result = astBuildCtorCall( l.subtype, astCloneTree( @l ) )
 				else
 					result = astNewMEM( AST_OP_MEMFILL, _
-						astCloneTree( l ), _
-						astNewCONSTi( symbGetSizeOf( l->subtype ) ) )
+						astCloneTree( @l ), _
+						astNewCONSTi( symbGetSizeOf( l.subtype ) ) )
 				end if
 			else
 				result = NULL
 			end if
 
-			result = astNewLINK( result, astBuildCall( proc, l, r ), AST_LINK_RETURN_NONE )
+			result = astNewLINK( result, astBuildCall( proc, @l, @r ), AST_LINK_RETURN_NONE )
 			function = TRUE
 			exit function
 		end if
@@ -621,10 +622,8 @@ function astNewASSIGN _
 	dim as FB_DATACLASS ldclass = any, rdclass = any
 	dim as FBSYMBOL ptr lsubtype = any
 
-	function = NULL
-
-	if( (l = NULL) or (r = NULL) ) then
-		exit function
+	if( (l = NULL) orelse (r = NULL) ) then
+		return NULL
 	end if
 
 	'' An incomplete object can be named and addressed, but its value has no
@@ -632,7 +631,7 @@ function astNewASSIGN _
 	if( astTypeIsIncompleteValue( astGetFullType( l ) ) or _
 	    astTypeIsIncompleteValue( astGetFullType( r ) ) ) then
 		errReport( FB_ERRMSG_INCOMPLETETYPE )
-		exit function
+		return NULL
 	end if
 
 	if( l->class = AST_NODECLASS_USTRINDEX ) then
@@ -651,7 +650,7 @@ function astNewASSIGN _
 
 	'' 1st) check assign op overloading (unless the types are the same and
 	''      there's no clone function: just do a shallow copy)
-	if( hTryAssignOvl( l, r, options, n ) ) then
+	if( hTryAssignOvl( *l, *r, options, n ) ) then
 		return n
 	end if
 
@@ -665,13 +664,13 @@ function astNewASSIGN _
 	rdclass = typeGetClass( rdtype )
 
 	'' strings?
-	if( (ldclass = FB_DATACLASS_STRING) or _
+	if( (ldclass = FB_DATACLASS_STRING) orelse _
 		(rdclass = FB_DATACLASS_STRING) ) then
 
 		'' both not strings?
 		if( ldclass <> rdclass ) then
 			if( hCheckStringOps( l, ldclass, r) = FALSE ) then
-				exit function
+				return NULL
 			end if
 
 			return rtlStrAssign( l, r, (options and AST_OPOPT_ISINI) <> 0 )
@@ -684,11 +683,11 @@ function astNewASSIGN _
 		end if
 
 	'' UDT's?
-	elseif( (ldtype = FB_DATATYPE_STRUCT) or _
+	elseif( (ldtype = FB_DATATYPE_STRUCT) orelse _
 			(rdtype = FB_DATATYPE_STRUCT) ) then
 
 		if( hCheckUDTOps( l, r, FALSE ) = FALSE ) then
-			exit function
+			return NULL
 		end if
 
 		'' No Let overload found above; so do a shallow copy
@@ -741,7 +740,7 @@ function astNewASSIGN _
 		astSetType( r, rdfull, lsubtype )
 
 	'' wstrings?
-	elseif( (ldtype = FB_DATATYPE_WCHAR) or _
+	elseif( (ldtype = FB_DATATYPE_WCHAR) orelse _
 			(rdtype = FB_DATATYPE_WCHAR) ) then
 
 		'' If both are wstrings, delay assignment until astOptimizeTree(),
@@ -754,7 +753,7 @@ function astNewASSIGN _
 		else
 			dim as integer is_zstr
 			if( hCheckWstringOps( l, ldfull, r, rdfull, is_zstr ) = FALSE ) then
-				exit function
+				return NULL
 			end if
 
 			'' one of them is an ascii string, just assign
@@ -770,7 +769,7 @@ function astNewASSIGN _
 		end if
 
 	'' zstrings?
-	elseif( (ldtype = FB_DATATYPE_CHAR) or _
+	elseif( (ldtype = FB_DATATYPE_CHAR) orelse _
 			(rdtype = FB_DATATYPE_CHAR) ) then
 
 		'' both the same? assign as string..
@@ -779,7 +778,7 @@ function astNewASSIGN _
 		end if
 
 		if( hCheckZstringOps( l, ldfull, r, rdfull ) = FALSE ) then
-			exit function
+			return NULL
 		end if
 
 		'' hCheckZstringOps() may have remapped the types
@@ -789,7 +788,7 @@ function astNewASSIGN _
 		rdtype = typeGet( rdfull )
 
 	'' enums?
-	elseif( (ldtype = FB_DATATYPE_ENUM) or _
+	elseif( (ldtype = FB_DATATYPE_ENUM) orelse _
 			(rdtype = FB_DATATYPE_ENUM) ) then
 		hCheckEnumOps( l, ldclass, r, rdclass )
 	end if
@@ -797,7 +796,7 @@ function astNewASSIGN _
 	'' check pointers
 	if( (options and AST_OPOPT_DONTCHKPTR) = 0 ) then
 		if( hCheckConstAndPointerOps( l, ldfull, r, rdfull ) = FALSE ) then
-			exit function
+			return NULL
 		end if
 		'' Check only a committed assignment, not astCheckASSIGN() probes
 		'' used while choosing constructors or overloads.
@@ -809,7 +808,7 @@ function astNewASSIGN _
 	'' arrays can't be converted, so don't allow if it wasn't already
 	'' handled as a UDT let operation
 	if( astIsNIDXARRAY( r ) ) then
-		exit function
+		return NULL
 	end if
 
 	'' convert types if needed
@@ -821,7 +820,7 @@ function astNewASSIGN _
 				r = astNewCONV( ldfull, lsubtype, r, _
 					iif( options and AST_OPOPT_DONTCHKPTR, AST_CONVOPT_DONTCHKPTR, 0 ) )
 				if( r = NULL ) then
-					exit function
+					return NULL
 				end if
 			end if
 
@@ -829,7 +828,7 @@ function astNewASSIGN _
 			'' is a float (unless a special case must be handled)
 			dim as integer doconv = TRUE
 			if( env.clopt.backend = FB_BACKEND_GAS ) then
-				if( (ldclass = FB_DATACLASS_FPOINT) or (rdclass = FB_DATACLASS_FPOINT) ) then
+				if( (ldclass = FB_DATACLASS_FPOINT) orelse (rdclass = FB_DATACLASS_FPOINT) ) then
 					'' Wide integers need their runtime conversion before the
 					'' assignment; the x87 cannot convert a 128-bit operand.
 					if( (ldtype <> FB_DATATYPE_ULONGINT) andalso _
@@ -844,7 +843,7 @@ function astNewASSIGN _
 				r = astNewCONV( ldfull, l->subtype, r, _
 					iif( options and AST_OPOPT_DONTCHKPTR, AST_CONVOPT_DONTCHKPTR, 0 ) )
 				if( r = NULL ) then
-					exit function
+					return NULL
 				end if
 			elseif( astGetFullType( r ) <> ldfull ) then
 				'' The x87 can convert while storing without a CONV node.
@@ -855,7 +854,7 @@ function astNewASSIGN _
 		end if
 	end if
 
-	if( ((env.clopt.backend = FB_BACKEND_GAS) or _
+	if( ((env.clopt.backend = FB_BACKEND_GAS) orelse _
 	     (env.clopt.backend = FB_BACKEND_GAS64)) andalso _
 	    typeIsInteger128Scalar( ldfull ) ) then
 		if( (env.clopt.backend = FB_BACKEND_GAS64) andalso _
@@ -866,17 +865,17 @@ function astNewASSIGN _
 		return astBuildNativeInt128Copy( l, r )
 	end if
 
-	function = hNewAssignNode( l, r, ldfull, lsubtype, options )
+	return hNewAssignNode( l, r, ldfull, lsubtype, options )
 
 end function
 
-function astLoadASSIGN( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadASSIGN( byref n as ASTNODE ) as IRVREG ptr
 	dim as ASTNODE ptr l = any, r = any
 	dim as IRVREG ptr vs = any, vr = any
 
-	l = n->l
-	r = n->r
-	if( (l = NULL) or (r = NULL) ) then
+	l = n.l
+	r = n.r
+	if( (l = NULL) orelse (r = NULL) ) then
 		return NULL
 	end if
 
@@ -894,7 +893,7 @@ function astLoadASSIGN( byval n as ASTNODE ptr ) as IRVREG ptr
 	astDelNode( l )
 	astDelNode( r )
 
-	function = vr
+	return vr
 end function
 
 '' end of ast/nodes/ast-node-assign.bas

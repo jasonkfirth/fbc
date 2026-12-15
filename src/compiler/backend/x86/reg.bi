@@ -9,8 +9,11 @@
 ''
 '' Responsibilities:
 ''
-''     - lower three-address IR and allocate x86 register classes
-''     - emit x86 or SSE instructions through the assembly interface
+''     - track physical registers, their owners and spill order
+''     - maintain the x87 register stack
+''
+'' Ownership: The emitter owns the register classes until regDelClass().
+'' Virtual registers belong to the IR and are only borrowed here.
 ''
 '' This file intentionally does NOT contain:
 ''
@@ -35,21 +38,13 @@ enum REG_SIZEMASK
 	REG_SIZEMASK_64 = &h0008
 end enum
 
-type REG_REG
-	num             as integer
-	prev            as REG_REG ptr
-end type
-
-'' f/ non-stacked sets only
+'' Non-stacked registers have a bitmask for availability and a chain
+'' for allocation order. A register supplies its own link while free.
+'' INVALID ends the chain. No links are needed for occupied registers.
 type REG_REGCTX
-	freetail    as REG_REG ptr
-	usedtail    as REG_REG ptr
-
-	freeTB      as REG_FREETB   '' bitmask
-
-	regTB ( _
-				0 to REG_MAXREGS-1 _
-		)       as REG_REG
+	freeTB          as REG_FREETB
+	firstfree       as integer
+	nextfree(0 to REG_MAXREGS-1) as integer
 
 	sizeTB ( _
 				0 to REG_MAXREGS-1 _
@@ -71,26 +66,26 @@ end type
 
 type REGCLASS
 
-	'' methods
+	'' All operations require a live class. Only regDelClass accepts NULL.
 	ensure          as function _
 	( _
-		byval this_ as REGCLASS ptr, _
+		byref this_ as REGCLASS, _
 		byval vreg as IRVREG ptr, _
 		byval vauxparent as IRVREG ptr, _
-		byval size as uinteger _                '' in bytes
+		byval size as integer _                '' in bytes
 	) as integer
 
 	_allocate       as function _
 	( _
-		byval this_ as REGCLASS ptr, _
+		byref this_ as REGCLASS, _
 		byval vreg as IRVREG ptr, _
 		byval vauxparent as IRVREG ptr, _
-		byval size as uinteger _                '' in bytes
+		byval size as integer _                '' in bytes
 	) as integer
 
 	allocateReg     as function _
 	( _
-		byval this_ as REGCLASS ptr, _
+		byref this_ as REGCLASS, _
 		byval r as integer, _
 		byval vreg as IRVREG ptr, _
 		byval vauxparent as IRVREG ptr _
@@ -98,19 +93,19 @@ type REGCLASS
 
 	free            as sub _
 	( _
-		byval this_ as REGCLASS ptr, _
+		byref this_ as REGCLASS, _
 		byval r as integer _
 	)
 
 	isFree          as function _
 	( _
-		byval this_ as REGCLASS ptr, _
+		byref this_ as REGCLASS, _
 		byval r as integer _
 	) as integer
 
 	setOwner        as sub _
 	( _
-		byval this_ as REGCLASS ptr, _
+		byref this_ as REGCLASS, _
 		byval r as integer, _
 		byval vreg as IRVREG ptr, _
 		byval vauxparent as IRVREG ptr _
@@ -118,41 +113,41 @@ type REGCLASS
 
 	getMaxRegs      as function _
 	( _
-		byval this_ as REGCLASS ptr _
+		byref this_ as REGCLASS _
 	) as integer
 
 	getFirst        as function _
 	( _
-		byval this_ as REGCLASS ptr _
+		byref this_ as REGCLASS _
 	) as integer
 
 	getNext         as function _
 	( _
-		byval this_ as REGCLASS ptr, _
+		byref this_ as REGCLASS, _
 		byval r as integer _
 	) as integer
 
 	getVreg         as function _
 	( _
-		byval this_ as REGCLASS ptr, _
+		byref this_ as REGCLASS, _
 		byval r as integer, _
 		byref vreg as IRVREG ptr _
 	) as IRVREG ptr
 
 	getRealReg      as function _
 	( _
-		byval this_ as REGCLASS ptr, _
+		byref this_ as REGCLASS, _
 		byval r as integer _
 	) as integer
 
 	clear           as sub _
 	( _
-		byval this_ as REGCLASS ptr _
+		byref this_ as REGCLASS _
 	)
 
 	dump            as sub _
 	( _
-		byval this_ as REGCLASS ptr _
+		byref this_ as REGCLASS _
 	)
 
 	'' private data

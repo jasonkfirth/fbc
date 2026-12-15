@@ -2,13 +2,14 @@
 '' File: tooling/semantic-layout.bas
 '' Purpose: Retain source requests separately from actual native layout decisions.
 '' Responsibilities: Bounded observation sequences, initialized snapshots and closure.
+'' Module state ownership: Layout reset deletes the observation records. The compiler symbol
+''            table owns the types and fields they describe.
 '' This file intentionally does NOT contain: layout computation or inferred alignment.
 
 #include once "tooling/semantic-private.bi"
 #include once "tooling/semantic-layout.bi"
 #include once "tooling/semantic-constructs.bi"
 #include once "tooling/semantic-source.bi"
-#include once "support/containers/hash.bi"
 
 private enum SEMANTIC_LAYOUT_FAMILY
 	SLF_PACKING
@@ -24,36 +25,29 @@ end enum
 private type SEMANTIC_LAYOUT_SUBJECT
 	key as string
 	identity as longint
-	ordinal as longint
 	created as integer
 	finalized as integer
 	counts(0 to SLF_COUNT - 1) as longint
-	next_subject as SEMANTIC_LAYOUT_SUBJECT ptr
+	next_subject as long
 end type
 
-'' Module compilation is serial. The hash borrows each entry's immutable key;
-'' end the hash before deleting its entries. No native pointer escapes a hook.
-'' These bounds match the reader; the ordinary staging bound applies as well.
+'' Symbol IDs can be sparse. Chain the indexes in each bucket so growing the
+'' array during an anonymous insertion leaves both subject indexes valid.
+'' Index zero terminates a chain. Array order is also the wire ordinal.
 private const LAYOUT_LIMIT = 1000000
 private const LAYOUT_BUCKETS = 4096
-private dim shared as THASH layout_subjects
-private dim shared as integer layout_hash_ready
-private dim shared as SEMANTIC_LAYOUT_SUBJECT ptr layout_head, layout_tail
-private dim shared as longint layout_subject_count
+private const INITIAL_SUBJECTS = 64
+private dim shared as long layout_buckets_head(0 to LAYOUT_BUCKETS - 1)
+private dim shared as SEMANTIC_LAYOUT_SUBJECT layout_subjects()
+private dim shared as long layout_subject_count, active_parent
 private dim shared as longint layout_counts(0 to SLF_COUNT - 1)
-private dim shared as longint active_insert, active_parent, promotion_start
+private dim shared as longint active_insert, promotion_start
 
 sub fbSemanticModelResetLayouts( )
-	if( layout_hash_ready ) then hashEnd(@layout_subjects)
-	layout_hash_ready = FALSE
-	dim as SEMANTIC_LAYOUT_SUBJECT ptr item = layout_head
-	while( item <> NULL )
-		dim as SEMANTIC_LAYOUT_SUBJECT ptr following = item->next_subject
-		delete item
-		item = following
-	wend
-	layout_head = NULL
-	layout_tail = NULL
+	if( layout_subject_count > 0 ) then
+		erase layout_subjects
+		erase layout_buckets_head
+	end if
 	layout_subject_count = 0
 	for family as integer = 0 to SLF_COUNT - 1
 		layout_counts(family) = 0
@@ -75,65 +69,58 @@ private function hContext( ) as string
 		fbSemanticModelNumber(fbSemanticModelCurrentCompound( ))
 end function
 
-private function hSubject( byval sym as FBSYMBOL ptr ) as SEMANTIC_LAYOUT_SUBJECT ptr
-	if( (sym = NULL) orElse (sym->class <> FB_SYMBCLASS_STRUCT) ) then
+private function hSubject( byref sym as FBSYMBOL ) as long
+	if( sym.class <> FB_SYMBCLASS_STRUCT ) then
 		fbSemanticModelFailAt("aggregate layout observation has another symbol class")
-		return NULL
+		return 0
 	end if
-	dim as longint identity = fbSemanticModelSymbolId(sym)
-	if( identity = 0 ) then return NULL
-	dim as string key = fbSemanticModelNumber(identity)
-	if( layout_hash_ready ) then
-		dim as SEMANTIC_LAYOUT_SUBJECT ptr existing = hashLookup(@layout_subjects, strptr(key))
-		if( existing <> NULL ) then
-			existing->finalized = abs(sym->udt.retdtype <> FB_DATATYPE_INVALID)
-			return existing
-		end if
-	end if
+	dim as longint identity = fbSemanticModelSymbolId(@sym)
+	if( identity <= 0 ) then return 0
+	dim as integer bucket = cint(identity mod LAYOUT_BUCKETS)
+	dim as long item = layout_buckets_head(bucket)
+	while( item <> 0 )
+		with layout_subjects(item)
+			if( .identity = identity ) then
+				.finalized = abs(sym.udt.retdtype <> FB_DATATYPE_INVALID)
+				return item
+			end if
+			item = .next_subject
+		end with
+	wend
 	if( layout_subject_count >= LAYOUT_LIMIT ) then
 		fbSemanticModelFailAt("aggregate layout subject limit exceeded")
-		return NULL
+		return 0
 	end if
-	dim as SEMANTIC_LAYOUT_SUBJECT ptr item = new SEMANTIC_LAYOUT_SUBJECT
-	if( item = NULL ) then
-		fbSemanticModelFailAt("aggregate layout subject allocation failed")
-		return NULL
+	item = layout_subject_count + 1
+	if( item > ubound(layout_subjects) ) then
+		dim as integer capacity = layout_subject_count * 2
+		if( capacity = 0 ) then capacity = INITIAL_SUBJECTS
+		if( capacity > LAYOUT_LIMIT ) then capacity = LAYOUT_LIMIT
+		redim preserve layout_subjects(1 to capacity)
+		if( ubound(layout_subjects) < item ) then
+			fbSemanticModelFailAt("aggregate layout subject allocation failed")
+			return 0
+		end if
 	end if
-	layout_subject_count += 1
-	item->key = key
-	item->identity = identity
-	item->ordinal = layout_subject_count
-	item->created = FALSE
-	item->finalized = abs(sym->udt.retdtype <> FB_DATATYPE_INVALID)
-	for family as integer = 0 to SLF_COUNT - 1
-		item->counts(family) = 0
-	next
-	item->next_subject = NULL
-	if( layout_tail = NULL ) then
-		layout_head = item
-	else
-		layout_tail->next_subject = item
-	end if
-	layout_tail = item
-	if( layout_hash_ready = FALSE ) then
-		hashInit(@layout_subjects, LAYOUT_BUCKETS, FALSE)
-		layout_hash_ready = TRUE
-	end if
-	if( hashAdd(@layout_subjects, strptr(item->key), item, hashHash(strptr(item->key))) = NULL ) then
-		fbSemanticModelFailAt("aggregate layout index allocation failed")
-		return NULL
-	end if
+	with layout_subjects(item)
+		.key = fbSemanticModelNumber(identity)
+		.identity = identity
+		.finalized = abs(sym.udt.retdtype <> FB_DATATYPE_INVALID)
+		.next_subject = layout_buckets_head(bucket)
+	end with
+	layout_buckets_head(bucket) = item
+	layout_subject_count = item
 	return item
 end function
 
-private function hNext( byval family as SEMANTIC_LAYOUT_FAMILY, byval item as SEMANTIC_LAYOUT_SUBJECT ptr ) as longint
-	if( item = NULL ) then return 0
+private function hNext( byval family as SEMANTIC_LAYOUT_FAMILY, byval item as long ) as longint
+	if( item = 0 ) then return 0
 	if( layout_counts(family) >= LAYOUT_LIMIT ) then
 		fbSemanticModelFailAt("aggregate layout observation limit exceeded")
 		return 0
 	end if
 	layout_counts(family) += 1
-	item->counts(family) += 1
+	layout_subjects(item).counts(family) += 1
 	return layout_counts(family)
 end function
 
@@ -167,18 +154,21 @@ sub fbSemanticModelCapturePacking( byref request as FB_SEMANTIC_PACKING_INPUT, b
 	request.statementid = fbSemanticModelCurrentStatement( )
 	request.sourceid = fbSemanticModelCurrentSource( )
 	request.compoundid = fbSemanticModelCurrentCompound( )
-	request.has_field = has_field
 end sub
 
 sub fbSemanticModelPackingInput( byval sym as FBSYMBOL ptr, byval parent as FBSYMBOL ptr, _
 	byref request as FB_SEMANTIC_PACKING_INPUT, byval passed_alignment as integer )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	dim as SEMANTIC_LAYOUT_SUBJECT ptr item = hSubject(sym)
+	if( sym = NULL ) then
+		fbSemanticModelFailAt("aggregate layout observation lacks its symbol")
+		exit sub
+	end if
+	dim as long item = hSubject(*sym)
 	dim as longint ordinal = hNext(SLF_PACKING, item)
 	if( ordinal = 0 ) then exit sub
 	dim as string requested
 	if( request.has_field ) then requested = fbSemanticModelNumber(request.requested)
-	hProperty("aggregate-packing-input:" + fbSemanticModelNumber(ordinal), item->key + TABCHAR + _
+	hProperty("aggregate-packing-input:" + fbSemanticModelNumber(ordinal), layout_subjects(item).key + TABCHAR + _
 		fbSemanticModelNumber(request.statementid) + TABCHAR + fbSemanticModelNumber(request.sourceid) + _
 		TABCHAR + fbSemanticModelNumber(request.compoundid) + TABCHAR + fbSemanticModelNumber(abs(request.has_field <> FALSE)) + _
 		TABCHAR + fbSemanticModelNumber(request.expressionid) + TABCHAR + requested + _
@@ -188,16 +178,20 @@ end sub
 
 sub fbSemanticModelLayoutBegin( byval sym as FBSYMBOL ptr, byval parent as FBSYMBOL ptr, byval passed_alignment as integer )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	dim as SEMANTIC_LAYOUT_SUBJECT ptr item = hSubject(sym)
-	if( item = NULL ) then exit sub
-	if( item->counts(SLF_BEGIN) <> 0 ) then
+	if( sym = NULL ) then
+		fbSemanticModelFailAt("aggregate layout observation lacks its symbol")
+		exit sub
+	end if
+	dim as long item = hSubject(*sym)
+	if( item = 0 ) then exit sub
+	if( layout_subjects(item).counts(SLF_BEGIN) <> 0 ) then
 		fbSemanticModelFailAt("aggregate layout creation was observed twice")
 		exit sub
 	end if
-	item->created = TRUE
+	layout_subjects(item).created = TRUE
 	dim as longint ordinal = hNext(SLF_BEGIN, item)
 	if( ordinal = 0 ) then exit sub
-	hProperty("aggregate-layout-begin:" + fbSemanticModelNumber(ordinal), item->key + TABCHAR + _
+	hProperty("aggregate-layout-begin:" + fbSemanticModelNumber(ordinal), layout_subjects(item).key + TABCHAR + _
 		fbSemanticModelNumber(passed_alignment) + TABCHAR + fbSemanticModelNumber(sym->udt.align) + _
 		TABCHAR + fbSemanticModelNumber(abs(symbGetUDTIsUnion(sym) <> FALSE)) + _
 		TABCHAR + fbSemanticModelNumber(fbSemanticModelSymbolId(parent)) + TABCHAR + hContext( ))
@@ -210,7 +204,11 @@ sub fbSemanticModelLayoutField( byval parent as FBSYMBOL ptr, byval field_sym as
 		fbSemanticModelFailAt("native layout field has another symbol class")
 		exit sub
 	end if
-	dim as SEMANTIC_LAYOUT_SUBJECT ptr item = hSubject(parent)
+	if( parent = NULL ) then
+		fbSemanticModelFailAt("aggregate layout observation lacks its symbol")
+		exit sub
+	end if
+	dim as long item = hSubject(*parent)
 	dim as longint ordinal = hNext(SLF_FIELD, item)
 	if( ordinal = 0 ) then exit sub
 	dim as string storage_kind
@@ -225,7 +223,7 @@ sub fbSemanticModelLayoutField( byval parent as FBSYMBOL ptr, byval field_sym as
 		'' The ordinary compiler failure still discards the module transaction.
 		storage_kind = "not-allocated"
 	end if
-	hProperty("aggregate-layout-field:" + fbSemanticModelNumber(ordinal), item->key + TABCHAR + _
+	hProperty("aggregate-layout-field:" + fbSemanticModelNumber(ordinal), layout_subjects(item).key + TABCHAR + _
 		fbSemanticModelNumber(fbSemanticModelSymbolId(field_sym)) + TABCHAR + storage_kind + TABCHAR + hDecision(decision) + _
 		TABCHAR + fbSemanticModelNumber(padding) + TABCHAR + fbSemanticModelTypeNumber(culng(field_sym->typ)) + _
 		TABCHAR + fbSemanticModelNumber(fbSemanticModelSymbolId(field_sym->subtype)) + _
@@ -245,14 +243,19 @@ function fbSemanticModelLayoutInsertBegin( byval parent as FBSYMBOL ptr, byval i
 		fbSemanticModelFailAt("overlapping anonymous aggregate insertions")
 		return 0
 	end if
-	dim as SEMANTIC_LAYOUT_SUBJECT ptr item = hSubject(parent), child = hSubject(inner)
-	if( (item = NULL) or (child = NULL) ) then return 0
+	if( (parent = NULL) orelse (inner = NULL) ) then
+		fbSemanticModelFailAt("anonymous insertion lacks a layout symbol")
+		return 0
+	end if
+	dim as long item = hSubject(*parent)
+	dim as long child = hSubject(*inner)
+	if( (item = 0) orelse (child = 0) ) then return 0
 	dim as longint ordinal = hNext(SLF_INSERT, item)
 	if( ordinal = 0 ) then return 0
 	active_insert = ordinal
-	active_parent = item->identity
+	active_parent = item
 	promotion_start = layout_counts(SLF_PROMOTE)
-	hProperty("aggregate-layout-insert:" + fbSemanticModelNumber(ordinal), item->key + TABCHAR + child->key + _
+	hProperty("aggregate-layout-insert:" + fbSemanticModelNumber(ordinal), layout_subjects(item).key + TABCHAR + layout_subjects(child).key + _
 		TABCHAR + hDecision(decision) + TABCHAR + fbSemanticModelNumber(old_offset) + _
 		TABCHAR + fbSemanticModelNumber(old_length) + TABCHAR + fbSemanticModelNumber(old_natural) + _
 		TABCHAR + fbSemanticModelNumber(parent->ofs) + TABCHAR + fbSemanticModelNumber(inner->lgt) + _
@@ -263,13 +266,11 @@ end function
 
 sub fbSemanticModelLayoutPromote( byval insertion as longint, byval member as FBSYMBOL ptr, byval old_offset as longint )
 	if( insertion = 0 ) then exit sub
-	if( (insertion <> active_insert) or (member = NULL) ) then
+	if( (insertion <> active_insert) orelse (member = NULL) ) then
 		fbSemanticModelFailAt("anonymous member relocation has another insertion")
 		exit sub
 	end if
-	dim as string key = fbSemanticModelNumber(active_parent)
-	dim as SEMANTIC_LAYOUT_SUBJECT ptr item = hashLookup(@layout_subjects, strptr(key))
-	dim as longint ordinal = hNext(SLF_PROMOTE, item)
+	dim as longint ordinal = hNext(SLF_PROMOTE, active_parent)
 	if( ordinal = 0 ) then exit sub
 	dim as longint owner = 0
 	if( member->symtb <> NULL ) then owner = fbSemanticModelSymbolId(member->symtb->owner)
@@ -281,7 +282,8 @@ end sub
 
 sub fbSemanticModelLayoutInsertEnd( byval insertion as longint, byval parent as FBSYMBOL ptr )
 	if( insertion = 0 ) then exit sub
-	if( (insertion <> active_insert) orElse (fbSemanticModelSymbolId(parent) <> active_parent) ) then
+	if( (insertion <> active_insert) orElse _
+		(parent = NULL) orElse (fbSemanticModelSymbolId(parent) <> layout_subjects(active_parent).identity) ) then
 		fbSemanticModelFailAt("anonymous insertion closes another layout")
 		exit sub
 	end if
@@ -296,48 +298,54 @@ end sub
 
 sub fbSemanticModelLayoutEnd( byval sym as FBSYMBOL ptr, byref decision as FB_SEMANTIC_LAYOUT_DECISION )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	dim as SEMANTIC_LAYOUT_SUBJECT ptr item = hSubject(sym)
+	if( sym = NULL ) then
+		fbSemanticModelFailAt("aggregate layout observation lacks its symbol")
+		exit sub
+	end if
+	dim as long item = hSubject(*sym)
 	dim as longint ordinal = hNext(SLF_END, item)
 	if( ordinal = 0 ) then exit sub
 	if( sym->udt.retdtype = FB_DATATYPE_INVALID ) then
 		fbSemanticModelFailAt("native aggregate completion lacks its initialized classifier")
 		exit sub
 	end if
-	hProperty("aggregate-layout-end:" + fbSemanticModelNumber(ordinal), item->key + TABCHAR + hDecision(decision) + _
+	hProperty("aggregate-layout-end:" + fbSemanticModelNumber(ordinal), layout_subjects(item).key + TABCHAR + hDecision(decision) + _
 		TABCHAR + fbSemanticModelNumber(sym->udt.unpadlgt) + TABCHAR + fbSemanticModelNumber(sym->lgt) + _
 		TABCHAR + fbSemanticModelNumber(sym->udt.natalign) + TABCHAR + fbSemanticModelNumber(sym->udt.align))
 end sub
 
 sub fbSemanticModelLayoutSnapshot( byval sym as FBSYMBOL ptr, byval identity as longint )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	dim as SEMANTIC_LAYOUT_SUBJECT ptr item = hSubject(sym)
+	if( sym = NULL ) then
+		fbSemanticModelFailAt("aggregate layout observation lacks its symbol")
+		exit sub
+	end if
+	dim as long item = hSubject(*sym)
 	dim as longint ordinal = hNext(SLF_SNAPSHOT, item)
 	if( ordinal = 0 ) then exit sub
-	if( item->identity <> identity ) then
+	if( layout_subjects(item).identity <> identity ) then
 		fbSemanticModelFailAt("aggregate layout snapshot has another native identity")
 		exit sub
 	end if
 	dim as longint base_storage = 0
 	if( sym->udt.base <> NULL ) then base_storage = fbSemanticModelSymbolId(sym->udt.base)
-	hProperty("aggregate-layout-snapshot:" + fbSemanticModelNumber(ordinal), item->key + TABCHAR + _
+	hProperty("aggregate-layout-snapshot:" + fbSemanticModelNumber(ordinal), layout_subjects(item).key + TABCHAR + _
 		fbSemanticModelNumber(sym->udt.natalign) + TABCHAR + fbSemanticModelNumber(sym->udt.align) + _
 		TABCHAR + fbSemanticModelNumber(sym->lgt) + TABCHAR + fbSemanticModelNumber(sym->udt.unpadlgt) + _
-		TABCHAR + fbSemanticModelNumber(item->finalized) + TABCHAR + fbSemanticModelNumber(base_storage))
+		TABCHAR + fbSemanticModelNumber(layout_subjects(item).finalized) + TABCHAR + fbSemanticModelNumber(base_storage))
 end sub
 
 sub fbSemanticModelFinishLayouts( byval commit as integer )
 	if( commit and fbSemanticModelFullEnabled( ) ) then
 		if( active_insert <> 0 ) then fbSemanticModelFailAt("anonymous aggregate insertion remains open")
-		dim as SEMANTIC_LAYOUT_SUBJECT ptr item = layout_head
-		while( item <> NULL )
-			dim as string payload = item->key + TABCHAR + iif(item->created, "created", "preexisting") + _
-				TABCHAR + fbSemanticModelNumber(item->finalized)
+		for item as long = 1 to layout_subject_count
+			dim as string payload = layout_subjects(item).key + TABCHAR + iif(layout_subjects(item).created, "created", "preexisting") + _
+				TABCHAR + fbSemanticModelNumber(layout_subjects(item).finalized)
 			for family as integer = 0 to SLF_COUNT - 1
-				payload += TABCHAR + fbSemanticModelNumber(item->counts(family))
+				payload += TABCHAR + fbSemanticModelNumber(layout_subjects(item).counts(family))
 			next
-			hProperty("aggregate-layout-subject:" + fbSemanticModelNumber(item->ordinal), payload)
-			item = item->next_subject
-		wend
+			hProperty("aggregate-layout-subject:" + fbSemanticModelNumber(item), payload)
+		next
 		dim as string counts
 		for family as integer = 0 to SLF_COUNT - 1
 			if( family > 0 ) then counts += TABCHAR

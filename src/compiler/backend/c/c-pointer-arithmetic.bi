@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - C pointer arithmetic
 '' File: backend/c/c-pointer-arithmetic.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Keep pointer qualifiers and recover exact typed element offsets.
 '' Responsibilities: Preserve byte-address constness and check constant scaling.
 '' This file intentionally does NOT contain: pointer differences or array bounds.
@@ -28,13 +29,14 @@ private function hCAccessPointerType _
 	return typeAddrOf(dtype)
 end function
 
-private sub hCReadAddress( byval address as EXPRNODE ptr, byval remaining as integer = 64 )
+private sub hCReadAddress( byval address as EXPRNODE ptr, byval remaining as integer = C_ADDRESS_DEPTH )
 	'' This tree is owned by a scalar read. Qualify its storage addresses,
 	'' including intermediate casts, without changing the loaded value type.
 	'' Native address carriers retain the pointer's read-only byte view.
 	'' Follow only native-width casts and ADD/SUB nodes; opaque values
 	'' and scalar calculations do not establish another address path.
 	'' The budget bounds traversal of source-generated expression trees.
+	if( address = NULL ) then exit sub
 	if( remaining <= 0 ) then exit sub
 	if( typeIsPtr(address->dtype) = FALSE ) then
 		if( typeGetClass(address->dtype) <> FB_DATACLASS_INTEGER ) then exit sub
@@ -59,6 +61,7 @@ private sub hCReadAddress( byval address as EXPRNODE ptr, byval remaining as int
 	case EXPRCLASS_BOP
 		select case address->op
 		case AST_OP_ADD, AST_OP_SUB
+			if( (address->l = NULL) orelse (address->r = NULL) ) then exit sub
 			if( typeIsPtr(address->l->dtype) ) then hCReadAddress(address->l, remaining - 1)
 			if( typeIsPtr(address->r->dtype) ) then hCReadAddress(address->r, remaining - 1)
 		end select
@@ -86,6 +89,7 @@ private function hCByteOffsetNativeInteger _
 
 	'' Bound proof work per address. Larger or unknown expressions keep their
 	'' existing path; casts establish a C result type without walking inside.
+	if( value = NULL ) then return FALSE
 	if( remaining <= 0 ) then return FALSE
 	remaining -= 1
 	if( hCByteOffsetInteger(value->dtype) = FALSE ) then return FALSE
@@ -103,8 +107,8 @@ private function hCByteOffsetNativeInteger _
 	case EXPRCLASS_IMM
 		'' hEmitInt gives native signed literals the corresponding C type.
 		if( env.pointersize = 4 ) then
-			if( (value->val.i < -2147483648ll) or _
-			    (value->val.i > 2147483647ll) ) then return FALSE
+			if( (value->val.i < C_INT32_MIN) or _
+			    (value->val.i > C_INT32_MAX) ) then return FALSE
 		end if
 		return TRUE
 	case EXPRCLASS_UOP
@@ -128,24 +132,28 @@ end function
 private function hCByteOffsetChain _
 	( byval address as EXPRNODE ptr, byval correction as EXPRNODE ptr ) as EXPRNODE ptr
 
+	if( address = NULL ) then return NULL
+	if( correction = NULL ) then return NULL
 	if( (env.pointersize <> 4) and (env.pointersize <> 8) ) then return NULL
 	if( hCByteOffsetPointer(address->dtype) = FALSE ) then return NULL
 	if( correction->class <> EXPRCLASS_IMM ) then return NULL
 	if( hCByteOffsetInteger(correction->dtype) = FALSE ) then return NULL
 	if( correction->val.i = 0 ) then return NULL
 	if( env.pointersize = 4 ) then
-		if( (correction->val.i < -2147483648ll) or _
-		    (correction->val.i > 2147483647ll) ) then return NULL
+		if( (correction->val.i < C_INT32_MIN) or _
+		    (correction->val.i > C_INT32_MAX) ) then return NULL
 	end if
 
 	'' Keep byte-view casts around the resulting address. Moving or removing
 	'' them would change qualifier conversions independently of the offset.
 	while( address->class = EXPRCLASS_CAST )
+		if( address->l = NULL ) then return NULL
 		if( hCByteOffsetPointer(address->l->dtype) = FALSE ) then return NULL
 		address = address->l
 	wend
 	if( address->class <> EXPRCLASS_BOP ) then return NULL
 	if( address->op <> AST_OP_ADD ) then return NULL
+	if( (address->l = NULL) orelse (address->r = NULL) ) then return NULL
 	if( hCByteOffsetPointer(address->l->dtype) = FALSE ) then return NULL
 	if( hCByteOffsetInteger(address->r->dtype) = FALSE ) then return NULL
 	if( typeGetSize(address->r->dtype) <> env.pointersize ) then return NULL
@@ -165,7 +173,7 @@ private function hCByteOffsetChain _
 	end select
 	'' Sixty-four nodes cover ordinary scaled indices without making proof
 	'' cost or recursion depend on an arbitrarily large expression tree.
-	var remaining = 64
+	var remaining = C_ADDRESS_DEPTH
 	if( hCByteOffsetNativeInteger(address->r, remaining) = FALSE ) then return NULL
 	return address
 end function

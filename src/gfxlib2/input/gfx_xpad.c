@@ -53,11 +53,6 @@
 #endif
 #endif
 
-#if defined(HOST_JS)
-#include <emscripten/emscripten.h>
-#define FB_JS_ENABLE_GAMEPAD_API 0
-#endif
-
 #if defined(HOST_WII)
 #include <ogc/pad.h>
 #include <wiiuse/wpad.h>
@@ -76,7 +71,7 @@
 #endif
 
 #define XPAD_MAX_DEVICES 16
-#if defined(FB_XPAD_HAS_JOYDEV) || defined(HOST_JS)
+#if defined(FB_XPAD_HAS_JOYDEV)
 #define XPAD_TRIGGER_DIGITAL_THRESHOLD (30.0f / 255.0f)
 #elif defined(HOST_WII)
 #if FB_WII_ENABLE_GC_PAD
@@ -121,8 +116,7 @@ static float xpad_normalize_axis(int value)
 
 #endif
 
-#if defined(FB_XPAD_HAS_JOYDEV) || defined(HOST_WII) || \
-	(defined(HOST_JS) && FB_JS_ENABLE_GAMEPAD_API)
+#if defined(FB_XPAD_HAS_JOYDEV) || defined(HOST_WII)
 
 static float xpad_clamp_unit(float value)
 {
@@ -749,195 +743,6 @@ static int xpad_joydev_get(int id, ssize_t *buttons,
 
 #endif
 
-#if defined(HOST_JS)
-
-#if FB_JS_ENABLE_GAMEPAD_API
-
-static int js_xpad_seen[XPAD_MAX_DEVICES];
-
-static int xpad_js_connected(int id)
-{
-	return EM_ASM_INT({
-		var pads;
-		if ((typeof navigator === 'undefined') || !navigator.getGamepads)
-			return 0;
-		pads = navigator.getGamepads();
-		return (pads[$0] && pads[$0].connected) ? 1 : 0;
-	}, id);
-}
-
-static float xpad_js_axis(int id, int axis)
-{
-	return (float)EM_ASM_DOUBLE({
-		var pads;
-		var pad;
-		if ((typeof navigator === 'undefined') || !navigator.getGamepads)
-			return 0.0;
-		pads = navigator.getGamepads();
-		pad = pads[$0];
-		if (!pad || !pad.connected || (pad.axes.length <= $1))
-			return 0.0;
-		return pad.axes[$1];
-	}, id, axis);
-}
-
-static float xpad_js_button_value(int id, int button)
-{
-	return (float)EM_ASM_DOUBLE({
-		var pads;
-		var pad;
-		var b;
-		if ((typeof navigator === 'undefined') || !navigator.getGamepads)
-			return 0.0;
-		pads = navigator.getGamepads();
-		pad = pads[$0];
-		if (!pad || !pad.connected || (pad.buttons.length <= $1))
-			return 0.0;
-		b = pad.buttons[$1];
-		return (typeof b === 'object') ? b.value : b;
-	}, id, button);
-}
-
-static int xpad_js_button_pressed(int id, int button)
-{
-	return EM_ASM_INT({
-		var pads;
-		var pad;
-		var b;
-		if ((typeof navigator === 'undefined') || !navigator.getGamepads)
-			return 0;
-		pads = navigator.getGamepads();
-		pad = pads[$0];
-		if (!pad || !pad.connected || (pad.buttons.length <= $1))
-			return 0;
-		b = pad.buttons[$1];
-		return ((typeof b === 'object') ? b.pressed : (b > 0.5)) ? 1 : 0;
-	}, id, button);
-}
-
-static ssize_t xpad_js_buttons(int id)
-{
-	ssize_t buttons = 0;
-	float left_trigger;
-	float right_trigger;
-
-	if (xpad_js_button_pressed(id, 0))
-		buttons |= XPAD_BUTTON_A;
-	if (xpad_js_button_pressed(id, 1))
-		buttons |= XPAD_BUTTON_B;
-	if (xpad_js_button_pressed(id, 2))
-		buttons |= XPAD_BUTTON_X;
-	if (xpad_js_button_pressed(id, 3))
-		buttons |= XPAD_BUTTON_Y;
-	if (xpad_js_button_pressed(id, 4))
-		buttons |= XPAD_BUTTON_L1;
-	if (xpad_js_button_pressed(id, 5))
-		buttons |= XPAD_BUTTON_R1;
-	if (xpad_js_button_pressed(id, 10))
-		buttons |= XPAD_BUTTON_L3;
-	if (xpad_js_button_pressed(id, 11))
-		buttons |= XPAD_BUTTON_R3;
-	if (xpad_js_button_pressed(id, 9))
-		buttons |= XPAD_BUTTON_START;
-	if (xpad_js_button_pressed(id, 8))
-		buttons |= XPAD_BUTTON_SELECT;
-	if (xpad_js_button_pressed(id, 16))
-		buttons |= XPAD_BUTTON_GUIDE;
-
-	left_trigger = xpad_js_button_value(id, 6);
-	right_trigger = xpad_js_button_value(id, 7);
-	if (left_trigger > XPAD_TRIGGER_DIGITAL_THRESHOLD)
-		buttons |= XPAD_BUTTON_L2;
-	if (right_trigger > XPAD_TRIGGER_DIGITAL_THRESHOLD)
-		buttons |= XPAD_BUTTON_R2;
-
-	return buttons;
-}
-
-static ssize_t xpad_js_dpad(int id)
-{
-	ssize_t dpad = 0;
-
-	if (xpad_js_button_pressed(id, 12))
-		dpad |= XPAD_DPAD_UP;
-	if (xpad_js_button_pressed(id, 15))
-		dpad |= XPAD_DPAD_RIGHT;
-	if (xpad_js_button_pressed(id, 13))
-		dpad |= XPAD_DPAD_DOWN;
-	if (xpad_js_button_pressed(id, 14))
-		dpad |= XPAD_DPAD_LEFT;
-
-	return dpad;
-}
-
-static int xpad_js_get(int id, ssize_t *buttons,
-					   float *lstick_x, float *lstick_y,
-					   float *rstick_x, float *rstick_y,
-					   float *ltrigger, float *rtrigger,
-					   ssize_t *dpad)
-{
-	if ((id < 0) || (id >= XPAD_MAX_DEVICES))
-		return XPAD_STATUS_MISSING;
-
-	if (!xpad_js_connected(id))
-		return js_xpad_seen[id] ? XPAD_STATUS_DISCONNECTED : XPAD_STATUS_MISSING;
-
-	js_xpad_seen[id] = TRUE;
-
-	if (buttons)
-		*buttons = xpad_js_buttons(id);
-	if (lstick_x)
-		*lstick_x = xpad_js_axis(id, 0);
-	if (lstick_y)
-		*lstick_y = -xpad_js_axis(id, 1);
-	if (rstick_x)
-		*rstick_x = xpad_js_axis(id, 2);
-	if (rstick_y)
-		*rstick_y = -xpad_js_axis(id, 3);
-	if (ltrigger)
-		*ltrigger = xpad_clamp_unit(xpad_js_button_value(id, 6));
-	if (rtrigger)
-		*rtrigger = xpad_clamp_unit(xpad_js_button_value(id, 7));
-	if (dpad)
-		*dpad = xpad_js_dpad(id);
-
-	return XPAD_STATUS_CONNECTED;
-}
-
-#else
-
-static int xpad_js_get(int id, ssize_t *buttons,
-					   float *lstick_x, float *lstick_y,
-					   float *rstick_x, float *rstick_y,
-					   float *ltrigger, float *rtrigger,
-					   ssize_t *dpad)
-{
-	(void)id;
-	(void)buttons;
-	(void)lstick_x;
-	(void)lstick_y;
-	(void)rstick_x;
-	(void)rstick_y;
-	(void)ltrigger;
-	(void)rtrigger;
-	(void)dpad;
-
-	/*
-		The browser Gamepad API is only exposed after user activation, and the
-		current EM_ASM bridge can trap inside wasm on hard validation programs
-		when it is polled before a browser has made a pad visible.
-
-		Keep GETXPAD safe for portable programs by reporting "missing" instead
-		of crashing.  Keyboard and mouse input remain available on JS, and this
-		backend can be re-enabled once it has a non-trapping Gamepad bridge.
-	*/
-	return XPAD_STATUS_MISSING;
-}
-
-#endif
-
-#endif
-
 #if defined(HOST_WII)
 
 static int wii_xpad_seen[4];
@@ -1293,8 +1098,6 @@ static int xpad_platform_get(int id, ssize_t *buttons,
 	return xpad_win32_get(id, buttons, lstick_x, lstick_y, rstick_x, rstick_y, ltrigger, rtrigger, dpad);
 #elif defined(FB_XPAD_HAS_JOYDEV)
 	return xpad_joydev_get(id, buttons, lstick_x, lstick_y, rstick_x, rstick_y, ltrigger, rtrigger, dpad);
-#elif defined(HOST_JS)
-	return xpad_js_get(id, buttons, lstick_x, lstick_y, rstick_x, rstick_y, ltrigger, rtrigger, dpad);
 #elif defined(HOST_WII)
 	return xpad_wii_get(id, buttons, lstick_x, lstick_y, rstick_x, rstick_y, ltrigger, rtrigger, dpad);
 #else

@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler semantic observations
 '' File: tooling/semantic-extra-facts.bas
+'' The driver sets the shared state for optional facts. Commit a new mask only
+'' after validating the requested names.
 '' Purpose: Keep optional source capture out of unrelated compiler exports.
 '' Responsibilities: Validate requests before mutation and retain their bit mask.
 '' This file intentionally does NOT contain: capture buffers or compilation behavior changes.

@@ -92,7 +92,7 @@
 
 {{anchor name="item6"}}==How compatible is ""FreeBASIC"" with ""QuickBASIC""?==
 	The ""FreeBASIC"" built-in graphics libraries implement the QB drawing primitives and the supported historical SCREEN modes.  gfxlib2 remains the portable default; gfxlib3 also implements SCREEN 3 through 6 on its supported windowed targets.  See ##[[KeyPgScreengraphics|SCREEN]]## for the exact mode table and platform boundary.
-	Most compatibility problems arise from the use of 8086-DOS-hardware specific low-level techniques in the old QB programs. VGA port programming, DOS interrupts, memory segment switching, poking to the screen memory or music playing using the PC speaker are not directly supported, even if they can be supported/emulated by external libraries. 
+	Most compatibility problems arise from low-level 8086 DOS techniques in old QB programs. VGA port programming, DOS interrupts, segment switching, and direct writes to screen memory do not carry over unchanged to the DJGPP protected-mode target; use its DPMI interfaces or supported libraries instead. DOS sfxlib includes PC speaker output, but that does not make direct QB hardware code portable.
 	Other issues in porting old QB programs, like variable name clashes with new FB keywords, variables with the name of a QB keyword plus a type suffix, default integer size being 32 bits in FB, are addressed by running ""FreeBASIC"" with the commandline switch ##-lang qb## .
 	
 	See [[LangQB|Differences between FreeBASIC and QuickBASIC]].
@@ -255,6 +255,10 @@ Yes, this functionality exists. Procedures can now return references using ##[[K
 	- [[FaqPgWin32|Win32 related FAQ]]
 	- [[FaqDOS|DOS related FAQ]]
 	- [[FaqPgLinux|Linux related FAQ]]
+	- [[FaqPgjs|JavaScript target FAQ]]
+	- [[FaqPgwii|Wii port FAQ]]
+	- [[FaqPgandroid|Android port FAQ]]
+	- [[FaqPgxbox|Xbox port FAQ]]
 and
 	- [[FaqPgrtlib|FB Runtime Library FAQ]]
 	- [[FaqPggfxlib2|Frequently Asked FreeBASIC Graphics Library Questions]]

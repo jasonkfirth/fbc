@@ -1,3 +1,9 @@
+'' Project: FreeBASIC preprocessor tests
+'' File: macro-eval-str.bas
+'' Check the literal spelling returned by __FB_EVAL__ after a second
+'' lexer pass, including quotes, line breaks and embedded zeroes.
+'' Runtime string conversions are tested separately.
+
 #include "fbcunit.bi"
 
 SUITE( fbc_tests.pp.macro_eval_str )
@@ -19,6 +25,14 @@ SUITE( fbc_tests.pp.macro_eval_str )
 
 	END_TEST
 	
+	TEST( rescan )
+		CU_ASSERT_EQUAL( "a""b", __FB_EVAL__( "a""b" ) )
+		CU_ASSERT_EQUAL( !"a\r\nb", __FB_EVAL__( !"a\r\nb" ) )
+		CU_ASSERT_EQUAL( !"a\\b\34c\n", __FB_EVAL__( __FB_EVAL__( !"a\\b\34c\n" ) ) )
+		CU_ASSERT_EQUAL( wstr("a""b"), __FB_EVAL__( wstr("a""b") ) )
+		CU_ASSERT_EQUAL( wstr(!"a\nb"), __FB_EVAL__( wstr(!"a\nb") ) )
+	END_TEST
+
 	TEST( nulchar )
 		const c as string = !"A\000B" 
 		'' ensure that c has the embedded NUL
@@ -67,3 +81,5 @@ SUITE( fbc_tests.pp.macro_eval_str )
 	END_TEST
 
 END_SUITE
+
+'' end of macro-eval-str.bas

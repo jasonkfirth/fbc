@@ -27,7 +27,7 @@
 #include once "lexer/lex.bi"
 #include once "runtime/rtl.bi"
 
-	dim shared as FB_RTL_PROCDEF funcdata( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata( 0 to ... ) = _
 	{ _
 		/' function fb_GosubPush( byval ctx as any ptr ptr ) as any ptr '/ _
 		( _
@@ -76,7 +76,7 @@
 	 }
 
 	'' Win32 _setjmp()
-	dim shared as FB_RTL_PROCDEF funcdata1_win32( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata1_win32( 0 to ... ) = _
 	{ _
 		/' function fb_SetJmp cdecl( byval buf as any ptr ) as long '/ _
 		( _
@@ -95,7 +95,7 @@
 	 }
 
 	'' Win64 _setjmp()
-	dim shared as FB_RTL_PROCDEF funcdata1_win64( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata1_win64( 0 to ... ) = _
 	{ _
 		/' function fb_SetJmp cdecl( byval buf as any ptr ) as long '/ _
 		( _
@@ -115,7 +115,7 @@
 	 }
 
 	'' GCC/Clang builtin used as the second Win64 _setjmp() argument.
-	dim shared as FB_RTL_PROCDEF funcdata1_win64_frameaddress( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata1_win64_frameaddress( 0 to ... ) = _
 	{ _
 		/' function fb_FrameAddress cdecl( byval level as ulong ) as any ptr '/ _
 		( _
@@ -134,7 +134,7 @@
 	 }
 
 	'' Win64 ARM64 __mingw_setjmp()
-	dim shared as FB_RTL_PROCDEF funcdata1_win64_arm( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata1_win64_arm( 0 to ... ) = _
 	{ _
 		/' function fb_SetJmp cdecl( byval buf as any ptr ) as long '/ _
 		( _
@@ -153,7 +153,7 @@
 	 }
 
 	'' Non-NetBSD setjmp()
-	dim shared as FB_RTL_PROCDEF funcdata2_common( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata2_common( 0 to ... ) = _
 	{ _
 		/' function fb_SetJmp cdecl( byval buf as any ptr ) as long '/ _
 		( _
@@ -172,7 +172,7 @@
 	}
 
 	'' NetBSD setjmp()
-	dim shared as FB_RTL_PROCDEF funcdata2_netbsd( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata2_netbsd( 0 to ... ) = _
 	{ _
 		/' function fb_SetJmp cdecl( byval buf as any ptr ) as long '/ _
 		( _
@@ -192,7 +192,7 @@
 
 '' Target identifiers are private to one C activation. Their public runtime
 '' declarations preserve the existing opaque, one-pointer GOSUB context.
-dim shared as FB_RTL_PROCDEF targetdata(0 to ...) = _
+dim shared as const FB_RTL_PROCDEF targetdata(0 to ...) = _
 { _
 	(@FB_RTL_GOSUBPUSHTARGET, NULL, FB_DATATYPE_LONG, FB_FUNCMODE_FBCALL, _
 	 NULL, FB_RTL_OPT_NONE, 2, _
@@ -220,8 +220,8 @@ dim shared as FB_RTL_PROCDEF targetdata(0 to ...) = _
 	'' C ERROR owners also need a native checkpoint when the source dialect
 	'' has no GOSUB. Register the internal setjmp family without enabling the
 	'' language's GOSUB services or syntax.
-	if( fbLangOptIsSet(FB_LANG_OPT_GOSUB) or _
-	    env.clopt.backend = FB_BACKEND_GCC or env.clopt.backend = FB_BACKEND_CLANG ) then
+	if( fbLangOptIsSet(FB_LANG_OPT_GOSUB) orelse _
+	    env.clopt.backend = FB_BACKEND_GCC orelse env.clopt.backend = FB_BACKEND_CLANG ) then
 		if( env.clopt.target = FB_COMPTARGET_WIN32 ) then
 			if( fbIs64bit() ) then
 				if( fbGetCpuFamily( ) = FB_CPUFAMILY_AARCH64 ) then
@@ -299,11 +299,11 @@ function rtlGosubReturn( byval ctx as ASTNODE ptr ) as integer
 
 	'' byval ctx as any ptr ptr
 	if( astNewARG( proc, ctx ) = NULL ) then
-		exit function
+		return FALSE
 	end if
 
 	astAdd( rtlErrorCheck( proc ) )
-	function = TRUE
+	return TRUE
 end function
 
 '':::::

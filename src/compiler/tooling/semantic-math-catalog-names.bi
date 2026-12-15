@@ -1,35 +1,22 @@
 '' Project: FreeBASIC compiler - mathematical catalogue inputs
 '' File: tooling/semantic-math-catalog-names.bi
+'' Private implementation include for semantic-macros.bas.
 '' Purpose: Supply the reviewed query names without guessing source identifiers.
-'' Responsibilities: Stable catalogue ordinal to actual preprocessor lookup name.
+'' Responsibilities: Keep the query names in the ordinal order of version 1.
 '' This file intentionally does NOT assume a named macro exists.
 #ifndef __FB_SEMANTIC_MATH_CATALOG_NAMES_BI__
 #define __FB_SEMANTIC_MATH_CATALOG_NAMES_BI__
-private function hMathCatalogName(byval ordinal as integer) as string
-	select case ordinal
-	case 0: return "M_E"
-	case 1: return "M_1_PI"
-	case 2: return "M_SQRT1_2"
-	case 3: return "M_2_PI"
-	case 4: return "M_2_SQRTPI"
-	case 5: return "M_PI_2"
-	case 6: return "M_PI_3"
-	case 7: return "M_PI_4"
-	case 8: return "M_PI_6"
-	case 9: return "M_PI_8"
-	case 10: return "M_LN2"
-	case 11: return "M_LN10"
-	case 12: return "M_LOG2_10"
-	case 13: return "M_LOG2E"
-	case 14: return "M_LOG10_2"
-	case 15: return "M_LOG10E"
-	case 16: return "M_PI"
-	case 17: return "M_SQRT2"
-	case 18: return "M_TAU"
-	case 19: return "M_EULER_GAMMA"
-	case 20: return "M_PHI"
-	end select
-	return ""
-end function
+'' The reader uses the ordinal as the key. A change in order or length
+'' requires a new version of visible-math-catalog-inputs.
+private dim shared as const zstring const ptr math_catalog_names(0 to ...) => _
+	{ _
+		@"M_E", @"M_1_PI", @"M_SQRT1_2", @"M_2_PI", _
+		@"M_2_SQRTPI", @"M_PI_2", @"M_PI_3", @"M_PI_4", _
+		@"M_PI_6", @"M_PI_8", @"M_LN2", @"M_LN10", _
+		@"M_LOG2_10", @"M_LOG2E", @"M_LOG10_2", @"M_LOG10E", _
+		@"M_PI", @"M_SQRT2", @"M_TAU", @"M_EULER_GAMMA", _
+		@"M_PHI" _
+	}
+#assert ubound(math_catalog_names) + 1 = 21
 #endif
 '' end of tooling/semantic-math-catalog-names.bi

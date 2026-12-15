@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - C procedure declarations
 '' File: backend/c/c-procedure-prototypes.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Track declarations already emitted in the C translation unit.
 '' Responsibilities: Keep owned names and exact declaration text per module.
 '' This file intentionally does NOT contain: General ABI compatibility inference for different declarations.
@@ -32,8 +33,8 @@ end sub
 
 private sub hCPrototypeInit( )
 	hCPrototypeFinish( )
-	listInit( @c_prototype_entries, 32, sizeof(CPROTOTYPEENTRY), LIST_FLAGS_CLEAR )
-	hashInit( @c_prototype_names, 128, FALSE )
+	listInit( @c_prototype_entries, C_POOL_NODES, sizeof(CPROTOTYPEENTRY), LIST_FLAGS_CLEAR )
+	hashInit( @c_prototype_names, C_PROC_HASH_BUCKETS, FALSE )
 	c_prototype_ready = TRUE
 end sub
 
@@ -92,18 +93,18 @@ private function hCPrototypeCanonicalEntry(byval proc as FBSYMBOL ptr) as FBSYMB
 	if( symbGetProcParams(proc) <> 2 or symbGetProcParams(entry) <> 2 ) then return proc
 	var proc_name = symbGetMangledName(proc)
 	var entry_name = symbGetMangledName(entry)
-	if( proc_name = NULL or entry_name = NULL ) then return proc
+	if( proc_name = NULL orelse entry_name = NULL ) then return proc
 	if( *proc_name <> *entry_name ) then return proc
 	if( hGetCId(proc) <> hGetCId(entry) ) then return proc
 	var param = symbGetProcHeadParam(proc)
 	var entry_param = symbGetProcHeadParam(entry)
-	while( param <> NULL and entry_param <> NULL )
+	while( param <> NULL andalso entry_param <> NULL )
 		if( symbGetParamMode(param) <> FB_PARAMMODE_BYVAL or symbGetParamMode(entry_param) <> FB_PARAMMODE_BYVAL ) then return proc
 		if( symbGetFullType(param) <> symbGetFullType(entry_param) or symbGetSubtype(param) <> symbGetSubtype(entry_param) ) then return proc
 		param = param->next
 		entry_param = entry_param->next
 	wend
-	if( param <> NULL or entry_param <> NULL ) then return proc
+	if( param <> NULL orelse entry_param <> NULL ) then return proc
 	return entry
 end function
 

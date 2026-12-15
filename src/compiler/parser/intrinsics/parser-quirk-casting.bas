@@ -55,7 +55,7 @@ end function
 function cTypeConvExpr _
 	( _
 		byval tk as FB_TOKEN, _
-		byval isASM as integer = FALSE _
+		byval isASM as integer _
 	) as ASTNODE ptr
 
 	dim as integer dtype = any, op = any
@@ -134,7 +134,7 @@ function cTypeConvExpr _
 
 	lexSkipToken( LEXCHECK_POST_SUFFIX )
 
-	if( (tk = FB_TK_CINT) or (tk = FB_TK_CUINT) ) then
+	if( (tk = FB_TK_CINT) orelse (tk = FB_TK_CUINT) ) then
 
 		'' ['<' lgt '>']
 		if( hMatch( FB_TK_LT ) ) then
@@ -255,7 +255,7 @@ function cTypeConvExpr _
 			semantic_operator_override)
 	end if
 
-	function = expr
+	return expr
 
 end function
 
@@ -342,7 +342,7 @@ function cAnonType( ) as ASTNODE ptr
 	'' directly instead of using a temp var, and if that does not happen,
 	'' then astTypeIniUpdate() will take care of it.
 
-	function = initree
+	return initree
 end function
 
 '' end of parser/intrinsics/parser-quirk-casting.bas

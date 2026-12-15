@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - C address arithmetic
 '' File: backend/c/c-address-arithmetic.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Convert pointer offsets and procedure comparisons to integer addresses.
 '' Responsibilities: Preserve pointer types, element scaling and evaluation count.
 '' This file intentionally does NOT contain: Rewrites of pointer-valued operations.
@@ -9,7 +10,7 @@ private function hCProcedureAddressValue(byval value as EXPRNODE ptr) as integer
 	if( typeIsPtr(value->dtype) = FALSE ) then return FALSE
 	'' Pointer casts preserve a procedure address even when BASIC exposes it
 	'' through ANY PTR. Stop at value-producing operations and bounded depth.
-	for depth as integer = 0 to 63
+	for depth as integer = 0 to C_ADDRESS_DEPTH - 1
 		if( value = NULL ) then exit for
 		if( typeGetDtAndPtrOnly(value->dtype) = typeAddrOf(FB_DATATYPE_FUNCTION) ) then return TRUE
 		if( value->class <> EXPRCLASS_CAST ) then exit for
@@ -21,7 +22,7 @@ end function
 private function hCNativePointerOffsets _
 	( byval address as EXPRNODE ptr, byval depth as integer = 0 ) as EXPRNODE ptr
 
-	if( address = NULL or depth >= 64 ) then return address
+	if( address = NULL orelse depth >= C_ADDRESS_DEPTH ) then return address
 
 	select case address->class
 	case EXPRCLASS_CAST
@@ -33,7 +34,7 @@ private function hCNativePointerOffsets _
 	case EXPRCLASS_UOP
 		if( address->op <> AST_OP_ADDROF or address->l = NULL ) then return address
 		var member = address->l
-		if( member->class <> EXPRCLASS_MEMBER or member->l = NULL or member->r = NULL ) then return address
+		if( member->class <> EXPRCLASS_MEMBER orelse member->l = NULL orelse member->r = NULL ) then return address
 		if( typeIsPtr(member->l->dtype) = FALSE or member->r->class <> EXPRCLASS_IMM ) then return address
 		var dtype = address->dtype
 		var subtype = address->subtype
@@ -114,7 +115,7 @@ private function hCIntegerAddressValues _
 	( byval value as EXPRNODE ptr, byval used_as_pointer as integer = FALSE, _
 	  byval depth as integer = 0 ) as EXPRNODE ptr
 
-	if( value = NULL or depth >= 64 ) then return value
+	if( value = NULL orelse depth >= C_ADDRESS_DEPTH ) then return value
 
 	'' Only explicit pointer-to-integer conversions use this path. Pointer
 	'' values passed to other code keep typed C arithmetic, so bounds warnings

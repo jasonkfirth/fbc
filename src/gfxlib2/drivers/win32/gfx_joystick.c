@@ -26,6 +26,7 @@
 
 typedef struct FB_JOYDATA {
 	int detected, available;
+	DWORD last_probe_milliseconds;
 	JOYCAPS caps;
 } JOYDATA;
 
@@ -34,6 +35,24 @@ static JOYDATA joy[16];
 static int inited = FALSE;
 
 #define POV_LAP 2250
+#define JOYSTICK_RESCAN_MILLISECONDS 1000u
+
+/* Retry absent or detached WinMM slots at a bounded rate. */
+static int joystick_probe(JOYDATA *joystick, UINT_PTR device_id)
+{
+	DWORD now = GetTickCount();
+
+	if (joystick->detected &&
+		((DWORD)(now - joystick->last_probe_milliseconds) <
+		 JOYSTICK_RESCAN_MILLISECONDS))
+		return joystick->available;
+
+	joystick->detected = TRUE;
+	joystick->last_probe_milliseconds = now;
+	joystick->available = (joyGetDevCaps(device_id, &joystick->caps,
+		sizeof(joystick->caps)) == JOYERR_NOERROR);
+	return joystick->available;
+}
 
 FBCALL int fb_GfxGetJoystick(int id, ssize_t *buttons, float *a1, float *a2, float *a3, float *a4, float *a5, float *a6, float *a7, float *a8)
 {
@@ -59,17 +78,8 @@ FBCALL int fb_GfxGetJoystick(int id, ssize_t *buttons, float *a1, float *a2, flo
 
 	j = &joy[id];
 
-	if (!j->detected) {
-		j->detected = TRUE;
-		/* The validated id fits both WinMM joystick id parameter types. */
-		if (joyGetDevCaps(device_id, &j->caps, sizeof(j->caps)) != JOYERR_NOERROR) {
-			FB_GRAPHICS_UNLOCK( );
-			return fb_ErrorSetNum(FB_RTERROR_ILLEGALFUNCTIONCALL);
-		}
-		j->available = TRUE;
-	}
-
-	if (!j->available) {
+	/* The validated id fits both WinMM joystick id parameter types. */
+	if (!joystick_probe(j, device_id)) {
 		FB_GRAPHICS_UNLOCK( );
 		return fb_ErrorSetNum(FB_RTERROR_ILLEGALFUNCTIONCALL);
 	}
@@ -77,6 +87,8 @@ FBCALL int fb_GfxGetJoystick(int id, ssize_t *buttons, float *a1, float *a2, flo
 	info.dwSize = sizeof(info);
 	info.dwFlags = JOY_RETURNALL;
 	if (joyGetPosEx((UINT)device_id, &info) != JOYERR_NOERROR) {
+		j->available = FALSE;
+		j->last_probe_milliseconds = GetTickCount();
 		FB_GRAPHICS_UNLOCK( );
 		return fb_ErrorSetNum(FB_RTERROR_ILLEGALFUNCTIONCALL);
 	}

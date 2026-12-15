@@ -31,46 +31,62 @@ declare sub hAddDarwinFrameworks( byref ldcline as string )
 '' -------------------------------------------------------------------------
 
 private function clearDefList(byref deffile as string) as integer
-	dim as integer fi = freefile()
-	if (open(deffile, for input, as #fi)) then
+	var fi = freefile( )
+	if( open( deffile, for input, as #fi ) <> 0 ) then
 		return FALSE
 	end if
 
-	dim as string cleaned = hStripExt(deffile) + ".clean.def"
-	dim as integer fo = freefile()
-	if (open(cleaned, for output, as #fo)) then
+	'' Keep the intermediate next to the linker output so NAME stays on
+	'' the same volume. A fixed .clean.def may already belong to the user.
+	dim as string cleaned = fbcDriverGetShortTempFileStem( deffile, "clean-def" ) + ".tmp"
+	if( hFileExists( cleaned ) ) then
+		close #fi
+		return FALSE
+	end if
+	var fo = freefile( )
+	if( open( cleaned, for output, as #fo ) <> 0 ) then
 		close #fi
 		return FALSE
 	end if
 
 	dim as string ln
+	const DATA_SUFFIX = "DATA"
 	while (eof(fi) = FALSE)
 		line input #fi, ln
 
-		if (right(ln, 4) = "DATA") then
-			ln = left(ln, len(ln) - 4)
+		if (right( ln, len(DATA_SUFFIX) ) = DATA_SUFFIX) then
+			ln = left( ln, len( ln ) - len(DATA_SUFFIX) )
 		end if
 
 		print #fo, ln
 	wend
 
-	close #fo
+	'' Preserve the linker output if flushing the replacement failed.
+	var close_error = close( #fo )
 	close #fi
+	if( close_error <> 0 ) then
+		fbcAddTemp( cleaned )
+		return FALSE
+	end if
 
-	kill(deffile)
-	return (name(cleaned, deffile) = 0)
+	'' Windows NAME cannot replace an existing destination. If the
+	'' original could not be removed, clean up only our own temporary.
+	if( kill( deffile ) <> 0 ) then
+		fbcAddTemp( cleaned )
+		return FALSE
+	end if
+	return (name( cleaned, deffile ) = 0)
 end function
 
 private function hGenerateEmptyDefFile( byref deffile as string ) as integer
 	var f = freefile( )
 	if( open( deffile, for output, as #f ) ) then
-		exit function
+		return FALSE
 	end if
 
 	print #f, "EXPORTS"
 
-	close #f
-	function = TRUE
+	return (close( #f ) = 0)
 end function
 
 private function makeImpLib _
@@ -82,7 +98,7 @@ private function makeImpLib _
 	'' for some weird reason, LD will declare all functions exported as if they were
 	'' from DATA segment, causing an exception (UPPERCASE'd symbols assumption??)
 	if( clearDefList( deffile ) = FALSE ) then
-		exit function
+		return FALSE
 	end if
 
 	'' If the .def file is empty (happens if there were no EXPORTs),
@@ -91,7 +107,7 @@ private function makeImpLib _
 	'' automatically, or dlltool should be fixed, but oh well)
 	if( filelen( deffile ) = 0 ) then
 		if( hGenerateEmptyDefFile( deffile ) = FALSE ) then
-			exit function
+			return FALSE
 		end if
 	end if
 
@@ -101,7 +117,7 @@ private function makeImpLib _
 	ln += " --output-lib """ + hStripFilename( fbc.outname ) + "lib" + dllname + ".dll.a"""
 
 	if( fbcRunBin( "creating import library", FBCTOOL_DLLTOOL, ln ) = FALSE ) then
-		exit function
+		return FALSE
 	end if
 
 	'' Clean up the .def file if -R wasn't given
@@ -109,7 +125,7 @@ private function makeImpLib _
 		fbcAddTemp( deffile )
 	end if
 
-	function = TRUE
+	return TRUE
 end function
 
 '' Find a library file and wrap it into ""'s for passing it on the ld command
@@ -117,9 +133,10 @@ end function
 private function hFindLib( byval file as const zstring ptr ) as string
 	dim as string found = fbcBuildPathToLibFile( file )
 	if( len( found ) > 0 ) then
-		function = " """ + found + """"
+		return " """ + found + """"
 	else
 		errReportEx( FB_ERRMSG_FILENOTFOUND, file, -1 )
+		return ""
 	end if
 end function
 
@@ -192,16 +209,10 @@ private sub hPrepareLinkTarget _
 		case FB_CPUFAMILY_ARM
 			ldcline += "-m armelf_linux_eabi "
 		end select
-	case FB_COMPTARGET_SOLARIS
+	case FB_COMPTARGET_SOLARIS, FB_COMPTARGET_ILLUMOS
 		if( fbGetCpuFamily( ) = FB_CPUFAMILY_X86_64 ) then
-			'' Solaris ld does not infer the output ELF class from startup
-			'' objects or library paths.
-			ldcline += "-64 "
-		end if
-	case FB_COMPTARGET_ILLUMOS
-		if( fbGetCpuFamily( ) = FB_CPUFAMILY_X86_64 ) then
-			'' illumos uses the Solaris link editor and likewise requires
-			'' its 64-bit output mode to be selected explicitly.
+			'' The Solaris link editor used on both systems needs the ELF
+			'' class explicitly, even when the startup objects are 64-bit.
 			ldcline += "-64 "
 		end if
 	case FB_COMPTARGET_HAIKU
@@ -238,26 +249,11 @@ private sub hPrepareLinkTarget _
 		if( fbGetOption( FB_COMPOPT_CPUTYPE ) = FB_CPUTYPE_ARMV7A ) then
 			ldcline += "--fix-cortex-a8 "
 		end if
-	case FB_COMPTARGET_DARWIN
-		'' The compiler driver supplies native architecture and startup defaults.
-		exit select
-	case FB_COMPTARGET_WII
-		'' The devkitPPC driver supplies newlib and libgcc startup support.
-		exit select
-	case FB_COMPTARGET_RISCOS
-		'' GCCSDK's driver supplies the RISC OS ELF startup objects, UnixLib,
-		'' libgcc, and the correct armelf_riscos linker emulation.
-		exit select
-	case FB_COMPTARGET_AROS
-		'' The generated AROS GCC specs supply startup objects, collect-aros,
-		'' system libraries, and the architecture's linker emulation.
-		exit select
-	case FB_COMPTARGET_AMIGA
-		'' The Amiga GCC driver selects its native startup and Hunk linker.
-		exit select
-	case FB_COMPTARGET_WINCE
-		'' CeGCC's driver supplies the Windows CE startup object, import
-		'' libraries, and PE/COFF linker emulation.
+	case FB_COMPTARGET_DARWIN, FB_COMPTARGET_WII, FB_COMPTARGET_RISCOS, _
+	     FB_COMPTARGET_AROS, FB_COMPTARGET_AMIGA, FB_COMPTARGET_WINCE
+		'' These compiler drivers select the startup objects and linker
+		'' emulation. In particular GCCSDK supplies UnixLib, the AROS specs
+		'' invoke collect-aros, and Amiga GCC selects the Hunk linker.
 		exit select
 	case FB_COMPTARGET_NETBSD
 		ldcline += " -rpath /usr/X11R7/lib/ "
@@ -341,7 +337,7 @@ private function hLinkDosDxe _
 	end if
 #endif
 
-	function = fbcRunBin( "making DXE", FBCTOOL_DXEGEN, ldcline )
+	return fbcRunBin( "making DXE", FBCTOOL_DXEGEN, ldcline )
 end function
 
 private sub hAddUnixDynamicLinker( byref ldcline as string )
@@ -643,7 +639,7 @@ private function hAddPlatformLinkOptions _
 		fbcAmigaPlatformAddLinkOptions( ldcline )
 	end select
 
-	function = TRUE
+	return TRUE
 end function
 
 '' -------------------------------------------------------------------------
@@ -813,33 +809,17 @@ private sub hAddCrtBeginObjects( byref ldcline as string )
 	     FB_COMPTARGET_SOLARIS, FB_COMPTARGET_ILLUMOS
 
 		if( fbGetOption( FB_COMPOPT_OUTTYPE ) = FB_OUTTYPE_EXECUTABLE ) then
-			if( fbGetOption( FB_COMPOPT_PROFILE ) ) then
-				select case as const fbGetOption( FB_COMPOPT_TARGET )
-				case FB_COMPTARGET_OPENBSD, FB_COMPTARGET_NETBSD
-					ldcline += hFindLib( "gcrt0.o" )
-				case FB_COMPTARGET_DARWIN
-					'' The Darwin compiler driver supplies startup objects.
-					exit select
-				case FB_COMPTARGET_HAIKU
-					'' Haiku has no gcrt1.o.
-					exit select
-				case else
-					ldcline += hFindLib( "gcrt1.o" )
-				end select
-			else
-				select case as const fbGetOption( FB_COMPOPT_TARGET )
-				case FB_COMPTARGET_OPENBSD, FB_COMPTARGET_NETBSD
-					ldcline += hFindLib( "crt0.o" )
-				case FB_COMPTARGET_DARWIN
-					'' The Darwin compiler driver supplies startup objects.
-					exit select
-				case FB_COMPTARGET_HAIKU
-					'' Haiku has no crt1.o.
-					exit select
-				case else
-					ldcline += hFindLib( "crt1.o" )
-				end select
-			end if
+			var profile = fbGetOption( FB_COMPOPT_PROFILE )
+			select case as const fbGetOption( FB_COMPOPT_TARGET )
+			case FB_COMPTARGET_OPENBSD, FB_COMPTARGET_NETBSD
+				ldcline += hFindLib( iif( profile, "gcrt0.o", "crt0.o" ) )
+			case FB_COMPTARGET_DARWIN, FB_COMPTARGET_HAIKU
+				'' Darwin's compiler driver supplies startup objects.
+				'' Haiku has neither crt1.o nor its profiling variant.
+				exit select
+			case else
+				ldcline += hFindLib( iif( profile, "gcrt1.o", "crt1.o" ) )
+			end select
 		end if
 
 		if( fbGetOption( FB_COMPOPT_TARGET ) <> FB_COMPTARGET_DARWIN ) then
@@ -942,21 +922,12 @@ private function hRunLinkCommand( byref ldcline as string ) as integer
 	end if
 #elseif defined( __FB_WIN32__ )
 	dim as long forcefile
-	dim as ulong targetprefixlen
 #ifdef ENABLE_STANDALONE
-	select case fbGetOption( FB_COMPOPT_TARGET )
-	case FB_COMPTARGET_DOS, FB_COMPTARGET_JS
-		forcefile = TRUE
-	end select
-#else
-	targetprefixlen = len( fbc.targetprefix )
+	if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_JS ) then forcefile = TRUE
 #endif
-	dim as integer toolnamelen = len( "ld.exe " ) + _
-		iif( targetprefixlen > len( fbc.buildprefix ), _
-		     targetprefixlen, len( fbc.buildprefix ) )
-	if( forcefile or _
-	    (fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_DOS) or _
-	    (len( ldcline ) > (2047 - toolnamelen)) ) then
+	if( forcefile orelse _
+	    (fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_DOS) orelse _
+	    fbcDriverExceedsCommandLimit( len( "ld.exe " ), ldcline ) ) then
 		if( fbcDriverPutLdArgsIntoFile( ldcline ) = FALSE ) then
 			return FALSE
 		end if
@@ -967,7 +938,7 @@ private function hRunLinkCommand( byref ldcline as string ) as integer
 		return FALSE
 	end if
 
-	function = fbcDarwinPlatformBuildGuiAppBundle( )
+	return fbcDarwinPlatformBuildGuiAppBundle( )
 end function
 
 private function hFinishLinkedOutput _
@@ -981,14 +952,18 @@ private function hFinishLinkedOutput _
 	select case as const fbGetOption( FB_COMPOPT_TARGET )
 	case FB_COMPTARGET_DOS
 		'' DJGPP stores the requested stack size in the executable header.
-		dim as integer f = freefile( )
+		var f = freefile( )
 		if( open( fbc.outname, for binary, access read write, as #f ) <> 0 ) then
 			return FALSE
 		end if
 
+		'' PUT uses one-based positions. The DJGPP stub's 32-bit stack
+		'' field starts at byte offset 532 in the linked executable.
+		const STACK_POSITION = 532 + 1
 		dim as long value = clng( fbGetOption( FB_COMPOPT_STACKSIZE ) )
-		put #f, 533, value
-		close #f
+		var write_error = put( #f, STACK_POSITION, value )
+		if( close( #f ) <> 0 ) then return FALSE
+		if( write_error <> 0 ) then return FALSE
 
 	case FB_COMPTARGET_CYGWIN, FB_COMPTARGET_WIN32
 		if( fbGetOption( FB_COMPOPT_OUTTYPE ) = FB_OUTTYPE_DYNAMICLIB ) then
@@ -1059,7 +1034,7 @@ private function hFinishLinkedOutput _
 		end if
 	end select
 
-	function = TRUE
+	return TRUE
 end function
 
 '' Link command construction is ordered and shares target state throughout.
@@ -1166,10 +1141,10 @@ function fbcDriverLinkFiles( ) as integer
 			'' Prevent linking DLLs against their own import library,
 			'' or .so's against themselves (ld will fail to read in
 			'' its output file...)
-			if ((checkdllname = FALSE) orelse (i->s <> dllname)) then
-				if( addsolarislibmearly andalso (i->s = "m") ) then
-					'' Already emitted before user libraries, see above.
-				elseif( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_XBOX ) then
+			'' Solaris libm was already emitted before the user libraries.
+			if( ((checkdllname = FALSE) orelse (i->s <> dllname)) andalso _
+			    ((addsolarislibmearly = FALSE) orelse (i->s <> "m")) ) then
+				if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_XBOX ) then
 					fbcDriverAddXboxLibArchive( ldcline, i->s )
 				else
 					dim as string libname = i->s
@@ -1267,15 +1242,15 @@ function fbcDriverLinkFiles( ) as integer
 	case FB_COMPTARGET_LINUX, FB_COMPTARGET_HAIKU, FB_COMPTARGET_FREEBSD, _
 		FB_COMPTARGET_OPENBSD, FB_COMPTARGET_NETBSD, _
 		FB_COMPTARGET_DRAGONFLY
-		dim as long outtype = fbGetOption( FB_COMPOPT_OUTTYPE )
-		if outtype = FB_OUTTYPE_EXECUTABLE OrElse outtype = FB_OUTTYPE_DYNAMICLIB Then
-			dim as long cpufamily = fbGetCpuFamily( )
-			if cpufamily = FB_CPUFAMILY_X86_64 OrElse cpufamily = FB_CPUFAMILY_AARCH64 OrElse _
-				cpuFamily = FB_CPUFAMILY_PPC64 OrElse cpufamily = FB_CPUFAMILY_PPC64LE OrElse _
-				cpufamily = FB_CPUFAMILY_MIPS64 OrElse cpufamily = FB_CPUFAMILY_MIPS64EL Then
+		select case fbGetOption( FB_COMPOPT_OUTTYPE )
+		case FB_OUTTYPE_EXECUTABLE, FB_OUTTYPE_DYNAMICLIB
+			select case fbGetCpuFamily( )
+			case FB_CPUFAMILY_X86_64, FB_CPUFAMILY_AARCH64, _
+			     FB_CPUFAMILY_PPC64, FB_CPUFAMILY_PPC64LE, _
+			     FB_CPUFAMILY_MIPS64, FB_CPUFAMILY_MIPS64EL
 				ldcline += " --eh-frame-hdr"
-			end if
-		end if
+			end select
+		end select
 	end select
 
 	if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_JS ) then
@@ -1320,7 +1295,7 @@ private sub hReadObjinfo( )
 		select case as const( objinfoReadNext( dat ) )
 		case OBJINFO_LIB
 			strsetAdd( @fbc.finallibs, dat, FALSE )
-			if( dat = "sfx" OR dat = "sfxpic" OR dat = "sfxmt" OR dat = "sfxmtpic" ) then
+			if( dat = "sfx" ORELSE dat = "sfxpic" ORELSE dat = "sfxmt" ORELSE dat = "sfxmtpic" ) then
 				fbSetOption( FB_COMPOPT_FBSFX, TRUE )
 			end if
 

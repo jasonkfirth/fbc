@@ -18,8 +18,8 @@ declare sub fbSemanticModelObserveCallTargetInput()
 '' Stable node names
 '' -------------------------------------------------------------------------
 
-private function hNodeKind(byval node as ASTNODE ptr) as string
-	select case node->class
+private function hNodeKind(byval kind as AST_NODECLASS) as string
+	select case kind
 	case AST_NODECLASS_NOP: return "nop"
 	case AST_NODECLASS_LOAD: return "load"
 	case AST_NODECLASS_ASSIGN: return "assignment"
@@ -70,44 +70,41 @@ private function hNodeKind(byval node as ASTNODE ptr) as string
 	end select
 end function
 
-private sub hProperty(byval nodeid as longint, byref key as const string, byval value as string)
-	fbSemanticModelAppendDetail("K" + TABCHAR + "node" + TABCHAR + _
-		fbSemanticModelNumber(nodeid) + TABCHAR + key + TABCHAR + fbSemanticModelEscape(value))
+'' A node can emit several K rows. Keep their common wire prefix local
+'' to this export so nested observations cannot overwrite the caller's id.
+private sub hProperty(byref prefix as const string, byref key as const string, byref value as const string)
+	fbSemanticModelAppendDetail(prefix + key + TABCHAR + fbSemanticModelEscape(value))
 end sub
 
-private sub hNumber(byval nodeid as longint, byref key as const string, byval value as longint)
-	hProperty(nodeid, key, fbSemanticModelNumber(value))
+private sub hNumber(byref prefix as const string, byref key as const string, byval value as longint)
+	'' The decimal formatter emits only a sign and digits.
+	fbSemanticModelAppendDetail(prefix + key + TABCHAR + fbSemanticModelNumber(value))
 end sub
 
 '' -------------------------------------------------------------------------
 '' Class-specific payloads
 '' -------------------------------------------------------------------------
 
-sub fbSemanticModelExportNodeDetails(byval node as ASTNODE ptr, byval nodeid as longint)
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (node = NULL) ) then exit sub
-	hProperty(nodeid, "kind", hNodeKind(node))
-	fbSemanticModelLoadOrigin(node, nodeid)
-	fbSemanticModelCleanupNode(node, nodeid)
-	fbSemanticModelLexicalCleanupNode(node, nodeid)
-	fbSemanticModelTemporaryNode(node, nodeid)
-	fbSemanticModelObjectOperationNode(node, nodeid)
-	if( node->vector <> 0 ) then hNumber(nodeid, "vector-width", node->vector)
+private sub hExportPayload(byref node as ASTNODE, byval nodeid as longint, byref prefix as const string)
+	'' Bound traversal of both token chains and sparse jump tables.
+	const MAX_NODE_ITEMS = 1000000
+	if( node.vector <> 0 ) then hNumber(prefix, "vector-width", node.vector)
 	'' Read only the union member belonging to this node class. In particular,
 	'' conversion flags are not an operator and CALLCTOR is not AST_NODE_CALL.
-	select case node->class
+	select case node.class
 	case AST_NODECLASS_CONST
-		fbSemanticModelExportValue("node", nodeid, node->dtype, @node->val.value)
-		hNumber(nodeid, "literal-suffix", abs(node->val.hassuffix <> FALSE))
+		fbSemanticModelExportValue("node", nodeid, node.dtype, @node.val.value)
+		hNumber(prefix, "literal-suffix", abs(node.val.hassuffix <> FALSE))
 	case AST_NODECLASS_LOAD
-		hNumber(nodeid, "result-load", abs(node->lod.isres <> FALSE))
+		hNumber(prefix, "result-load", abs(node.lod.isres <> FALSE))
 	case AST_NODECLASS_ASM
 		'' The parser has already distinguished BASIC symbols from assembler
 		'' text. Preserve that sequence without interpreting instructions or
 		'' treating registers and assembler-local labels as BASIC references.
-		dim as ASTASMTOK ptr token = node->asm.tokhead
+		dim as ASTASMTOK ptr token = node.asm.tokhead
 		dim as longint ordinal = 0
-		do while( (token <> NULL) and fbSemanticModelFullEnabled( ) )
-			if( ordinal >= 1000000 ) then
+		do while( (token <> NULL) andalso fbSemanticModelFullEnabled( ) )
+			if( ordinal >= MAX_NODE_ITEMS ) then
 				fbSemanticModelFailAt("semantic-nodes.bas:98")
 				exit sub
 			end if
@@ -134,159 +131,171 @@ sub fbSemanticModelExportNodeDetails(byval node as ASTNODE ptr, byval nodeid as 
 			ordinal += 1
 			token = token->next
 		loop
-		hNumber(nodeid, "assembly-token-count", ordinal)
-		hProperty(nodeid, "assembly-effects", "unknown-memory-registers-control")
+		hNumber(prefix, "assembly-token-count", ordinal)
+		hProperty(prefix, "assembly-effects", "unknown-memory-registers-control")
 	case AST_NODECLASS_ASSIGN
-		hNumber(nodeid, "operator-options", node->op.options)
-		hNumber(nodeid, "initialization", abs((node->op.options and AST_OPOPT_ISINI) <> 0))
+		hNumber(prefix, "operator-options", node.op.options)
+		hNumber(prefix, "initialization", abs((node.op.options and AST_OPOPT_ISINI) <> 0))
 	case AST_NODECLASS_CALL
 		dim as string call_kind = "direct"
-		if( node->l <> NULL ) then
-			if( node->call.semantic_target <> NULL ) then
+		if( node.l <> NULL ) then
+			if( node.call.semantic_target <> NULL ) then
 				call_kind = "virtual"
-				fbSemanticModelExportRelation("node", nodeid, node->call.semantic_target, "static-target")
+				fbSemanticModelExportRelation("node", nodeid, node.call.semantic_target, "static-target")
 			else
 				call_kind = "indirect"
 			end if
-		elseif( node->call.isrtl ) then
+		elseif( node.call.isrtl ) then
 			call_kind = "runtime"
 		end if
-		hProperty(nodeid, "call-kind", call_kind)
+		hProperty(prefix, "call-kind", call_kind)
 		if( call_kind = "indirect" ) then
 			'' Preserve the written callee before source snapshots are traversed.
 			'' Zero explicitly denotes a lowered target without a source identity.
-			hNumber(nodeid, "call-pointer-expression", node->l->semantic_expression)
+			hNumber(prefix, "call-pointer-expression", node.l->semantic_expression)
 			fbSemanticModelObserveCallTargetInput()
 		end if
-		hNumber(nodeid, "argument-count", node->call.args)
-		fbSemanticModelExportRelation("node", nodeid, node->call.tmpres, "result-temporary")
+		hNumber(prefix, "argument-count", node.call.args)
+		fbSemanticModelExportRelation("node", nodeid, node.call.tmpres, "result-temporary")
 	case AST_NODECLASS_ARG
 		'' Passing convention and omitted source arguments are independent.
 		'' Capture omission before the optional initializer is cloned, because
 		'' its lowered value can be identical to an explicitly supplied value.
-		hNumber(nodeid, "default-argument", abs(node->arg.semantic_defaulted <> FALSE))
-		if( (node->semantic_expression > 0) and (node->arg.semantic_defaulted = FALSE) ) then
-			hNumber(nodeid, "call-argument-expression", node->semantic_expression)
+		hNumber(prefix, "default-argument", abs(node.arg.semantic_defaulted <> FALSE))
+		if( (node.semantic_expression > 0) and (node.arg.semantic_defaulted = FALSE) ) then
+			hNumber(prefix, "call-argument-expression", node.semantic_expression)
 			fbSemanticModelObserveArgumentInput()
 		end if
-		select case node->arg.mode
-		case FB_PARAMMODE_BYVAL: hProperty(nodeid, "passing-mode", "byval")
-		case FB_PARAMMODE_BYREF: hProperty(nodeid, "passing-mode", "byref")
-		case FB_PARAMMODE_BYDESC: hProperty(nodeid, "passing-mode", "bydesc")
-		case else: hProperty(nodeid, "passing-mode", "default")
+		select case node.arg.mode
+		case FB_PARAMMODE_BYVAL: hProperty(prefix, "passing-mode", "byval")
+		case FB_PARAMMODE_BYREF: hProperty(prefix, "passing-mode", "byref")
+		case FB_PARAMMODE_BYDESC: hProperty(prefix, "passing-mode", "bydesc")
+		case else: hProperty(prefix, "passing-mode", "default")
 		end select
-		hNumber(nodeid, "bytes", node->arg.lgt)
+		hNumber(prefix, "bytes", node.arg.lgt)
 	case AST_NODECLASS_CONV
-		hNumber(nodeid, "conversion", abs(node->cast.doconv <> FALSE))
-		hNumber(nodeid, "float-narrowing", abs(node->cast.do_convfd2fs <> FALSE))
-		hNumber(nodeid, "const-conversion", abs(node->cast.convconst <> FALSE))
+		hNumber(prefix, "conversion", abs(node.cast.doconv <> FALSE))
+		hNumber(prefix, "float-narrowing", abs(node.cast.do_convfd2fs <> FALSE))
+		hNumber(prefix, "const-conversion", abs(node.cast.convconst <> FALSE))
 	case AST_NODECLASS_VAR
-		hNumber(nodeid, "byte-offset", node->var_.ofs)
+		hNumber(prefix, "byte-offset", node.var_.ofs)
 	case AST_NODECLASS_IDX
-		hNumber(nodeid, "byte-offset", node->idx.ofs)
-		hNumber(nodeid, "index-scale", node->idx.mult)
+		hNumber(prefix, "byte-offset", node.idx.ofs)
+		hNumber(prefix, "index-scale", node.idx.mult)
 	case AST_NODECLASS_DEREF
-		hNumber(nodeid, "byte-offset", node->ptr.ofs)
+		hNumber(prefix, "byte-offset", node.ptr.ofs)
 	case AST_NODECLASS_OFFSET
-		hNumber(nodeid, "byte-offset", node->ofs.ofs)
+		hNumber(prefix, "byte-offset", node.ofs.ofs)
 	case AST_NODECLASS_BOP, AST_NODECLASS_UOP, AST_NODECLASS_BRANCH
-		hNumber(nodeid, "operator-options", node->op.options)
-		hNumber(nodeid, "left-pointer-arithmetic", abs((node->op.options and AST_OPOPT_LPTRARITH) <> 0))
-		hNumber(nodeid, "right-pointer-arithmetic", abs((node->op.options and AST_OPOPT_RPTRARITH) <> 0))
-		hNumber(nodeid, "inverse-branch", abs((node->op.options and AST_OPOPT_DOINVERSE) <> 0))
+		hNumber(prefix, "operator-options", node.op.options)
+		hNumber(prefix, "left-pointer-arithmetic", abs((node.op.options and AST_OPOPT_LPTRARITH) <> 0))
+		hNumber(prefix, "right-pointer-arithmetic", abs((node.op.options and AST_OPOPT_RPTRARITH) <> 0))
+		hNumber(prefix, "inverse-branch", abs((node.op.options and AST_OPOPT_DOINVERSE) <> 0))
 		'' ADDROF initializes the operator number only. Its unused ex slot
 		'' can still contain a previous pool node's payload, not a symbol.
-		fbSemanticModelExportRelation("node", nodeid, node->op.ex, "branch-target")
-		if( node->class = AST_NODECLASS_BRANCH ) then
-			if( node->op.semantic_scope_exit > 0 ) then hNumber(nodeid, "native-scope-exit", node->op.semantic_scope_exit)
-			select case node->op.op
-			case AST_OP_JMP: hProperty(nodeid, "branch-kind", "unconditional")
-			case AST_OP_JEQ: hProperty(nodeid, "branch-kind", "equal")
-			case AST_OP_JNE: hProperty(nodeid, "branch-kind", "not-equal")
-			case AST_OP_JGT: hProperty(nodeid, "branch-kind", "greater-than")
-			case AST_OP_JLT: hProperty(nodeid, "branch-kind", "less-than")
-			case AST_OP_JGE: hProperty(nodeid, "branch-kind", "greater-or-equal")
-			case AST_OP_JLE: hProperty(nodeid, "branch-kind", "less-or-equal")
-			case AST_OP_CALL: hProperty(nodeid, "branch-kind", "subroutine-call")
-			case AST_OP_RET: hProperty(nodeid, "branch-kind", "subroutine-return")
-			case AST_OP_JUMPPTR: hProperty(nodeid, "branch-kind", "indirect")
-			case AST_OP_CALLPTR: hProperty(nodeid, "branch-kind", "indirect-call")
-			case else: hProperty(nodeid, "branch-kind", "unknown")
+		fbSemanticModelExportRelation("node", nodeid, node.op.ex, "branch-target")
+		if( node.class = AST_NODECLASS_BRANCH ) then
+			if( node.op.semantic_scope_exit > 0 ) then hNumber(prefix, "native-scope-exit", node.op.semantic_scope_exit)
+			select case node.op.op
+			case AST_OP_JMP: hProperty(prefix, "branch-kind", "unconditional")
+			case AST_OP_JEQ: hProperty(prefix, "branch-kind", "equal")
+			case AST_OP_JNE: hProperty(prefix, "branch-kind", "not-equal")
+			case AST_OP_JGT: hProperty(prefix, "branch-kind", "greater-than")
+			case AST_OP_JLT: hProperty(prefix, "branch-kind", "less-than")
+			case AST_OP_JGE: hProperty(prefix, "branch-kind", "greater-or-equal")
+			case AST_OP_JLE: hProperty(prefix, "branch-kind", "less-or-equal")
+			case AST_OP_CALL: hProperty(prefix, "branch-kind", "subroutine-call")
+			case AST_OP_RET: hProperty(prefix, "branch-kind", "subroutine-return")
+			case AST_OP_JUMPPTR: hProperty(prefix, "branch-kind", "indirect")
+			case AST_OP_CALLPTR: hProperty(prefix, "branch-kind", "indirect-call")
+			case else: hProperty(prefix, "branch-kind", "unknown")
 			end select
 		end if
 	case AST_NODECLASS_JMPTB
-		fbSemanticModelExportRelation("node", nodeid, node->jmptb.deflabel, "default-target")
-		hProperty(nodeid, "jump-bias", ltrim(str(node->jmptb.bias)))
-		hProperty(nodeid, "jump-span", ltrim(str(node->jmptb.span)))
+		fbSemanticModelExportRelation("node", nodeid, node.jmptb.deflabel, "default-target")
+		hProperty(prefix, "jump-bias", ltrim(str(node.jmptb.bias)))
+		hProperty(prefix, "jump-span", ltrim(str(node.jmptb.span)))
 		'' Sparse table pairs are compiler-resolved labels and unsigned values.
 		'' Preserve the pairs rather than inventing source IF/CASE expressions.
-		if( (node->jmptb.labelcount < 0) or (node->jmptb.labelcount > 1000000) ) then
+		if( (node.jmptb.labelcount < 0) orelse (node.jmptb.labelcount > MAX_NODE_ITEMS) ) then
 			fbSemanticModelFailAt("semantic-nodes.bas:204")
 			exit sub
 		end if
-		if( (node->jmptb.labelcount > 0) and _
-			((node->jmptb.values = NULL) or (node->jmptb.labels = NULL)) ) then
+		if( (node.jmptb.labelcount > 0) andalso _
+			((node.jmptb.values = NULL) orelse (node.jmptb.labels = NULL)) ) then
 			fbSemanticModelFailAt("semantic-nodes.bas:209")
 			exit sub
 		end if
-		for index as integer = 0 to node->jmptb.labelcount - 1
+		for index as integer = 0 to node.jmptb.labelcount - 1
 			fbSemanticModelAppendDetail("J" + TABCHAR + fbSemanticModelNumber(nodeid) + _
 				TABCHAR + fbSemanticModelNumber(index) + TABCHAR + _
-				ltrim(str(node->jmptb.values[index])) + TABCHAR + _
-				fbSemanticModelNumber(fbSemanticModelSymbolId(node->jmptb.labels[index])))
+				ltrim(str(node.jmptb.values[index])) + TABCHAR + _
+				fbSemanticModelNumber(fbSemanticModelSymbolId(node.jmptb.labels[index])))
 		next
 	case AST_NODECLASS_MEM
-		hNumber(nodeid, "bytes", node->mem.bytes)
-		hNumber(nodeid, "fill-byte", node->mem.fillchar)
-		select case node->mem.op
-		case AST_OP_MEMMOVE: hProperty(nodeid, "memory-operation", "move")
-		case AST_OP_MEMSWAP: hProperty(nodeid, "memory-operation", "swap")
-		case AST_OP_MEMFILL: hProperty(nodeid, "memory-operation", "fill")
-		case AST_OP_STKCLEAR: hProperty(nodeid, "memory-operation", "stack-clear")
-		case else: hProperty(nodeid, "memory-operation", "unknown")
+		hNumber(prefix, "bytes", node.mem.bytes)
+		hNumber(prefix, "fill-byte", node.mem.fillchar)
+		select case node.mem.op
+		case AST_OP_MEMMOVE: hProperty(prefix, "memory-operation", "move")
+		case AST_OP_MEMSWAP: hProperty(prefix, "memory-operation", "swap")
+		case AST_OP_MEMFILL: hProperty(prefix, "memory-operation", "fill")
+		case AST_OP_STKCLEAR: hProperty(prefix, "memory-operation", "stack-clear")
+		case else: hProperty(prefix, "memory-operation", "unknown")
 		end select
 	case AST_NODECLASS_STACK
-		select case node->stack.op
-		case AST_OP_PUSH: hProperty(nodeid, "stack-operation", "push")
-		case AST_OP_POP: hProperty(nodeid, "stack-operation", "pop")
-		case AST_OP_PUSHUDT: hProperty(nodeid, "stack-operation", "push-aggregate")
-		case AST_OP_STACKALIGN: hProperty(nodeid, "stack-operation", "align")
-		case else: hProperty(nodeid, "stack-operation", "unknown")
+		select case node.stack.op
+		case AST_OP_PUSH: hProperty(prefix, "stack-operation", "push")
+		case AST_OP_POP: hProperty(prefix, "stack-operation", "pop")
+		case AST_OP_PUSHUDT: hProperty(prefix, "stack-operation", "push-aggregate")
+		case AST_OP_STACKALIGN: hProperty(prefix, "stack-operation", "align")
+		case else: hProperty(prefix, "stack-operation", "unknown")
 		end select
 	case AST_NODECLASS_MACRO
-		select case node->op.op
-		case AST_OP_VA_START: hProperty(nodeid, "macro-operation", "va-start")
-		case AST_OP_VA_END: hProperty(nodeid, "macro-operation", "va-end")
-		case AST_OP_VA_COPY: hProperty(nodeid, "macro-operation", "va-copy")
-		case AST_OP_VA_ARG: hProperty(nodeid, "macro-operation", "va-arg")
-		case else: hProperty(nodeid, "macro-operation", "unknown")
+		select case node.op.op
+		case AST_OP_VA_START: hProperty(prefix, "macro-operation", "va-start")
+		case AST_OP_VA_END: hProperty(prefix, "macro-operation", "va-end")
+		case AST_OP_VA_COPY: hProperty(prefix, "macro-operation", "va-copy")
+		case AST_OP_VA_ARG: hProperty(prefix, "macro-operation", "va-arg")
+		case else: hProperty(prefix, "macro-operation", "unknown")
 		end select
 	case AST_NODECLASS_LINK
-		select case node->link.ret
-		case AST_LINK_RETURN_LEFT: hProperty(nodeid, "result-edge", "left")
-		case AST_LINK_RETURN_RIGHT: hProperty(nodeid, "result-edge", "right")
-		case else: hProperty(nodeid, "result-edge", "none")
+		select case node.link.ret
+		case AST_LINK_RETURN_LEFT: hProperty(prefix, "result-edge", "left")
+		case AST_LINK_RETURN_RIGHT: hProperty(prefix, "result-edge", "right")
+		case else: hProperty(prefix, "result-edge", "none")
 		end select
 	case AST_NODECLASS_IIF
-		fbSemanticModelExportRelation("node", nodeid, node->iif.falselabel, "false-target")
+		fbSemanticModelExportRelation("node", nodeid, node.iif.falselabel, "false-target")
 	case AST_NODECLASS_TYPEINI, AST_NODECLASS_TYPEINI_PAD, AST_NODECLASS_TYPEINI_ASSIGN, _
 		AST_NODECLASS_TYPEINI_CTORCALL, AST_NODECLASS_TYPEINI_CTORLIST
-		hNumber(nodeid, "byte-offset", node->typeini.ofs)
-		if( node->class = AST_NODECLASS_TYPEINI_CTORLIST ) then
-			hNumber(nodeid, "element-count", node->typeini.elements)
+		hNumber(prefix, "byte-offset", node.typeini.ofs)
+		if( node.class = AST_NODECLASS_TYPEINI_CTORLIST ) then
+			hNumber(prefix, "element-count", node.typeini.elements)
 		else
-			hNumber(nodeid, "bytes", node->typeini.bytes)
+			hNumber(prefix, "bytes", node.typeini.bytes)
 		end if
 	case AST_NODECLASS_TYPEINI_SCOPEINI
-		hNumber(nodeid, "byte-offset", node->typeiniscope.ofs)
-		hNumber(nodeid, "bytes", node->typeiniscope.bytes)
-		hNumber(nodeid, "array-initializer", abs(node->typeiniscope.is_array <> FALSE))
+		hNumber(prefix, "byte-offset", node.typeiniscope.ofs)
+		hNumber(prefix, "bytes", node.typeiniscope.bytes)
+		hNumber(prefix, "array-initializer", abs(node.typeiniscope.is_array <> FALSE))
 	case AST_NODECLASS_TYPEINI_SCOPEEND
-		hNumber(nodeid, "byte-offset", node->typeiniscope.ofs)
-		hNumber(nodeid, "bytes", node->typeiniscope.bytes)
+		hNumber(prefix, "byte-offset", node.typeiniscope.ofs)
+		hNumber(prefix, "bytes", node.typeiniscope.bytes)
 	case AST_NODECLASS_LIT
-		if( node->lit.text <> NULL ) then hProperty(nodeid, "text", *node->lit.text)
+		if( node.lit.text <> NULL ) then hProperty(prefix, "text", *node.lit.text)
 	end select
+end sub
+
+sub fbSemanticModelExportNodeDetails(byval node as ASTNODE ptr, byval nodeid as longint)
+	if( (fbSemanticModelFullEnabled( ) = FALSE) orelse (node = NULL) ) then exit sub
+	dim as string prefix = "K" + TABCHAR + "node" + TABCHAR + fbSemanticModelNumber(nodeid) + TABCHAR
+	hProperty(prefix, "kind", hNodeKind(node->class))
+	fbSemanticModelLoadOrigin(node, nodeid)
+	fbSemanticModelCleanupNode(node, nodeid)
+	fbSemanticModelLexicalCleanupNode(node, nodeid)
+	fbSemanticModelTemporaryNode(node, nodeid)
+	fbSemanticModelObjectOperationNode(node, nodeid)
+	hExportPayload(*node, nodeid, prefix)
 end sub
 
 '' end of tooling/semantic-nodes.bas

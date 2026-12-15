@@ -1,0 +1,42 @@
+{{fbdoc item="title" value="Android port FAQ"}}----
+
+This page describes building FreeBASIC programs as Android applications.
+
+**Android port questions:**
+	==- Does the Android target produce a normal desktop executable?==
+	==- How do I build and install an APK?==
+	==- What tools and runtime behavior should I account for?==
+
+{{fbdoc item="back" value="DocToc|Table of Contents"}}
+
+----
+
+==Does the Android target produce a normal desktop executable?==
+	No. The ##android## target builds native code and packages it with the Android application glue in an APK. The packaged ##fbc-android## wrapper coordinates the ABI, native libraries, Android SDK/NDK tools, and application files. The target define ##[[KeyPgDdfbandroid|__FB_ANDROID__]]## can guard Android-specific code.
+
+==How do I build and install an APK?==
+	Build an APK with:
+
+%%(sh)
+fbc-android program.bas -x program.apk
+%%
+
+	To add files as app assets and install and launch the APK on an attached device:
+
+%%(sh)
+fbc-android program.bas --assets game-data --runOnPhone -x program.apk
+%%
+
+	The install-and-launch option uses ##adb##. See [[DevBuildAndroid|Building for Android]] for the build scripts and current wrapper options.
+
+==What tools and runtime behavior should I account for?==
+	APK creation needs the matching Android SDK and NDK, platform ##android.jar##, resource packager, dexer, Java tools, and signing tools. The wrapper checks these components. Test the application lifecycle, display orientation, touch input, audio, and asset loading on Android; a successful native compile does not exercise the application activity or device behavior.
+
+{{fbdoc item="see"}}
+	- [[DevBuildAndroid|Building for Android]]
+	- ##[[CompilerOpttarget|-target]]##
+	- ##[[KeyPgDdfbandroid|__FB_ANDROID__]]##
+	- [[FaqPgjs|JavaScript target FAQ]]
+	- [[FaqPgwii|Wii port FAQ]]
+
+{{fbdoc item="back" value="DocToc|Table of Contents"}}

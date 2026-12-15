@@ -12,6 +12,12 @@
 ''     - check operand types and build the node family described below
 ''     - lower nodes through the common IR and runtime call interfaces
 ''
+'' Ownership:
+''
+''     Returned AST trees belong to the caller. Child nodes attached to a branch,
+''     loop, or jump table are owned by that node. Jump-table values and labels
+''     are copied into the node and released after loading or when discarded.
+
 '' This file intentionally does NOT contain:
 ''
 ''     - token scanning or physical register allocation
@@ -63,13 +69,13 @@ end function
 '':::::
 function astLoadBRANCH _
 	( _
-		byval n as ASTNODE ptr _
+		byref n as ASTNODE _
 	) as IRVREG ptr
 
 	dim as ASTNODE ptr l = any
 	dim as IRVREG ptr vr = any
 
-	l  = n->l
+	l  = n.l
 
 	if( l <> NULL ) then
 		vr = astLoad( l )
@@ -80,9 +86,9 @@ function astLoadBRANCH _
 
 	if( ast.doemit ) then
 		'' pointer?
-		if( n->op.ex = NULL ) then
+		if( n.op.ex = NULL ) then
 			'' jump or call?
-			select case n->op.op
+			select case n.op.op
 			case AST_OP_JUMPPTR
 				irEmitJUMPPTR( vr )
 			case AST_OP_RET
@@ -91,7 +97,7 @@ function astLoadBRANCH _
 				errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 			end select
 		else
-			irEmitBRANCH( n->op.op, n->op.ex )
+			irEmitBRANCH( n.op.op, n.op.ex )
 		end if
 	end if
 
@@ -150,20 +156,20 @@ private function astNewJMPTB _
 	function = astNewLINK( tree, n, AST_LINK_RETURN_NONE )
 end function
 
-function astLoadJMPTB( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadJMPTB( byref n as ASTNODE ) as IRVREG ptr
 	dim as IRVREG ptr v1 = any
 
-	v1 = astLoad( n->l )
-	astDelNode( n->l )
+	v1 = astLoad( n.l )
+	astDelNode( n.l )
 
 	if( ast.doemit ) then
-		irEmitJMPTB( v1, n->sym, n->jmptb.values, n->jmptb.labels, _
-		             n->jmptb.labelcount, n->jmptb.deflabel, _
-		             n->jmptb.bias, n->jmptb.span )
+		irEmitJMPTB( v1, n.sym, n.jmptb.values, n.jmptb.labels, _
+		             n.jmptb.labelcount, n.jmptb.deflabel, _
+		             n.jmptb.bias, n.jmptb.span )
 	end if
 
-	deallocate( n->jmptb.values )
-	deallocate( n->jmptb.labels )
+	deallocate( n.jmptb.values )
+	deallocate( n.jmptb.labels )
 
 	function = NULL
 end function
@@ -270,7 +276,7 @@ function astBuildJMPTB _
 		astNewJMPTB( astNewVAR( tempvar ), tbsym, _
 			values1, labels1, labelcount, deflabel, bias, span ), AST_LINK_RETURN_NONE )
 
-	function = tree
+	return tree
 end function
 
 function astNewLOOP _
@@ -294,9 +300,9 @@ function astNewLOOP _
 
 end function
 
-function astLoadLOOP( byval n as ASTNODE ptr ) as IRVREG ptr
-	astLoad( n->l )
-	astDelNode( n->l )
+function astLoadLOOP( byref n as ASTNODE ) as IRVREG ptr
+	astLoad( n.l )
+	astDelNode( n.l )
 	function = NULL
 end function
 

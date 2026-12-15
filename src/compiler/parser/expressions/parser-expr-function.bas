@@ -54,10 +54,8 @@ function cFunctionCall _
 	dim as ASTNODE ptr funcexpr = any
 	dim as FB_CALL_ARG_LIST arg_list = ( 0, NULL, NULL )
 
-	function = NULL
-
 	if( sym = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	options or= FB_PARSEROPT_ISFUNC
@@ -126,7 +124,7 @@ function cFunctionCall _
 	funcexpr = astBuildByrefResultDeref( funcexpr )
 
 	''
-	function = cStrIdxOrMemberDeref( funcexpr )
+	return cStrIdxOrMemberDeref( funcexpr )
 end function
 
 '':::::

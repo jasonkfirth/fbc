@@ -2,6 +2,8 @@
 '' -----------------------------------------
 ''
 '' File: parser/declarations/parser-decl-symbtype.bas
+'' Module state retains the most recently selected alias until the next type
+'' parse. The symbol table owns the alias.
 ''
 '' Purpose:
 ''
@@ -96,43 +98,43 @@ function hIsConstInRange _
 	case FB_SIZETYPE_INT128
 		return TRUE
 	case FB_SIZETYPE_UINT128
-		return (typeIsSigned( dtype ) = FALSE) or (value >= 0)
+		return (typeIsSigned( dtype ) = FALSE) orelse (value >= 0)
 	end select
 
 	static range( FB_SIZETYPE_BOOLEAN to FB_SIZETYPE_UINT64 ) as RANGEVALUES = _
 		{ _
-			/' FB_SIZETYPE_BOOLEAN '/ (                  -1ull,                  0ll,                  0ull ), _
-			/' FB_SIZETYPE_INT8    '/ (               -&h80ull,               &h7fll,               &h7full ), _
-			/' FB_SIZETYPE_UINT8   '/ (                   0ll ,               &h7fll,               &hffull ), _
-			/' FB_SIZETYPE_INT16   '/ (             -&h8000ull,             &h7fffll,             &h7fffull ), _
-			/' FB_SIZETYPE_UINT16  '/ (                   0ll ,             &h7fffll,             &hffffull ), _
-			/' FB_SIZETYPE_INT32   '/ (         -&h80000000ull,         &h7fffffffll,         &h7fffffffull ), _
-			/' FB_SIZETYPE_UINT32  '/ (                   0ll ,         &h7fffffffll,         &hffffffffull ), _
-			/' FB_SIZETYPE_INT64   '/ ( -&h8000000000000000ull, &h7fffffffffffffffll, &h7fffffffffffffffull ), _
-			/' FB_SIZETYPE_UINT64  '/ (                   0ll , &h7fffffffffffffffll, &hffffffffffffffffull ) _
+			/' FB_SIZETYPE_BOOLEAN '/ (                  -1ULL,                  0LL,                  0ULL ), _
+			/' FB_SIZETYPE_INT8    '/ (               -&h80ULL,               &h7fLL,               &h7fULL ), _
+			/' FB_SIZETYPE_UINT8   '/ (                   0LL ,               &h7fLL,               &hffULL ), _
+			/' FB_SIZETYPE_INT16   '/ (             -&h8000ULL,             &h7fffLL,             &h7fffULL ), _
+			/' FB_SIZETYPE_UINT16  '/ (                   0LL ,             &h7fffLL,             &hffffULL ), _
+			/' FB_SIZETYPE_INT32   '/ (         -&h80000000ULL,         &h7fffffffLL,         &h7fffffffULL ), _
+			/' FB_SIZETYPE_UINT32  '/ (                   0LL ,         &h7fffffffLL,         &hffffffffULL ), _
+			/' FB_SIZETYPE_INT64   '/ ( -&h8000000000000000ULL, &h7fffffffffffffffLL, &h7fffffffffffffffULL ), _
+			/' FB_SIZETYPE_UINT64  '/ (                   0LL , &h7fffffffffffffffLL, &hffffffffffffffffULL ) _
 		}
 
 	dim as RANGEVALUES ptr r = @range( typeGetSizeType( todtype ) )
 
 	if( typeIsSigned( dtype ) ) then
 		if( typeIsSigned( todtype ) ) then
-			function = (value >= r->smin) and (value <= r->smax)
+			return (value >= r->smin) and (value <= r->smax)
 		else
 			if( typeGetSizeType(dtype) = FB_SIZETYPE_INT64 and typeGetSizeType(todtype) = FB_SIZETYPE_UINT64 ) then
-				function = (value >= 0) and (culngint(value) <= culngint(r->smax))
+				return (value >= 0) and (culngint(value) <= culngint(r->smax))
 			else
-				function = (value >= 0) and (culngint(value) <= r->umax)
+				return (value >= 0) and (culngint(value) <= r->umax)
 			end if
 		endif
 	else
 		if( typeIsSigned( todtype ) ) then
 			if( typeGetSizeType(dtype) = FB_SIZETYPE_UINT64 and typeGetSizeType(todtype) = FB_SIZETYPE_INT64 ) then
-				function = (culngint(value) <= culngint(r->smax))
+				return (culngint(value) <= culngint(r->smax))
 			else
-				function = (culngint(value) <= r->umax)
+				return (culngint(value) <= r->umax)
 			end if
 		else
-			function = (culngint(value) <= r->umax)
+			return (culngint(value) <= r->umax)
 		endif
 	end if
 
@@ -385,7 +387,7 @@ function cTypeOrExpression _
 			'' Successful -- it's a type, not an expression
 			ambiguoussizeof.maybeWarn( tk, TRUE )
 			parser.nsprefix = NULL
-			if( (tk = FB_TK_TYPEOF) or (tk = FB_TK_SIZEOF) ) then
+			if( (tk = FB_TK_TYPEOF) orelse (tk = FB_TK_SIZEOF) ) then
 				fbSemanticModelUnevaluatedQuery(semantic_checkpoint, hGetTokenDescription(tk))
 			end if
 			return NULL
@@ -409,10 +411,10 @@ function cTypeOrExpression _
 	'' Every expression parsed inside TYPEOF/SIZEOF is unevaluated, including
 	'' folded casts and call arguments no longer reachable from the final AST.
 	'' The parser checkpoint retains that role without traversing source text.
-	if( (tk = FB_TK_TYPEOF) or (tk = FB_TK_SIZEOF) ) then
+	if( (tk = FB_TK_TYPEOF) orelse (tk = FB_TK_SIZEOF) ) then
 		fbSemanticModelUnevaluatedQuery(semantic_checkpoint, hGetTokenDescription(tk))
 	end if
-	function = expr
+	return expr
 end function
 
 sub cTypeOf _
@@ -815,8 +817,6 @@ private function hParseSymbolType _
 	dim as integer semantic_written_pointers = 0
 	dim as LEX_LOCATION semantic_primitive_site
 
-	function = FALSE
-
 	dtype = FB_DATATYPE_INVALID
 	subtype = NULL
 	lgt = 0
@@ -1002,7 +1002,7 @@ private function hParseSymbolType _
 
 			subtype = cSymbolTypeFuncPtr( isfunction, semantic_shape )
 			if( subtype = NULL ) then
-				exit function
+				return FALSE
 			end if
 
 		end select
@@ -1163,7 +1163,7 @@ private function hParseSymbolType _
 	fbSemanticModelTypeShapePointers(semantic_shape, semantic_written_pointers)
 	fbSemanticModelPrimitiveType(dtype, lgt, is_fixlenstr, semantic_primitive_token, semantic_primitive_site)
 	parser_last_type_alias = selected_alias
-	function = TRUE
+	return TRUE
 
 end function
 

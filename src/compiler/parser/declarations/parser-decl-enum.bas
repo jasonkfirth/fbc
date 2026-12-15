@@ -91,7 +91,7 @@ end sub
 '':::::
 ''EnumBody      =   (EnumDecl (',' EnumDecl)? Comment? SttSeparator)+ .
 ''
-sub cEnumBody( byval s as FBSYMBOL ptr, byval attrib as FB_SYMBATTRIB )
+private sub hEnumBody( byref owner as FBSYMBOL, byval attrib as FB_SYMBATTRIB )
 	static as zstring * FB_MAXNAMELEN+1 id
 	dim as longint value = any
 	dim as LEX_LOCATION semantic_site
@@ -99,18 +99,16 @@ sub cEnumBody( byval s as FBSYMBOL ptr, byval attrib as FB_SYMBATTRIB )
 	value = 0
 
 	do
-		'' Comment? SttSeparator?
-		while( (cComment( ) or cStmtSeparator( )) and _
-		       (lexGetToken( ) <> FB_TK_EOF) )
-		wend
+		'' Both parsers consume tokens. Always check for a separator after
+		'' a comment, including when the comment itself was consumed.
+		do
+			dim as integer comment_found = cComment( )
+			dim as integer separator_found = cStmtSeparator( )
+			if( (comment_found = FALSE) andalso (separator_found = FALSE) ) then exit do
+		loop until lexGetToken( ) = FB_TK_EOF
 
 		select case lexGetToken( )
-		'' EOF?
-		case FB_TK_EOF
-			exit do
-
-		'' END?
-		case FB_TK_END
+		case FB_TK_EOF, FB_TK_END
 			exit do
 
 		case else
@@ -139,7 +137,7 @@ sub cEnumBody( byval s as FBSYMBOL ptr, byval attrib as FB_SYMBATTRIB )
 
 				case FB_TKCLASS_QUIRKWD
 					'' only if inside a ns and if not local
-					if( (symbIsGlobalNamespc( )) or (parser.scope > FB_MAINSCOPE) ) then
+					if( symbIsGlobalNamespc( ) orelse (parser.scope > FB_MAINSCOPE) ) then
 						errReport( FB_ERRMSG_DUPDEFINITION )
 						'' error recovery: fake an id
 						id = *symbUniqueLabel( )
@@ -162,13 +160,15 @@ sub cEnumBody( byval s as FBSYMBOL ptr, byval attrib as FB_SYMBATTRIB )
 				dim as longint semantic_initializer
 				hEnumConstDecl( @id, value, semantic_explicit, semantic_initializer )
 
-				dim as FBSYMBOL ptr enum_element = symbAddEnumElement( s, @id, value, attrib )
+				dim as FBSYMBOL ptr enum_element = symbAddEnumElement( @owner, @id, value, attrib )
 				if( enum_element = NULL ) then
 					errReportEx( FB_ERRMSG_DUPDEFINITION, id )
 				else
-					if( has_site ) then fbSemanticModelExportBinding(enum_element, semantic_site, TRUE)
-					if( has_site ) then fbSemanticModelTypeDeclarationSpelling(enum_element, @id, "enum-member", semantic_site)
-					fbSemanticModelEnumElement(s, enum_element, semantic_explicit, semantic_initializer)
+					if( has_site ) then
+						fbSemanticModelExportBinding(enum_element, semantic_site, TRUE)
+						fbSemanticModelTypeDeclarationSpelling(enum_element, @id, "enum-member", semantic_site)
+					end if
+					fbSemanticModelEnumElement(@owner, enum_element, semantic_explicit, semantic_initializer)
 				end if
 
 				value += 1
@@ -198,7 +198,7 @@ sub cEnumBody( byval s as FBSYMBOL ptr, byval attrib as FB_SYMBATTRIB )
 	loop
 
 	'' nothing added?
-	if( symbGetEnumElements( s ) = 0 ) then
+	if( symbGetEnumElements( @owner ) = 0 ) then
 		errReport( FB_ERRMSG_NOELEMENTSDEFINED )
 	end if
 end sub
@@ -280,6 +280,11 @@ sub cEnumDecl( byval attrib as FB_SYMBATTRIB )
 		errReportEx( FB_ERRMSG_DUPDEFINITION, id )
 		'' error recovery: create a fake symbol
 		e = symbAddEnum( symbUniqueLabel( ), NULL, FB_SYMBATTRIB_NONE, use_hashtb )
+		if( e = NULL ) then
+			'' Even the recovery symbol failed. Do not enter a missing namespace.
+			hSkipCompound( FB_TK_ENUM )
+			exit sub
+		end if
 	elseif( has_site ) then
 		fbSemanticModelExportBinding(e, semantic_site, TRUE)
 		fbSemanticModelTypeDeclarationSpelling(e, @id, "enum", semantic_site)
@@ -304,7 +309,7 @@ sub cEnumDecl( byval attrib as FB_SYMBATTRIB )
 
 	'' EnumBody (enum elements don't inherit anonymous attribute)
 	dim as longint semantic_construct = fbSemanticModelConstructBegin(FB_TK_ENUM)
-	cEnumBody( e, attrib and (not FB_SYMBATTRIB_ANONYMOUS) )
+	hEnumBody( *e, attrib and (not FB_SYMBATTRIB_ANONYMOUS) )
 	fbSemanticModelEnumDeclaration(e, semantic_statement)
 
 	'' close scope

@@ -27,7 +27,7 @@
 #include once "ast/ast.bi"
 #include once "runtime/rtl.bi"
 
-	dim shared as FB_RTL_PROCDEF funcdata( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata( 0 to ... ) = _
 	{ _
 		/' function fb_NullPtrChk _
 			( _
@@ -365,7 +365,7 @@ function rtlMemNewOp _
 		astNewARG( proc, astNewCONSTi( 1, FB_DATATYPE_UINT ) )
 	end if
 
-	function = proc
+	return proc
 end function
 
 function rtlMemDeleteOp _
@@ -411,7 +411,7 @@ function rtlMemDeleteOp _
 		exit function
 	end if
 
-	function = proc
+	return proc
 end function
 
 '' end of runtime/rtl-mem.bas

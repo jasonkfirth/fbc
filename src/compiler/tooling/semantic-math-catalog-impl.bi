@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - mathematical catalogue inputs
 '' File: tooling/semantic-math-catalog-impl.bi
+'' Private implementation include for semantic-macros.bas.
 '' Purpose: Snapshot additional active mathematical definitions at literal input.
 '' Responsibilities: Exact identities and native token values in a fixed catalogue.
 '' Ownership: Uses the existing read-only scalar probe; retains no lexer pointers.
@@ -13,8 +14,8 @@ private sub hMathCatalogInputs(byval expression as longint, definitions() as lon
 	'' active MD identity, schema datatype and 16 hexadecimal binary64 bits.
 	'' The legacy three-entry snapshot shares these same captured definitions.
 	dim as string payload = "1"
-	for ordinal as integer = 0 to 20
-		dim as string spelling = hMathCatalogName(ordinal)
+	for ordinal as integer = lbound(math_catalog_names) to ubound(math_catalog_names)
+		dim as string spelling = *math_catalog_names(ordinal)
 		dim as longint definition = 0
 		dim as integer dtype = 0, previous = -1
 		dim as ulongint bits = 0
@@ -29,7 +30,7 @@ private sub hMathCatalogInputs(byval expression as longint, definitions() as lon
 			dim as FBSYMBOL ptr sym = symbLookupByNameAndClass(@symbGetGlobalNamespc(), strptr(spelling), FB_SYMBCLASS_DEFINE)
 			if( sym <> NULL ) then
 				definition = hDefinition(sym)
-				hMathConstantValue(sym, dtype, bits)
+				hMathConstantValue(*sym, dtype, bits)
 			end if
 		end if
 		payload += TABCHAR + fbSemanticModelNumber(definition) + TABCHAR + fbSemanticModelTypeNumber(culng(dtype)) + TABCHAR + hex(bits, 16)

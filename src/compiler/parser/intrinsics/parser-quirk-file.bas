@@ -68,7 +68,7 @@ function cPrintStmt  _
 	else
 		'' ('#' Expression)?
 		if( hMatch( CHAR_SHARP ) ) then
-			hMatchFileNumberExpression( filexpr, FB_DATATYPE_INTEGER )
+			filexpr = hFileNumberExpression( )
 			hMatchCOMMA( )
 		else
 			filexpr = astNewCONSTi( 0 )
@@ -147,8 +147,8 @@ function cPrintStmt  _
 		end if
 
 		'' handle PRINT w/o expressions
-		if( (iscomma = FALSE) and _
-			(issemicolon = FALSE) and _
+		if( (iscomma = FALSE) andalso _
+			(issemicolon = FALSE) andalso _
 			(expr = NULL) ) then
 			exit do
 		end if
@@ -229,7 +229,7 @@ function cWriteStmt() as integer
 
 	'' ('#' Expression)?
 	if( hMatch( CHAR_SHARP ) ) then
-		hMatchFileNumberExpression( filexpr, FB_DATATYPE_INTEGER )
+		filexpr = hFileNumberExpression( )
 
 		hMatchCOMMA( )
 
@@ -259,7 +259,7 @@ function cWriteStmt() as integer
 		filexprcopy = astCloneTree( filexpr )
 
 		'' handle WRITE w/o expressions
-		if( (iscomma = FALSE) and (expr = NULL) ) then
+		if( (iscomma = FALSE) andalso (expr = NULL) ) then
 			if( expressions = 0 ) then
 				rtlWrite( filexprcopy, FALSE, NULL )
 			end if
@@ -292,11 +292,9 @@ function cLineInputStmt _
 	dim as integer isfile = FALSE, addnewline = FALSE, issep = FALSE, addquestion = FALSE
 	dim as integer semantic_result = FALSE
 
-	function = FALSE
-
 	'' INPUT
 	if( lexGetLookAhead( 1 ) <> FB_TK_INPUT ) then
-		exit function
+		return FALSE
 	end if
 
 	'' LINE
@@ -312,7 +310,7 @@ function cLineInputStmt _
 	if( hMatch( CHAR_SHARP ) ) then
 		isfile = TRUE
 		'' Expression
-		hMatchFileNumberExpression( filestrexpr, FB_DATATYPE_INTEGER )
+		filestrexpr = hFileNumberExpression( )
 
 	else
 		'' could be a prompt or variable, we don't know until we get the next delimiter
@@ -403,8 +401,8 @@ function cLineInputStmt _
 		errReport( FB_ERRMSG_INVALIDDATATYPES )
 		return TRUE
 	end select
-	function = semantic_result
 	if( semantic_result ) then fbSemanticModelStatementOperation("line-input")
+	return semantic_result
 
 end function
 
@@ -420,8 +418,6 @@ function cInputStmt _
 	dim as integer islast = FALSE, isfile = FALSE, addnewline = FALSE, addquestion = FALSE
 	dim as integer has_wstring = FALSE
 
-	function = FALSE
-
 	'' INPUT
 	lexSkipToken( LEXCHECK_POST_SUFFIX )
 
@@ -432,7 +428,7 @@ function cInputStmt _
 	if( hMatch( CHAR_SHARP ) ) then
 		isfile = TRUE
 		'' Expression
-		hMatchFileNumberExpression( filestrexpr, FB_DATATYPE_INTEGER )
+		filestrexpr = hFileNumberExpression( )
 
 	else
 		'' STRING_LIT?
@@ -468,7 +464,7 @@ function cInputStmt _
 	var insertion_point = astGetProc( )->r
 	if( isfile ) then
 		if( rtlFileInput( TRUE, filestrexpr, addquestion, addnewline ) = FALSE ) then _
-			exit function
+			return FALSE
 	end if
 
 	'' Variable (',' Variable)*
@@ -500,7 +496,7 @@ function cInputStmt _
 			fbSemanticModelSetAccess( dstexpr, "write" )
 			if( rtlFileInputGet( dstexpr ) = FALSE ) then
 				if( (isfile = FALSE) andalso (filestrexpr <> NULL) ) then astDelTree( filestrexpr )
-				exit function
+				return FALSE
 			end if
 		end if
 
@@ -509,7 +505,7 @@ function cInputStmt _
 	if( isfile = FALSE ) then
 		return rtlFileInput( FALSE, filestrexpr, addquestion, addnewline, has_wstring, insertion_point )
 	end if
-	function = TRUE
+	return TRUE
 
 end function
 
@@ -538,7 +534,7 @@ private function hFileClose _
 
 		filenum = cExpression( )
 		'' A missing first file number means close all; later omissions are errors.
-		if( filenum = NULL and cnt <> 0 ) then
+		if( filenum = NULL andalso cnt <> 0 ) then
 			errReport( FB_ERRMSG_EXPECTEDFILENUMBEREXPRESSION )
 			filenum = fbSemanticModelRecoveryNode( _
 				astNewCONSTi( 0 ), "replacement-constant", __FUNCTION__, _
@@ -567,6 +563,27 @@ private function hFileClose _
 
 end function
 
+'' Until rtlFileGet/Put takes over, the parser owns all three trees.
+'' A statement ends at EOL. A function call must leave its closing
+'' parenthesis for the expression parser.
+private sub hDiscardTransfer _
+	( _
+		byval isfunc as integer, _
+		byval fileexpr as ASTNODE ptr, _
+		byval posexpr as ASTNODE ptr, _
+		byval dataexpr as ASTNODE ptr _
+	)
+	astDelTree( fileexpr )
+	astDelTree( posexpr )
+	astDelTree( dataexpr )
+	if( isfunc ) then
+		hSkipUntil( CHAR_RPRNT )
+	else
+		hSkipStmt( )
+	end if
+end sub
+
+
 '':::::
 '' Put          = PUT '#' Expression ',' Expression? ',' Expression{str|int|float|array} (',' Expression)?
 ''
@@ -579,38 +596,33 @@ private function hFilePut _
 	dim as integer isarray
 	dim as FBSYMBOL ptr s
 
-	function = NULL
-
 	'' '#'?
 	if( lexGetToken( ) = CHAR_SHARP ) then
 		lexSkipToken( )
 	end if
 
-	hMatchFileNumberExpression( fileexpr, FB_DATATYPE_INTEGER )
+	fileexpr = hFileNumberExpression( )
 
 	'' ',' offset
 	hMatchCOMMA( )
 
 	posexpr = cExpression( )
-	if( posexpr = NULL ) then
-		posexpr = NULL
-	end if
 
 	'' ',' source
 	hMatchCOMMA( )
 
-	hMatchExpressionEx( srcexpr, FB_DATATYPE_INTEGER )
+	srcexpr = hMatchExpr( FB_DATATYPE_INTEGER )
+	if( srcexpr = NULL ) then
+		astDelTree( fileexpr )
+		astDelTree( posexpr )
+		return NULL
+	end if
 
 	'' don't allow literal values, due the way "byref as
 	'' any" args work (ie, the VB-way: literals are passed by value)
 	if( astIsCONST( srcexpr ) or astIsOFFSET( srcexpr ) ) then
-		astDelTree( srcexpr )
 		errReport( FB_ERRMSG_EXPECTEDIDENTIFIER, TRUE )
-		if( isfunc ) then
-			hSkipUntil( CHAR_RPRNT )
-		else
-			hSkipStmt( )
-		end if
+		hDiscardTransfer( isfunc, fileexpr, posexpr, srcexpr )
 		return fbSemanticModelRecoveryNode( _
 			astNewCONSTi( 0 ), "replacement-constant", __FUNCTION__, _
 			"parser/intrinsics/parser-quirk-file.bas", __LINE__)
@@ -625,11 +637,7 @@ private function hFilePut _
 		'' don't allow var-len strings
 		if( typeIsDynamicString( symbGetType( s ) ) ) then
 			errReport( FB_ERRMSG_INVALIDDATATYPES, TRUE )
-			if( isfunc ) then
-				hSkipUntil( CHAR_RPRNT )
-			else
-				hSkipStmt( )
-			end if
+			hDiscardTransfer( isfunc, fileexpr, posexpr, srcexpr )
 			return fbSemanticModelRecoveryNode( _
 				astNewCONSTi( 0 ), "replacement-constant", __FUNCTION__, _
 				"parser/intrinsics/parser-quirk-file.bas", __LINE__)
@@ -682,9 +690,9 @@ private function hFilePut _
 	end if
 
 	if( isarray = FALSE ) then
-		function = rtlFilePut( fileexpr, posexpr, srcexpr, elmexpr, isfunc )
+		return rtlFilePut( fileexpr, posexpr, srcexpr, elmexpr, isfunc )
 	else
-		function = rtlFilePutArray( fileexpr, posexpr, srcexpr, isfunc )
+		return rtlFilePutArray( fileexpr, posexpr, srcexpr, isfunc )
 	end if
 
 end function
@@ -702,14 +710,12 @@ private function hFileGet _
 	dim as integer isarray
 	dim as FBSYMBOL ptr s
 
-	function = NULL
-
 	'' '#'?
 	if( lexGetToken( ) = CHAR_SHARP ) then
 		lexSkipToken( )
 	end if
 
-	hMatchFileNumberExpression( fileexpr, FB_DATATYPE_INTEGER )
+	fileexpr = hFileNumberExpression( )
 
 	'' ',' offset
 	hMatchCOMMA( )
@@ -720,13 +726,10 @@ private function hFileGet _
 	hMatchCOMMA( )
 
 	dstexpr = cVarOrDeref( )
-	if( dstexpr = NULL ) then
+	'' String literals look like VAR nodes but GET must write to caller storage.
+	if( (dstexpr = NULL) orelse (astGetStrLitSymbol( dstexpr ) <> NULL) ) then
 		errReport( FB_ERRMSG_EXPECTEDIDENTIFIER )
-		if( isfunc ) then
-			hSkipUntil( CHAR_RPRNT )
-		else
-			hSkipStmt( )
-		end if
+		hDiscardTransfer( isfunc, fileexpr, posexpr, dstexpr )
 		return fbSemanticModelRecoveryNode( _
 			astNewCONSTi( 0 ), "replacement-constant", __FUNCTION__, _
 			"parser/intrinsics/parser-quirk-file.bas", __LINE__)
@@ -741,11 +744,7 @@ private function hFileGet _
 		'' don't allow var-len strings
 		if( typeIsDynamicString( symbGetType( s ) ) ) then
 			errReport( FB_ERRMSG_INVALIDDATATYPES, TRUE )
-			if( isfunc ) then
-				hSkipUntil( CHAR_RPRNT )
-			else
-				hSkipStmt( )
-			end if
+			hDiscardTransfer( isfunc, fileexpr, posexpr, dstexpr )
 			return fbSemanticModelRecoveryNode( _
 				astNewCONSTi( 0 ), "replacement-constant", __FUNCTION__, _
 				"parser/intrinsics/parser-quirk-file.bas", __LINE__)
@@ -804,8 +803,8 @@ private function hFileGet _
 				'' if the RTL function parameters and the quirk syntax
 				'' arguments don't match up)
 				var dtype = symbGetType( s )
-				if( (typeGetSize( dtype ) <> env.pointersize) or _
-					(typeGetClass( dtype ) <> FB_DATACLASS_INTEGER) or _
+				if( (typeGetSize( dtype ) <> env.pointersize) orelse _
+					(typeGetClass( dtype ) <> FB_DATACLASS_INTEGER) orelse _
 					typeIsPtr( dtype ) ) then
 					errReport( FB_ERRMSG_INVALIDDATATYPES )
 				end if
@@ -834,10 +833,10 @@ private function hFileGet _
 		'' output. Element/offset expressions remain ordinary reads.
 		fbSemanticModelSetAccess( dstexpr, "write" )
 		fbSemanticModelSetAccess( iobexpr, "write" )
-		function = rtlFileGet( fileexpr, posexpr, dstexpr, elmexpr, iobexpr, isfunc )
+		return rtlFileGet( fileexpr, posexpr, dstexpr, elmexpr, iobexpr, isfunc )
 	else
 		fbSemanticModelSetAccess( iobexpr, "write" )
-		function = rtlFileGetArray( fileexpr, posexpr, dstexpr, iobexpr, isfunc )
+		return rtlFileGetArray( fileexpr, posexpr, dstexpr, iobexpr, isfunc )
 	end if
 
 end function
@@ -859,10 +858,10 @@ private function hFileOpenShortForm _
 	) as ASTNODE ptr
 
 	dim as ASTNODE ptr filenum, filename, faccess, flock, flen
+	function = NULL
 
-	'' '#'? file number
 	hMatch( CHAR_SHARP )
-	hMatchFileNumberExpression( filenum, FB_DATATYPE_INTEGER )
+	filenum = hFileNumberExpression( )
 
 	hMatchCOMMA( )
 	'' file name
@@ -909,28 +908,27 @@ end function
 
 private function hParseFileOpenMode( ) as integer
 
-	function = FB_FILE_MODE_RANDOM
+	dim as integer mode = FB_FILE_MODE_RANDOM
 
 	if( hMatch( FB_TK_FOR, LEXCHECK_POST_SUFFIX ) ) then
 		select case ucase( *lexGetText( ) )
 		case "INPUT"
-			function = FB_FILE_MODE_INPUT
+			mode = FB_FILE_MODE_INPUT
 		case "OUTPUT"
-			function = FB_FILE_MODE_OUTPUT
+			mode = FB_FILE_MODE_OUTPUT
 		case "BINARY"
-			function = FB_FILE_MODE_BINARY
+			mode = FB_FILE_MODE_BINARY
 		case "RANDOM"
-			function = FB_FILE_MODE_RANDOM
+			mode = FB_FILE_MODE_RANDOM
 		case "APPEND"
-			function = FB_FILE_MODE_APPEND
+			mode = FB_FILE_MODE_APPEND
 		case else
-			function = -1
 			return -1
 		end select
 
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
 	end if
-
+	return mode
 end function
 
 private function hParseFileOpenEncoding _
@@ -942,7 +940,7 @@ private function hParseFileOpenEncoding _
 	dim as ASTNODE ptr fencoding = NULL
 
 	if( fbLangIsSet( FB_LANG_QB ) ) then
-		exit function
+		return NULL
 	end if
 
 	'' ENCODING is only allowed for text modes.
@@ -960,7 +958,7 @@ private function hParseFileOpenEncoding _
 		exit select
 	end select
 
-	function = fencoding
+	return fencoding
 
 end function
 
@@ -1093,7 +1091,8 @@ private function hFileOpen _
 	if( short_form ) then
 		'' file mode ("I"|"O"|"A"|"B"|"R")
 		fmode = filename
-		return hFileOpenShortForm( isfunc, fmode )
+		function = hFileOpenShortForm( isfunc, fmode )
+		exit function
 	end if
 
 	'' long form..
@@ -1158,7 +1157,7 @@ private function hFileOpen _
 
 	hMatch( CHAR_SHARP )
 
-	hMatchFileNumberExpression( filenum, FB_DATATYPE_INTEGER )
+	filenum = hFileNumberExpression( )
 
 	hFileOpenMatchFuncComma( isfunc )
 
@@ -1265,7 +1264,7 @@ function cFileStmt _
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
 		hMatch( CHAR_SHARP )
 
-		hMatchFileNumberExpression( filenum, FB_DATATYPE_INTEGER )
+		filenum = hFileNumberExpression( )
 
 		hMatchCOMMA( )
 
@@ -1305,7 +1304,7 @@ function cFileStmt _
 
 		hMatch( CHAR_SHARP )
 
-		hMatchFileNumberExpression( filenum, FB_DATATYPE_INTEGER )
+		filenum = hFileNumberExpression( )
 
 		hMatchCOMMA( )
 
@@ -1367,7 +1366,7 @@ function cFileFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 		hMatchExpressionEx( expr, FB_DATATYPE_INTEGER )
 		if( hMatch( CHAR_COMMA ) ) then
 			hMatch( CHAR_SHARP )
-			hMatchFileNumberExpression( filenum, FB_DATATYPE_INTEGER )
+			filenum = hFileNumberExpression( )
 		else
 			filenum = astNewCONSTi( 0 )
 		end if
@@ -1409,7 +1408,7 @@ function cFileFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 		end if
 		hMatchLPRNT( )
 		hMatch( CHAR_SHARP )
-		hMatchFileNumberExpression( filenum, FB_DATATYPE_INTEGER )
+		filenum = hFileNumberExpression( )
 		hMatchRPRNT( )
 		function = rtlTcpAccept( filenum )
 

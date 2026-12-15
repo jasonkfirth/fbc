@@ -79,10 +79,13 @@ function CRegex.search(ByVal subject As ZString Ptr, ByVal lgt As Integer, ByVal
 		Return False
 	End If
 	If lgt = -1 Then lgt = Len(*subject)
-	If lgt > &h7fffffff Then
-		error_code = PCRE_ERROR_BADLENGTH
-		Return False
-	End If
+	#ifdef __FB_64BIT__
+		'' PCRE takes a C int length even when a FreeBASIC string can be larger.
+		If lgt > &h7fffffff Then
+			error_code = PCRE_ERROR_BADLENGTH
+			Return False
+		End If
+	#endif
 	'' Own the exact supplied bytes, including zeros for an explicit length.
 	'' A caller's temporary string must not dangle during searchNext().
 	Dim copied_subject As String = Space(lgt)

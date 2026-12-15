@@ -240,7 +240,9 @@ declare function fbcDriverGetShortTempFileStem _
 declare function fbcDriverCreateFbctinfDirectory( ) as integer
 
 declare sub fbcDriverUseTemporaryObjfiles( )
+declare function fbcDriverWriteTemp( byref filename as string, byref contents as string ) as integer
 
+declare function fbcDriverExceedsCommandLimit( byval toolnamelen as integer, byref args as const string ) as integer
 declare function fbcDriverPutLdArgsIntoFile( byref ldcline as string ) as integer
 
 declare sub fbcDeterminePrefix( )

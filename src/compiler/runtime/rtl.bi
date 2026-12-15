@@ -1419,7 +1419,7 @@ declare function rtlStrAllocTempResult _
 
 declare function rtlStrAllocTempDesc _
 	( _
-		byval strg as ASTNODE ptr _
+		byval strexpr as ASTNODE ptr _
 	) as ASTNODE ptr
 
 declare function rtlWstrAlloc _
@@ -1586,7 +1586,7 @@ declare function rtlArrayBoundsCheck _
 		byval idx as ASTNODE ptr, _
 		byval arrayexpr as ASTNODE ptr, _
 		byval lb as ASTNODE ptr, _
-		byval rb as ASTNODE ptr, _
+		byval ub as ASTNODE ptr, _
 		byval linenum as integer, _
 		byval module as zstring ptr, _
 		byval variablename as zstring ptr _
@@ -2084,7 +2084,7 @@ declare function rtlGfxDrawString _
 	( _
 		byval target as ASTNODE ptr, _
 		byval xexpr as ASTNODE ptr, _
-		byval texpr as ASTNODE ptr, _
+		byval yexpr as ASTNODE ptr, _
 		byval sexpr as ASTNODE ptr, _
 		byval cexpr as ASTNODE ptr, _
 		byval fexpr as ASTNODE ptr, _
@@ -2223,7 +2223,7 @@ declare function rtlGosubExit _
 
 declare function rtlSetJmp _
 	( _
-		byval buf as ASTNODE ptr _
+		byval ctx as ASTNODE ptr _
 	) as ASTNODE ptr
 
 declare function rtlPrinter_cb _

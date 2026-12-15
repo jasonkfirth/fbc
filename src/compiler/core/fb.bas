@@ -524,15 +524,17 @@ function fbGetBackendName _
 
 	select case env.clopt.backend
 	case FB_BACKEND_GAS
-		function = "gas"
+		return "gas"
 	case FB_BACKEND_GCC
-		function = "gcc"
+		return "gcc"
 	case FB_BACKEND_CLANG
-		function = "clang"
+		return "clang"
 	case FB_BACKEND_LLVM
-		function = "llvm"
+		return "llvm"
 	case FB_BACKEND_GAS64
-		function = "gas64"
+		return "gas64"
+	case else
+		return ""
 	end select
 
 end function
@@ -1159,12 +1161,12 @@ private function hGetTargetId _
 	end select
 
 	'' win64
-	if( (os = FB_COMPTARGET_WIN32) and (cpufamily = FB_CPUFAMILY_X86_64) ) then
+	if( (os = FB_COMPTARGET_WIN32) andalso (cpufamily = FB_CPUFAMILY_X86_64) ) then
 		return "win64"
 	end if
 
 	'' linux-x86, linux-x86_64, etc.
-	function = osid + "-" + *cpufamilyinfo(cpufamily).id
+	return osid + "-" + *cpufamilyinfo(cpufamily).id
 end function
 
 function fbGetTargetId( ) as string
@@ -1181,7 +1183,7 @@ function fbIdentifyOs( byref osid as string ) as integer
 			return i
 		end if
 	next
-	function = -1
+	return -1
 end function
 
 function fbIdentifyCpuFamily( byref cpufamilyid as string ) as integer
@@ -1193,7 +1195,7 @@ function fbIdentifyCpuFamily( byref cpufamilyid as string ) as integer
 	if( cpufamilyid = "arm64" ) then
 		return FB_CPUFAMILY_AARCH64
 	end if
-	function = -1
+	return -1
 end function
 
 function fbDefaultCpuTypeFromCpuFamilyId( byval os as integer, byref cpufamilyid as string ) as integer
@@ -1201,7 +1203,7 @@ function fbDefaultCpuTypeFromCpuFamilyId( byval os as integer, byref cpufamilyid
 	if( cpufamily >= 0 ) then
 		return cpufamilyinfo(cpufamily).defaultcputype
 	end if
-	function = -1
+	return -1
 end function
 
 function fbGetGccArch( ) as const zstring ptr
@@ -1367,9 +1369,9 @@ function fbGetEntryPoint( ) as string static
 
 	'' All targets use main(), except for xbox...
 	if (env.clopt.target = FB_COMPTARGET_XBOX) then
-		function = "XBoxStartup"
+		return "XBoxStartup"
 	else
-		function = "main"
+		return "main"
 	end if
 
 end function
@@ -1864,7 +1866,7 @@ private function solve_path( byval path as zstring ptr ) as integer
 		c = path[r]
 
 		'' ('/' | '\')?
-		if( (c = asc("/")) or (c = asc(RSLASH)) ) then
+		if( (c = asc("/")) orelse (c = asc(RSLASH)) ) then
 
 			'' check component
 
@@ -1873,12 +1875,12 @@ private function solve_path( byval path as zstring ptr ) as integer
 				'' ignore
 
 			'' "/./"?
-			elseif( (d = 1) and (n = 1) ) then
+			elseif( (d = 1) andalso (n = 1) ) then
 				'' ignore
 				w -= 1
 
 			'' "/../"?
-			elseif( (d = 2) and (n = 2) ) then
+			elseif( (d = 2) andalso (n = 2) ) then
 				'' pop a component from the stack
 				if( stk ) then
 					stk -= 1
@@ -2190,7 +2192,7 @@ function fbGetBackendValistType _
 	'' -z valist-as-ptr to force use of pointer expressions
 	'' instead of builtins even though gcc is backend.
 
-	if( (typedef = FB_CVA_LIST_BUILTIN_POINTER) or _
+	if( (typedef = FB_CVA_LIST_BUILTIN_POINTER) orelse _
 	    (typedef = FB_CVA_LIST_BUILTIN_VOID_POINTER) ) then
 		if( fbGetOption( FB_COMPOPT_VALISTASPTR ) ) then
 			typedef = FB_CVA_LIST_POINTER

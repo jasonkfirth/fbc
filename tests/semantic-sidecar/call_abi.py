@@ -7,7 +7,7 @@ This file intentionally does NOT reconstruct ABI lowering or predict registers.
 
 import subprocess
 
-from driver_inputs import text_rows
+from driver_inputs import text_rows, x86_backends
 from semantic_call_abi import BUILTIN_FEATURE, FEATURE, POINTER_MASK
 from sidecar import Model
 
@@ -21,15 +21,27 @@ def arguments(model, frame, module=1):
     return [fields for fields in model.selected_call_abi[module]["argument"].values() if fields[0] == str(frame)]
 
 
+def check_assembler(test, model, source, backend, emission):
+    # Selected call records describe C and LLVM lowering. Assembly must
+    # remain identical when exporting a model without these capabilities.
+    test.assertEqual(model.capabilities[1][FEATURE], "unavailable")
+    test.assertEqual(model.capabilities[1][BUILTIN_FEATURE], "unavailable")
+    test.assertFalse(model.selected_call_abi)
+    test.assertEqual(test.emission_path(source.stem, backend).read_bytes(), emission)
+
+
 def check_choices(test):
     source = test.fixture("call-abi.bas")
-    for backend in test.backends:
-        for target in ("linux-x86", "linux-x86_64", "win32-x86", "win32-x86_64"):
+    for target in ("linux-x86", "linux-x86_64", "win32-x86", "win32-x86_64"):
+        for backend in x86_backends(test.backends, target):
             with test.subTest(backend=backend, target=target):
                 extra = ("-target", target)
                 test.invoke([source], mode="off", backend=backend, extra=extra)
                 emission = test.emission_path(source.stem, backend).read_bytes()
                 model = test.compile(source, backend=backend, extra=extra)
+                if backend in ("gas", "gas64"):
+                    check_assembler(test, model, source, backend, emission)
+                    continue
                 test.assertEqual(model.capabilities[1][FEATURE], "available")
                 facts = model.selected_call_abi[1]
                 wide = calls(model, test.one(model, "CallWide", "procedure"))
@@ -255,6 +267,10 @@ def check_builtins(test):
             emission = test.emission_path(source.stem, backend).read_bytes()
             model = test.compile(source, backend=backend)
             proc = test.one(model, "SwapCall", "procedure")
+            if backend in ("gas", "gas64"):
+                check_assembler(test, model, source, backend, emission)
+                test.assertIn(b"__builtin_bswap32", emission)
+                continue
             builtins = model.selected_call_abi[1]["builtin"]
             if backend == "llvm":
                 test.assertEqual(model.capabilities[1][BUILTIN_FEATURE], "available")
@@ -294,6 +310,9 @@ def check_instrumentation(test):
                 test.invoke([source], mode="off", backend=backend, extra=extra)
                 emission = test.emission_path(source.stem, backend).read_bytes()
                 model = test.compile(source, backend=backend, extra=extra)
+                if backend in ("gas", "gas64"):
+                    check_assembler(test, model, source, backend, emission)
+                    continue
                 test.assertEqual(model.capabilities[1][FEATURE], "available")
                 test.assertTrue(model.selected_call_abi[1]["call"])
                 test.assertEqual(test.emission_path(source.stem, backend).read_bytes(), emission)

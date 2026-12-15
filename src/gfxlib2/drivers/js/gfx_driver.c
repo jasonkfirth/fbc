@@ -428,41 +428,4 @@ void *fb_hGL_GetProcAddress(const char *proc)
 	return emscripten_webgl_get_proc_address(proc);
 }
 
-FBCALL int fb_GfxGetJoystick(int id, ssize_t *buttons, float *a1, float *a2, float *a3, float *a4, float *a5, float *a6, float *a7, float *a8)
-{
-	ssize_t xpad_buttons;
-	ssize_t dpad;
-	float lx, ly, rx, ry, lt, rt;
-	int status;
-
-	if (buttons) *buttons = -1;
-	if (a1) *a1 = -1000.0f;
-	if (a2) *a2 = -1000.0f;
-	if (a3) *a3 = -1000.0f;
-	if (a4) *a4 = -1000.0f;
-	if (a5) *a5 = -1000.0f;
-	if (a6) *a6 = -1000.0f;
-	if (a7) *a7 = -1000.0f;
-	if (a8) *a8 = -1000.0f;
-
-	if ((id < 0) || (id >= 4))
-		return fb_ErrorSetNum(FB_RTERROR_ILLEGALFUNCTIONCALL);
-
-	status = fb_GfxGetXPad(id, &xpad_buttons, &lx, &ly, &rx, &ry, &lt, &rt, &dpad);
-	if (status != XPAD_STATUS_CONNECTED)
-		return fb_ErrorSetNum(FB_RTERROR_ILLEGALFUNCTIONCALL);
-
-	if (buttons) *buttons = xpad_buttons;
-	if (a1) *a1 = lx;
-	if (a2) *a2 = ly;
-	if (a3) *a3 = lt;
-	if (a4) *a4 = rx;
-	if (a5) *a5 = ry;
-	if (a6) *a6 = rt;
-	if (a7) *a7 = (dpad & XPAD_DPAD_RIGHT) ? 1.0f : ((dpad & XPAD_DPAD_LEFT) ? -1.0f : 0.0f);
-	if (a8) *a8 = (dpad & XPAD_DPAD_DOWN) ? 1.0f : ((dpad & XPAD_DPAD_UP) ? -1.0f : 0.0f);
-
-	return fb_ErrorSetNum(FB_RTERROR_OK);
-}
-
 /* end of gfx_driver.c */

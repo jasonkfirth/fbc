@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - native array mutations
 '' File: tooling/semantic-array-mutations.bas
+'' The module owns the ERASE and REDIM sequence number. The closing count
+'' covers both operations in parse order.
 '' Purpose: Retain parsed ERASE and REDIM targets before runtime lowering consumes them.
 '' Responsibilities: Selected array identity, original place and counted closure.
 '' This file intentionally does NOT contain: collection usefulness decisions.
@@ -27,15 +29,15 @@ sub fbSemanticModelArrayMutations(byval expr as ASTNODE ptr, byval sym as FBSYMB
 	if( fbSemanticModelFullEnabled() = FALSE ) then exit sub
 	if( fbSemanticModelMacroProvenanceEnabled() = FALSE ) then exit sub
 	if( lex.ctx->semantic_probe ) then exit sub
-	if( (expr = NULL) or (sym = NULL) ) then
+	if( (expr = NULL) orelse (sym = NULL) ) then
 		fbSemanticModelFailAt("array mutation input is unavailable")
 		exit sub
 	end if
 	dim as longint statement = fbSemanticModelCurrentStatement()
 	dim as longint sourceid = fbSemanticModelCurrentSource()
 	dim as longint symbolid = fbSemanticModelSymbolId(sym)
-	if( (statement = 0) or (sourceid = 0) or (symbolid = 0) or _
-	    (symbIsArray(sym) = FALSE) or (semantic_array_mutation_count >= SEMANTIC_ARRAY_MUTATION_LIMIT) ) then
+	if( (statement = 0) orelse (sourceid = 0) orelse (symbolid = 0) orelse _
+	    (symbIsArray(sym) = FALSE) orelse (semantic_array_mutation_count >= SEMANTIC_ARRAY_MUTATION_LIMIT) ) then
 		fbSemanticModelFailAt("array mutation observation exceeds its contract")
 		exit sub
 	end if

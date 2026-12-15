@@ -59,7 +59,7 @@ private sub hExportValistOperation _
 		byval complete_range as integer _
 	)
 
-	if( (tree = NULL) or (operands = 0) or (complete_range = FALSE) ) then exit sub
+	if( (tree = NULL) orelse (operands = 0) orelse (complete_range = FALSE) ) then exit sub
 	fbSemanticModelAttachOperands(tree, operands)
 	fbSemanticModelExportParserExpression(tree, source_start, source_end, _
 		nonphysical_tokens_at_start, nonphysical_tokens_at_end, op)
@@ -133,7 +133,7 @@ private function hCheckForValistCompatibleType _
 
 	'' Pointer-based va_list code has traditionally accepted ANY PTR
 	'' expressions in addition to the cva_list alias.
-	if( (typeGetDtOnly( dtype ) = FB_DATATYPE_VOID) and typeIsPtr( dtype ) ) then
+	if( (typeGetDtOnly( dtype ) = FB_DATATYPE_VOID) andalso typeIsPtr( dtype ) ) then
 		return TRUE
 	end if
 
@@ -327,8 +327,6 @@ function cVALISTFunct _
 		nonphysical_tokens_at_start = lexGetNonphysicalTokenCount( )
 	end if
 
-	function = NULL
-
 	assert( tk = FB_TK_CVA_ARG )
 
 	'' CVA_ARG
@@ -468,7 +466,7 @@ function cVALISTFunct _
 	hExportValistOperation(result, semantic_operands, AST_OP_VA_ARG, _
 		source_start, source_end, nonphysical_tokens_at_start, _
 		nonphysical_tokens_at_end, has_closing_parenthesis)
-	function = result
+	return result
 
 end function
 
@@ -496,15 +494,13 @@ function cVALISTStmt _
 	end if
 	tree = NULL
 
-	function = FALSE
-
 	dim as FBSYMBOL ptr vararg_proc = any, vararg_param = any, vararg_sym = any
 
 	select case as const tk
 	case FB_TK_CVA_START
 
 		if( hGetVarArgProcParam( vararg_proc, vararg_param, vararg_sym ) = FALSE ) then
-			exit function
+			return FALSE
 		end if
 
 		'' CVA_START
@@ -575,7 +571,7 @@ function cVALISTStmt _
 			source_start, source_end, nonphysical_tokens_at_start, _
 			nonphysical_tokens_at_end, has_closing_parenthesis)
 		astAdd( tree )
-		function = TRUE
+		return TRUE
 
 	case FB_TK_CVA_END
 
@@ -631,7 +627,7 @@ function cVALISTStmt _
 			source_start, source_end, nonphysical_tokens_at_start, _
 			nonphysical_tokens_at_end, has_closing_parenthesis)
 		if( tree <> NULL ) then astAdd( tree )
-		function = TRUE
+		return TRUE
 
 	case FB_TK_CVA_COPY
 
@@ -701,9 +697,10 @@ function cVALISTStmt _
 			source_start, source_end, nonphysical_tokens_at_start, _
 			nonphysical_tokens_at_end, has_closing_parenthesis)
 		astAdd( tree )
-		function = TRUE
+		return TRUE
 
 	end select
+	return FALSE
 
 end function
 

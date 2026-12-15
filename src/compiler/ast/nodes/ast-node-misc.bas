@@ -36,6 +36,10 @@ function astNewLABEL _
 		byval sym as FBSYMBOL ptr, _
 		byval doflush as integer _
 	) as ASTNODE ptr
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
 	dim as ASTNODE ptr n = any
 
@@ -55,12 +59,12 @@ function astNewLABEL _
 	function = n
 end function
 
-function astLoadLABEL( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadLABEL( byref n as ASTNODE ) as IRVREG ptr
 	if( ast.doemit ) then
-		if( n->lbl.flush ) then
-			irEmitLABEL( n->sym )
+		if( n.lbl.flush ) then
+			irEmitLABEL( n.sym )
 		else
-			irEmitLABELNF( n->sym )
+			irEmitLABELNF( n.sym )
 		end if
 	end if
 
@@ -79,12 +83,12 @@ function astNewLIT( byval text as zstring ptr ) as ASTNODE ptr
 	function = n
 end function
 
-function astLoadLIT( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadLIT( byref n as ASTNODE ) as IRVREG ptr
 	if( ast.doemit ) then
-		irEmitCOMMENT( n->lit.text )
+		irEmitCOMMENT( n.lit.text )
 	end if
 
-	ZstrFree( n->lit.text )
+	ZstrFree( n.lit.text )
 
 	function = NULL
 end function
@@ -156,22 +160,22 @@ private function hAsmHasBasicLabel( byval token as ASTASMTOK ptr ) as integer
 	return FALSE
 end function
 
-function astLoadASM( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadASM( byref n as ASTNODE ) as IRVREG ptr
 	dim as integer c_asm = ((env.clopt.backend = FB_BACKEND_GCC) orelse _
 		(env.clopt.backend = FB_BACKEND_CLANG)) andalso _
 		(env.clopt.asmsyntax = FB_ASMSYNTAX_INTEL)
 	dim as integer join_asm = (env.clopt.backend = FB_BACKEND_LLVM) orelse c_asm
-	if( c_asm andalso hAsmHasBasicLabel(n->asm.tokhead) ) then join_asm = FALSE
-	if( ast.doemit andalso n->asm.tokhead <> NULL andalso join_asm ) then
+	if( c_asm andalso hAsmHasBasicLabel(n.asm.tokhead) ) then join_asm = FALSE
+	if( ast.doemit andalso n.asm.tokhead <> NULL andalso join_asm ) then
 		'' C and LLVM allocate constraint operands around an entire asm call.
 		'' Keep consecutive instructions together so preparing a later line's
 		'' operands cannot overwrite the user's registers or unbalance a push.
 		'' Transfer token ownership; later AST nodes still get deleted normally.
-		var tail = n->asm.tokhead
+		var tail = n.asm.tokhead
 		while( tail->next <> NULL )
 			tail = tail->next
 		wend
-		var following = n->next
+		var following = n.next
 		while( following <> NULL )
 			select case( following->class )
 			case AST_NODECLASS_ASM
@@ -198,13 +202,13 @@ function astLoadASM( byval n as ASTNODE ptr ) as IRVREG ptr
 	end if
 
 	if( ast.doemit ) then
-		if( n->asm.tokhead <> NULL ) then
-			fbSemanticModelLoadAssembly(n->asm.tokhead)
-			irEmitAsmLine( n->asm.tokhead )
+		if( n.asm.tokhead <> NULL ) then
+			fbSemanticModelLoadAssembly(n.asm.tokhead)
+			irEmitAsmLine( n.asm.tokhead )
 		end if
 	end if
 
-	var node = n->asm.tokhead
+	var node = n.asm.tokhead
 	while( node )
 		var nxt = node->next
 
@@ -240,12 +244,12 @@ function astNewDBG _
 	n->dbg.ex = ex
 	n->dbg.filename = filename
 
-	function = n
+	return n
 end function
 
-function astLoadDBG( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadDBG( byref n as ASTNODE ) as IRVREG ptr
 	if( ast.doemit ) then
-		irEmitDBG( n->dbg.op, astGetProc( )->sym, n->dbg.ex, n->dbg.filename )
+		irEmitDBG( n.dbg.op, astGetProc( )->sym, n.dbg.ex, n.dbg.filename )
 	end if
 
 	function = NULL
@@ -260,7 +264,7 @@ function astNewNOP( ) as ASTNODE ptr
 	function = n
 end function
 
-function astLoadNOP( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadNOP( byref n as ASTNODE ) as IRVREG ptr
 	'' do nothing
 	function = NULL
 end function
@@ -269,6 +273,7 @@ end function
 function astNewNIDXARRAY( byval expr as ASTNODE ptr ) as ASTNODE ptr
 	dim as ASTNODE ptr n = any
 
+	if( expr = NULL ) then return NULL
 	n = astNewNode( AST_NODECLASS_NIDXARRAY, expr->dtype, expr->subtype )
 	n->sym  = expr->sym
 	n->l = expr
@@ -276,9 +281,9 @@ function astNewNIDXARRAY( byval expr as ASTNODE ptr ) as ASTNODE ptr
 	function = n
 end function
 
-function astLoadNIDXARRAY( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadNIDXARRAY( byref n as ASTNODE ) as IRVREG ptr
 	errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-	astDelTree( n->l )
+	astDelTree( n.l )
 	function = NULL
 end function
 
@@ -339,19 +344,19 @@ function astNewLINK _
 	n->l = l
 	n->r = r
 
-	function = n
+	return n
 end function
 
-function astLoadLINK( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadLINK( byref n as ASTNODE ) as IRVREG ptr
 	dim as IRVREG ptr vrl = any, vrr = any
 
-	vrl = astLoad( n->l )
-	astDelNode( n->l )
+	vrl = astLoad( n.l )
+	astDelNode( n.l )
 
-	vrr = astLoad( n->r )
-	astDelNode( n->r )
+	vrr = astLoad( n.r )
+	astDelNode( n.r )
 
-	select case n->link.ret
+	select case n.link.ret
 	case AST_LINK_RETURN_LEFT
 		function = vrl
 	case AST_LINK_RETURN_RIGHT
@@ -380,14 +385,14 @@ function astNewLOAD _
 	n->l  = l
 	n->lod.isres = isresult
 
-	function = n
+	return n
 end function
 
-function astLoadLOAD( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadLOAD( byref n as ASTNODE ) as IRVREG ptr
 	dim as ASTNODE ptr l = any
 	dim as IRVREG ptr v1 = any, vr = any
 
-	l = n->l
+	l = n.l
 	if( l = NULL ) then
 		return NULL
 	end if
@@ -395,7 +400,7 @@ function astLoadLOAD( byval n as ASTNODE ptr ) as IRVREG ptr
 	v1 = astLoad( l )
 
 	if( ast.doemit ) then
-		if( n->lod.isres ) then
+		if( n.lod.isres ) then
 			if( (ast.proc.curr <> NULL) andalso _
 			    symbIsGAS32CLongDoubleCAbiResult( ast.proc.curr->sym ) andalso _
 			    (v1->sym = symbGetProcResult( ast.proc.curr->sym )) ) then
@@ -412,7 +417,7 @@ function astLoadLOAD( byval n as ASTNODE ptr ) as IRVREG ptr
 
 	astDelNode( l )
 
-	function = v1
+	return v1
 end function
 
 '' Field accesses - used in expression trees to be able to identify bitfield
@@ -424,6 +429,10 @@ function astNewFIELD _
 		byval l as ASTNODE ptr, _
 		byval sym as FBSYMBOL ptr _
 	) as ASTNODE ptr
+	if( (l = NULL) orelse (sym = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
 	dim as ASTNODE ptr n = any
 	dim as integer dtype = any
@@ -469,7 +478,7 @@ function astNewFIELD _
 	n->sym = sym
 	n->l = l
 
-	function = n
+	return n
 end function
 
 '' Decrease bitfield counter for the bitfield FIELD nodes in this tree,
@@ -490,26 +499,23 @@ end sub
 
 private function hMakeUintMask overload _
 	( _
-		byval bits as uinteger, _
+		byval bits as integer, _
 		byval dtype as integer _
 	) as ASTNODE ptr
 
-	dim mask as ulongint
-	if( bits >= 64 ) then
-		mask = &hFFFFFFFFFFFFFFFFull
-	else
-		mask = (1ull shl bits) - 1
-	end if
-	if( not fbIs64bit( ) ) then
-		mask = culng( mask )
-	end if
-	return astNewCONSTi( mask, dtype )
+	'' symbCheckBitField limits the width to the target word. A full
+	'' 64-bit field needs all bits set without shifting by the word size.
+	const MASK_BITS = sizeof(ulongint) * 8
+	assert( (bits > 0) and (bits <= MASK_BITS) )
+	if( bits >= MASK_BITS ) then return astNewCONSTi( -1, dtype )
+	if( bits <= 0 ) then return astNewCONSTi( 0, dtype )
+	return astNewCONSTi( clngint((1ull shl bits) - 1ull), dtype )
 end function
 
 private function hMakeUintMask overload _
 	( _
-		byval bits as uinteger, _
-		byval bitpos as uinteger, _
+		byval bits as integer, _
+		byval bitpos as integer, _
 		byval dtype as integer _
 	) as ASTNODE ptr
 	return astNewBOP( AST_OP_SHL, hMakeUintMask( bits, dtype ), astNewCONSTi( bitpos ) )
@@ -517,8 +523,8 @@ end function
 
 private function astSetBitfield _
 	( _
-		byval bitfield as FBSYMBOL ptr, _
-		byval l as ASTNODE ptr, _
+		byref bitfield as const FBSYMBOL, _
+		byref storage as ASTNODE, _
 		byval r as ASTNODE ptr _
 	) as ASTNODE ptr
 
@@ -528,24 +534,24 @@ private function astSetBitfield _
 	''    l<int> = (l<int> and mask) or ((r and bits) shl bitpos)
 	''
 
-	if( symbGetType( bitfield ) = FB_DATATYPE_BOOLEAN ) then
-		assert( symbGetSizeOf( bitfield ) = 1 )
-		l->dtype = typeJoin( bitfield->typ, FB_DATATYPE_UBYTE )
-		l->subtype = NULL
+	if( symbGetType( @bitfield ) = FB_DATATYPE_BOOLEAN ) then
+		assert( symbGetSizeOf( @bitfield ) = 1 )
+		storage.dtype = typeJoin( bitfield.typ, FB_DATATYPE_UBYTE )
+		storage.subtype = NULL
 	else
 		'' Remap type from bitfield to short/integer/etc., whichever was given
 		'' on the bitfield, to do a "full" field access.
-		l->dtype = bitfield->typ
-		l->subtype = bitfield->subtype
+		storage.dtype = bitfield.typ
+		storage.subtype = bitfield.subtype
 	end if
 
 	'' l is reused on the rhs and thus must be duplicated
-	l = astCloneTree( l )
+	dim as ASTNODE ptr l = astCloneTree( @storage )
 
 	'' Apply a mask to retrieve all bits but the bitfield's ones
 	l = astNewBOP( AST_OP_AND, l, _
 		astNewUOP( AST_OP_NOT, _
-			hMakeUintMask( bitfield->var_.bits, bitfield->var_.bitpos, l->dtype ) ) )
+			hMakeUintMask( bitfield.var_.bits, bitfield.var_.bitpos, l->dtype ) ) )
 
 	'' This ensures the bitfield is zeroed & clean before the new value
 	'' is ORed in below. Since the new value may contain zeroes while the
@@ -553,22 +559,22 @@ private function astSetBitfield _
 	'' overwrite the old value.
 
 	'' boolean bitfield? - do a bool conversion before the bitfield store
-	if( symbGetType( bitfield ) = FB_DATATYPE_BOOLEAN ) then
+	if( symbGetType( @bitfield ) = FB_DATATYPE_BOOLEAN ) then
 		if( (r->class <> AST_NODECLASS_CONV) orelse (astGetFullType( r ) <> FB_DATATYPE_BOOLEAN) ) then
 			r = astNewCONV( FB_DATATYPE_BOOLEAN, NULL, r )
 		end if
-		assert( symbGetSizeOf( bitfield ) = 1 )
+		assert( symbGetSizeOf( @bitfield ) = 1 )
 		r = astNewCONV( FB_DATATYPE_UBYTE, NULL, r )
-		r = astNewBOP( AST_OP_AND, r, hMakeUintMask( bitfield->var_.bits, bitfield->var_.bitpos, r->dtype ) )
+		r = astNewBOP( AST_OP_AND, r, hMakeUintMask( bitfield.var_.bits, bitfield.var_.bitpos, r->dtype ) )
 	else
 		'' Truncate r if it's too big, ensuring the OR below won't touch any
 		'' other bits outside the target bitfield.
-		r = astNewBOP( AST_OP_AND, r, hMakeUintMask( bitfield->var_.bits, FB_DATATYPE_UINT ) )
+		r = astNewBOP( AST_OP_AND, r, hMakeUintMask( bitfield.var_.bits, FB_DATATYPE_UINT ) )
 
 		'' Move r into position if the bitfield doesn't lie at the beginning of
 		'' the accessed field.
-		if( bitfield->var_.bitpos > 0 ) then
-			r = astNewBOP( AST_OP_SHL, r, astNewCONSTi( bitfield->var_.bitpos, FB_DATATYPE_UINT ) )
+		if( bitfield.var_.bitpos > 0 ) then
+			r = astNewBOP( AST_OP_SHL, r, astNewCONSTi( bitfield.var_.bitpos, FB_DATATYPE_UINT ) )
 		end if
 	end if
 
@@ -578,8 +584,8 @@ end function
 
 private function astAccessBitfield _
 	( _
-		byval bitfield as FBSYMBOL ptr, _
-		byval l as ASTNODE ptr _
+		byref bitfield as const FBSYMBOL, _
+		byref storage as ASTNODE _
 	) as ASTNODE ptr
 
 	''    l<bitfield>
@@ -591,28 +597,29 @@ private function astAccessBitfield _
 	'' can't just be discarded.
 	'' if boolean make sure the bool conversion is after the bitfield access
 	dim boolconv as integer
-	if( symbGetType( bitfield ) = FB_DATATYPE_BOOLEAN ) then
-		l->dtype = typeJoin( l->dtype, FB_DATATYPE_BYTE )
-		l->subtype = NULL
+	if( symbGetType( @bitfield ) = FB_DATATYPE_BOOLEAN ) then
+		storage.dtype = typeJoin( storage.dtype, FB_DATATYPE_BYTE )
+		storage.subtype = NULL
 		boolconv = TRUE
 	else
-		l->dtype = typeJoin( l->dtype, bitfield->typ )
-		l->subtype = bitfield->subtype
+		storage.dtype = typeJoin( storage.dtype, bitfield.typ )
+		storage.subtype = bitfield.subtype
 		boolconv = FALSE
 	end if
 
+	dim as ASTNODE ptr l = @storage
 	'' Shift into position, other bits to the right are shifted out
-	if( bitfield->var_.bitpos > 0 ) then
-		l = astNewBOP( AST_OP_SHR, l, astNewCONSTi( bitfield->var_.bitpos ) )
+	if( bitfield.var_.bitpos > 0 ) then
+		l = astNewBOP( AST_OP_SHR, l, astNewCONSTi( bitfield.var_.bitpos ) )
 	end if
 
 	'' Mask out other bits to the left
-	l = astNewBOP( AST_OP_AND, l, hMakeUintMask( bitfield->var_.bits, FB_DATATYPE_UINT ) )
+	l = astNewBOP( AST_OP_AND, l, hMakeUintMask( bitfield.var_.bits, FB_DATATYPE_UINT ) )
 
 	'' do boolean conversion after bitfield access
 	if( boolconv ) then
-		l->dtype = typeJoin( l->dtype, bitfield->typ )
-		l->subtype = bitfield->subtype
+		l->dtype = typeJoin( l->dtype, bitfield.typ )
+		l->subtype = bitfield.subtype
 		l = astNewCONV( FB_DATATYPE_INTEGER, NULL, l )
 	end if
 
@@ -664,21 +671,22 @@ function astUpdateBitfields( byval n as ASTNODE ptr ) as ASTNODE ptr
 		if( n->l->class = AST_NODECLASS_FIELD ) then
 			var bitfield = n->l->sym
 			if( symbFieldIsBitfield( bitfield ) ) then
-				'' Delete and link out the FIELD
+				'' Detach the storage expression before returning the FIELD
+				'' to the node pool. Only the wrapper is discarded.
+				var wrapper = n->l
+				n->l = wrapper->l
 				ast.bitfieldcount -= 1
-				astDelNode( n->l )
-				n->l = n->l->l
+				astDelNode( wrapper )
 
 				'' The lhs' type is adjusted, and the new rhs
 				'' is returned.
-				n->r = astSetBitfield( bitfield, n->l, n->r )
+				n->r = astSetBitfield( *bitfield, *n->l, n->r )
 			end if
 		end if
 
 	case AST_NODECLASS_FIELD
 		if( symbFieldIsBitfield( n->sym ) ) then
-			var l = n->l
-			l = astAccessBitfield( n->sym, l )
+			var l = astAccessBitfield( *n->sym, *n->l )
 
 			'' Delete and link out the FIELD
 			ast.bitfieldcount -= 1
@@ -693,17 +701,17 @@ function astUpdateBitfields( byval n as ASTNODE ptr ) as ASTNODE ptr
 	n->l = astUpdateBitfields( n->l )
 	n->r = astUpdateBitfields( n->r )
 
-	function = n
+	return n
 end function
 
-function astLoadFIELD( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadFIELD( byref n as ASTNODE ) as IRVREG ptr
 	dim as IRVREG ptr vr = any
 
-	vr = astLoad( n->l )
-	astDelNode( n->l )
+	vr = astLoad( n.l )
+	astDelNode( n.l )
 
 	if( ast.doemit ) then
-		vr->vector = n->vector
+		vr->vector = n.vector
 	end if
 
 	function = vr
@@ -728,14 +736,14 @@ function astNewSTACK _
 	n->stack.op = op
 	n->l = l
 
-	function = n
+	return n
 end function
 
-function astLoadSTACK( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadSTACK( byref n as ASTNODE ) as IRVREG ptr
 	dim as ASTNODE ptr l = any
 	dim as IRVREG ptr vr = any
 
-	l  = n->l
+	l  = n.l
 	if( l = NULL ) then
 		return NULL
 	end if
@@ -743,12 +751,12 @@ function astLoadSTACK( byval n as ASTNODE ptr ) as IRVREG ptr
 	vr = astLoad( l )
 
 	if( ast.doemit ) then
-		irEmitSTACK( n->stack.op, vr, NULL )
+		irEmitSTACK( n.stack.op, vr, NULL )
 	end if
 
 	astDelNode( l )
 
-	function = vr
+	return vr
 end function
 
 '':::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
@@ -795,7 +803,7 @@ private sub dbg_astOutput _
 end sub
 
 ''
-dim shared dbg_astNodeClassNames( 0 to AST_CLASSES-1 ) as NameInfo = _
+dim shared dbg_astNodeClassNames( 0 to AST_CLASSES-1 ) as const NameInfo = _
 { _
 	( /' @"AST_NODECLASS_NOP"              , '/ @"NOP"              /' , 0 '/ ), _
 	( /' @"AST_NODECLASS_LOAD"             , '/ @"LOAD"             /' , 0 '/ ), _
@@ -845,7 +853,7 @@ dim shared dbg_astNodeClassNames( 0 to AST_CLASSES-1 ) as NameInfo = _
 }
 
 ''
-dim shared dbg_astNodeOpNames( 0 to AST_OPCODES - 1 ) as NameInfo = _
+dim shared dbg_astNodeOpNames( 0 to AST_OPCODES - 1 ) as const NameInfo = _
 { _
 	( /' @"AST_OP_ASSIGN"          , '/ @"="            /' , 0 '/ ), _
 	( /' @"AST_OP_ADD_SELF"        , '/ @"+="           /' , 0 '/ ), _
@@ -973,7 +981,7 @@ dim shared dbg_astNodeOpNames( 0 to AST_OPCODES - 1 ) as NameInfo = _
 }
 
 function astDumpOpToStr( byval op as AST_OP ) as string
-	if(( op > AST_OPCODES - 1 ) or ( op < 0 )) then
+	if(( op > AST_OPCODES - 1 ) orelse ( op < 0 )) then
 		return "OP:" + str(op)
 	end if
 	return *dbg_astNodeOpNames( op ).name
@@ -985,7 +993,7 @@ private function hAstNodeClassToStr _
 		byval c as AST_NODECLASS _
 	) as string
 
-	if(( c > AST_CLASSES - 1 ) or ( c < 0 )) then
+	if(( c > AST_CLASSES - 1 ) orelse ( c < 0 )) then
 		return "CLASS:" + str(c)
 	end if
 
@@ -1028,6 +1036,7 @@ private function hAstNodeToStr _
 
 	#define NODE_TYPE ( " (" & hAstNodeTypeToStr( n ) & ")" )
 
+	if( n = NULL ) then return "<null>"
 	select case as const n->class
 	case AST_NODECLASS_BOP
 		dim s as zstring * 2 = ""
@@ -1116,7 +1125,7 @@ private sub astDumpTreeEx _
 	const AST_DUMP_MAX_COLUMN = 76
 	const AST_DUMP_DEFAULT_COLUMN = 40
 
-	if( col <= AST_DUMP_MIN_COLUMN or col >= AST_DUMP_MAX_COLUMN ) then
+	if( col <= AST_DUMP_MIN_COLUMN orelse col >= AST_DUMP_MAX_COLUMN ) then
 		col = AST_DUMP_DEFAULT_COLUMN
 	end if
 

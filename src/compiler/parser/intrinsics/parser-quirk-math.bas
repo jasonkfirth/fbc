@@ -251,14 +251,15 @@ private function hLenSizeof( byval tk as integer, byval isasm as integer ) as AS
 		cUdtTypeMember( dtype, subtype, lgt, is_fixlenstr )
 
 		if( is_fixlenstr ) then
-			'' assume that constant string has no embedded nulls
+			'' A fixed string occupies whole code units including its terminator.
+			'' Keep large byte counts exact when converting to character counts.
 			select case typeGetDtAndPtrOnly( dtype )
 			case FB_DATATYPE_CHAR, FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_FIXSTR
 				lgt -= typeGetSize( FB_DATATYPE_CHAR )
-				lgt /= typeGetSize( FB_DATATYPE_CHAR )
+				lgt \= typeGetSize( FB_DATATYPE_CHAR )
 			case FB_DATATYPE_WCHAR
 				lgt -= typeGetSize( env.target.wchar )
-				lgt /= typeGetSize( env.target.wchar )
+				lgt \= typeGetSize( env.target.wchar )
 			end select
 		end if
 	end if

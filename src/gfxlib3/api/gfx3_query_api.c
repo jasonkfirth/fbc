@@ -45,6 +45,10 @@
 #endif
 #endif
 
+#if defined(__ANDROID__)
+extern void fb_gfx3_android_refresh_gamepads(FB_GFX3_INPUT_STATE *input);
+#endif
+
 static ssize_t query_u32_to_ssize(uint32_t value)
 {
 #if SSIZE_MAX < UINT32_MAX
@@ -1600,6 +1604,9 @@ FBCALL int fb_GfxGetJoystick(int id, ssize_t *buttons, float *axis1,
 	}
 	FB_GRAPHICS_LOCK();
 	input = query_gamepad_input_locked();
+#if defined(__ANDROID__)
+	fb_gfx3_android_refresh_gamepads(input);
+#endif
 	available = fb_gfx3_input_gamepad_snapshot(input, id, &gamepad);
 	FB_GRAPHICS_UNLOCK();
 	if (!available) {
@@ -1642,6 +1649,9 @@ FBCALL int fb_GfxGetXPad(int id, ssize_t *buttons, float *left_x,
 
 	FB_GRAPHICS_LOCK();
 	input = query_gamepad_input_locked();
+#if defined(__ANDROID__)
+	fb_gfx3_android_refresh_gamepads(input);
+#endif
 	available = fb_gfx3_input_gamepad_snapshot(input, id, &gamepad);
 	FB_GRAPHICS_UNLOCK();
 	if (!available) {

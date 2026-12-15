@@ -81,7 +81,8 @@ enum FB_SYMBLOOKUPOPT
 	FB_SYMBLOOKUPOPT_PARENTS       = &h00000001  '' only search in parents and return inherited symbols
 end enum
 
-''globals
+'' The symbol manager owns the namespace tree and lookup tables.
+'' symbInitSymbols() starts each module with a fresh global namespace.
 	dim shared as SYMBCTX symb
 
 	dim shared as integer deftypeTB( 0 to (asc("_" ) - asc( "A" ) + 1) - 1 )
@@ -91,6 +92,19 @@ end enum
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
 '':::::
+sub symbHashTbInit( byref hashtb as FBHASHTB, byval owner as FBSYMBOL ptr, byval nodes as integer )
+	hashtb.owner = owner
+	hashtb.prev = NULL
+	hashtb.next = NULL
+	'' Unscoped enums can use their parent's name lookup without
+	'' allocating a second hash table for their constants.
+	if( nodes = 0 ) then
+		clear( hashtb.tb, 0, sizeof( hashtb.tb ) )
+	else
+		hashInit( @hashtb.tb, nodes )
+	end if
+end sub
+
 sub symbInitSymbols static
 
 	'' symbols list
@@ -276,7 +290,7 @@ function symbIsDefineSet _
 		sym = sym->hash.next
 	wend
 
-	function = FALSE
+	return FALSE
 end function
 
 function symbKeywordIsDisabledCommand _
@@ -293,13 +307,13 @@ function symbKeywordIsDisabledCommand _
 
 	select case as const symbKeywordGetIllegalRedefErr( tk )
 	case FB_ERRMSG_ILLEGALGFXLIBCOMMANDREDEF
-		function = symbIsDefineSet( @"FB_NO_GFXLIB" )
+		return symbIsDefineSet( @"FB_NO_GFXLIB" )
 
 	case FB_ERRMSG_ILLEGALSFXLIBCOMMANDREDEF
-		function = symbIsDefineSet( @"FB_NO_SFXLIB" )
+		return symbIsDefineSet( @"FB_NO_SFXLIB" )
 
 	case else
-		function = FALSE
+		return FALSE
 	end select
 end function
 
@@ -366,9 +380,8 @@ private function hCanDuplicateConstOrProc _
 		byval s as FBSYMBOL ptr _
 	) as integer
 
-	function = FALSE
-
-	do
+	if( s = NULL ) then return FALSE
+	do while( head_sym <> NULL )
 		select case as const head_sym->class
 		'' only dup allowed are labels and UDTs
 		case FB_SYMBCLASS_LABEL, FB_SYMBCLASS_ENUM, _
@@ -377,7 +390,7 @@ private function hCanDuplicateConstOrProc _
 		'' struct? only it's not unique
 		case FB_SYMBCLASS_STRUCT
 			if( symbGetIsUnique( head_sym ) ) then
-				exit function
+				return FALSE
 			end if
 
 		'' only if the keyword or the rtl-proc has a string suffix
@@ -394,41 +407,31 @@ private function hCanDuplicateConstOrProc _
 			end if
 
 			if( env.clopt.lang <> FB_LANG_QB ) then
-				exit function
+				return FALSE
 			end if
 
-			'' only if it's a RTL function..
-			if( symbIsProc( head_sym ) ) then
-				if( symbGetIsRTL( head_sym ) = FALSE ) then
-					exit function
-				else
-					'' both RTL? don't allow dup so overloaded procs
-					'' will get chained
-					if( symbGetIsRTL( head_sym ) ) then
-						exit function
-					end if
-				end if
-			end if
+			'' Procedures of the same name must stay on their overload
+			'' chain. Only a keyword can use the QB suffix exception below.
+			if( symbIsProc( head_sym ) ) then return FALSE
 
-			'' nothing else takes a suffix but rtl-funcs returning strings
+			'' In QB a string keyword can coexist with a non-string suffix.
 			if( symbIsSuffixed( s ) ) then
 				if( symbGetType( s ) = symbGetType( head_sym ) ) then
-					exit function
+					return FALSE
 				end if
 			else
 				if( not typeIsDynamicString( symbGetType( head_sym ) ) ) then
-					exit function
+					return FALSE
 				end if
 			end if
 
 		case else
-			exit function
+			return FALSE
 		end select
 
 		head_sym = head_sym->hash.next
-	loop while( head_sym <> NULL )
-
-	function = TRUE
+	loop
+	return TRUE
 
 end function
 
@@ -439,8 +442,9 @@ private function hCanDuplicate _
 		byref rejected_variable as FBSYMBOL ptr _
 	) as integer
 
-	function = FALSE
 	rejected_variable = NULL
+	if( s = NULL ) then return FALSE
+	if( head_sym = NULL ) then return TRUE
 
 	'' A contextual keyword must not reserve an otherwise unused name.
 	'' Keep duplicate keyword registration and all actual user duplicates checked.
@@ -455,12 +459,12 @@ private function hCanDuplicate _
 	'' adding a define?
 	case FB_SYMBCLASS_DEFINE
 		do
-			if( symbIsDisabledCommand( head_sym ) or symbCanMacroShadowKeyword( head_sym ) ) then
+			if( symbIsDisabledCommand( head_sym ) orelse symbCanMacroShadowKeyword( head_sym ) ) then
 				head_sym = head_sym->hash.next
 				continue do
 			end if
 
-			exit function
+			return FALSE
 		loop while( head_sym <> NULL )
 
 	'' adding a keyword, namespace, class or field?
@@ -468,7 +472,7 @@ private function hCanDuplicate _
 	     FB_SYMBCLASS_CLASS, FB_SYMBCLASS_FIELD
 
 		'' no dups allowed
-		exit function
+		return FALSE
 
 	'' struct, enum or typedef?
 	case FB_SYMBCLASS_STRUCT, FB_SYMBCLASS_ENUM, _
@@ -486,7 +490,7 @@ private function hCanDuplicate _
 			     FB_SYMBCLASS_TYPEDEF, FB_SYMBCLASS_CLASS, _
 			     FB_SYMBCLASS_FIELD
 
-				exit function
+				return FALSE
 			end select
 
 			head_sym = head_sym->hash.next
@@ -502,12 +506,12 @@ private function hCanDuplicate _
 			case FB_SYMBCLASS_DEFINE, FB_SYMBCLASS_NAMESPACE, _
 			     FB_SYMBCLASS_FWDREF, FB_SYMBCLASS_CLASS
 
-				exit function
+				return FALSE
 
 			'' struct? only it's not unique
 			case FB_SYMBCLASS_STRUCT
 				if( symbGetIsUnique( head_sym ) ) then
-					exit function
+					return FALSE
 				end if
 			end select
 
@@ -530,7 +534,7 @@ private function hCanDuplicate _
 			'' struct? only it's not unique
 			case FB_SYMBCLASS_STRUCT
 				if( symbGetIsUnique( head_sym ) ) then
-					exit function
+					return FALSE
 				end if
 
 			'' only if the keyword or the rtl-proc has a string suffix
@@ -548,24 +552,24 @@ private function hCanDuplicate _
 				end if
 
 				if( env.clopt.lang <> FB_LANG_QB ) then
-					exit function
+					return FALSE
 				end if
 
 				'' only if it's a RTL function..
 				if( symbIsProc( head_sym ) ) then
 					if( symbGetIsRTL( head_sym ) = FALSE ) then
-						exit function
+						return FALSE
 					end if
 				end if
 
-				'' nothing else takes a suffix but rtl-funcs returning strings
+				'' In QB a string keyword can coexist with a non-string suffix.
 				if( symbIsSuffixed( s ) ) then
 					if( symbGetType( s ) = symbGetType( head_sym ) ) then
-						exit function
+						return FALSE
 					end if
 				else
 					if( not typeIsDynamicString( symbGetType( head_sym ) ) ) then
-						exit function
+						return FALSE
 					end if
 				end if
 
@@ -573,7 +577,7 @@ private function hCanDuplicate _
 			case FB_SYMBCLASS_FIELD
 				'' same scope?
 				if( s->scope = head_sym->scope ) then
-					exit function
+					return FALSE
 				end if
 
 			'' and other vars if they have different suffixes -- if any
@@ -583,25 +587,25 @@ private function hCanDuplicate _
 				if( s->scope = head_sym->scope ) then
 					if( env.clopt.lang = FB_LANG_FB ) then
 						if( head_sym->class = FB_SYMBCLASS_VAR ) then rejected_variable = head_sym
-						exit function
+						return FALSE
 					end if
 
 					'' same data type?
 					if( symbGetType( head_sym ) = symbGetType( s ) ) then
 						if( head_sym->class = FB_SYMBCLASS_VAR ) then rejected_variable = head_sym
-						exit function
+						return FALSE
 					end if
 
 					'' neither has a suffix?
 					if( ( symbIsSuffixed( head_sym ) = FALSE ) and ( symbIsSuffixed( s ) = FALSE ) ) then
 						if( head_sym->class = FB_SYMBCLASS_VAR ) then rejected_variable = head_sym
-						exit function
+						return FALSE
 					end if
 
 				end if
 
 			case else
-				exit function
+				return FALSE
 			end select
 
 			head_sym = head_sym->hash.next
@@ -617,12 +621,12 @@ private function hCanDuplicate _
 			     FB_SYMBCLASS_KEYWORD, FB_SYMBCLASS_LABEL, _
 			     FB_SYMBCLASS_CLASS
 
-				exit function
+				return FALSE
 
 			'' struct? only it's not unique
 			case FB_SYMBCLASS_STRUCT
 				if( symbGetIsUnique( head_sym ) ) then
-					exit function
+					return FALSE
 				end if
 			end select
 
@@ -644,12 +648,12 @@ private function hCanDuplicate _
 			case FB_SYMBCLASS_DEFINE, FB_SYMBCLASS_NAMESPACE, _
 			     FB_SYMBCLASS_VAR, FB_SYMBCLASS_CONST, _
 			     FB_SYMBCLASS_RESERVED
-				if( (s->scope = head_sym->scope) and (symbGetNamespace(s) = symbGetNamespace(head_sym)) ) then
-					exit function
+				if( (s->scope = head_sym->scope) andalso (symbGetNamespace(s) = symbGetNamespace(head_sym)) ) then
+					return FALSE
 				end if
 
 			case else
-				exit function
+				return FALSE
 
 			end select
 
@@ -658,7 +662,7 @@ private function hCanDuplicate _
 
 	end select
 
-	function = TRUE
+	return TRUE
 
 end function
 
@@ -717,6 +721,19 @@ function symbNewSymbol _
 		hashtb = symb.hashtb
 	end if
 
+	'' An unnamed temporary does not need a hash entry. Resolve the
+	'' owning tables before allocating the symbol or either name.
+	if( symtb = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	slen = iif( id <> NULL, len( *id ), 0 )
+	if( slen = 0 ) then options and= not FB_SYMBOPT_DOHASH
+	if( ((options and FB_SYMBOPT_DOHASH) <> 0) andalso (hashtb = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+
 	'' alloc symbol node?
 	delok = FALSE
 	if( s = NULL ) then
@@ -751,7 +768,6 @@ function symbNewSymbol _
 	end if
 
 	'' name
-	slen = iif( id <> NULL, len( *id ), 0 )
 	if( slen > 0 ) then
 		s->id.name = poolNewItem( @symb.namepool, slen + 1 ) 'ZstrAllocate( slen )
 		if( (options and FB_SYMBOPT_PRESERVECASE) = 0 ) then
@@ -761,7 +777,6 @@ function symbNewSymbol _
 		end if
 	else
 		s->id.name = NULL
-		options and= not FB_SYMBOPT_DOHASH
 	end if
 
 	'' alias
@@ -890,6 +905,10 @@ sub symbHashListAdd _
 	( _
 		byval hashtb as FBHASHTB ptr _
 	)
+	if( hashtb = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	if( symb.hashlist.tail <> NULL ) then
 		symb.hashlist.tail->next = hashtb
@@ -910,6 +929,10 @@ sub symbHashListAddBefore _
 		byval lasttb as FBHASHTB ptr, _
 		byval hashtb as FBHASHTB ptr _
 	)
+	if( (hashtb = NULL) orelse (lasttb = NULL) orelse (hashtb = lasttb) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	if( lasttb->prev = NULL ) then
 		symb.hashlist.head = hashtb
@@ -929,6 +952,10 @@ sub symbHashListDel _
 	( _
 		byval hashtb as FBHASHTB ptr _
 	)
+	if( hashtb = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	assert( hashtb->prev <> NULL or hashtb->next <> NULL )
 
@@ -955,6 +982,7 @@ sub symbHashListInsertNamespace _
 		byval ns as FBSYMBOL ptr, _
 		byval src_head as FBSYMBOL ptr _
 	)
+	if( (ns = NULL) orelse (symbGetCompExt( ns ) = NULL) ) then exit sub
 
 	dim as FBSYMCHAIN ptr imp_head = symbGetCompExt( ns )->impsym_head
 	dim as FBSYMCHAIN ptr imp_tail = symbGetCompExt( ns )->impsym_tail
@@ -1016,6 +1044,7 @@ sub symbHashListRemoveNamespace _
 	( _
 		byval ns as FBSYMBOL ptr _
 	)
+	if( (ns = NULL) orelse (symbGetCompExt( ns ) = NULL) ) then exit sub
 
 	dim as FBSYMCHAIN ptr chain_ = symbGetCompExt( ns )->impsym_head
 
@@ -1242,7 +1271,6 @@ end function
 private function hsymbLookupNS _
 	( _
 		byval id as zstring ptr, _
-		byval hashtb as FBHASHTB ptr, _
 		byval index as uinteger _
 	) as FBSYMCHAIN ptr
 
@@ -1251,8 +1279,8 @@ private function hsymbLookupNS _
 
 	'' any symbol not in the global namespace or we are already in the global namespace?
 	'' check the whole list before we check the imports
-	hashtb = symb.hashlist.tail
-	do
+	dim as FBHASHTB ptr hashtb = symb.hashlist.tail
+	do while( hashtb <> NULL )
 		sym = hashLookupEx( @hashtb->tb, id, index )
 		fbSemanticModelLookupProbe("lexical", hashtb->owner, sym)
 		sym = hSkipThreadKeyword( sym )
@@ -1278,7 +1306,7 @@ private function hsymbLookupNS _
 			sym = sym->hash.next
 		wend
 		hashtb = hashtb->prev
-	loop while( hashtb <> NULL )
+	loop
 
 	'' imports?
 	imp_chain = hashLookupEx( @symb.imphashtb, id, index )
@@ -1326,19 +1354,17 @@ end function
 private function hsymbLookupTypeNS _
 	( _
 		byval id as zstring ptr, _
-		byval hashtb as FBHASHTB ptr, _
-		byval index as uinteger _
+		byval index as uinteger, _
+		byref ns as FBSYMBOL _
 	) as FBSYMCHAIN ptr
 
-	dim as FBSYMBOL ptr sym = any, parent = any, ns = any
+	dim as FBSYMBOL ptr sym = any, parent = any
 	dim as FBSYMCHAIN ptr chain_ = any, imp_chain = any
-
-	assert( symbGetCurrentNamespc( ) <> NULL )
 
 	'' Search locals - if we are in a procedure, and the symbol can be found
 	'' directly, return the first one on the top of the stack
-	hashtb = symb.hashlist.tail
-	do
+	dim as FBHASHTB ptr hashtb = symb.hashlist.tail
+	do while( hashtb <> NULL )
 		sym = hashLookupEx( @hashtb->tb, id, index )
 		fbSemanticModelLookupProbe("type-locals", hashtb->owner, sym)
 		sym = hSkipThreadKeyword( sym )
@@ -1354,20 +1380,17 @@ private function hsymbLookupTypeNS _
 			sym = sym->hash.next
 		wend
 		hashtb = hashtb->prev
-	loop while( hashtb <> NULL )
-
-	'' Search symbols in the UDT's namespace
-	ns = symbGetCurrentNamespc( )
+	loop
 
 	'' search in UDT's (TYPE or CLASS) hash tb first
-	sym = hashLookupEx( @symbGetCompHashTb( ns ).tb, id, index )
-	fbSemanticModelLookupProbe("type-own", ns, sym)
+	sym = hashLookupEx( @symbGetCompHashTb( @ns ).tb, id, index )
+	fbSemanticModelLookupProbe("type-own", @ns, sym)
 	sym = hSkipThreadKeyword( sym )
 
 	'' don't access locals in a TYPE's namespace
 	while( sym )
 		if( symbIsLocal( sym ) ) then
-			fbSemanticModelLookupDecision("skip-type-local", ns, sym)
+			fbSemanticModelLookupDecision("skip-type-local", @ns, sym)
 			sym = sym->hash.next
 		else
 			exit while
@@ -1377,18 +1400,15 @@ private function hsymbLookupTypeNS _
 	'' Found the symbol in the type's namespace?
 	if( sym ) then
 		chain_ = symbNewChainpool( sym )
-		fbSemanticModelLookupDecision("type-own-selected", ns, sym)
+		fbSemanticModelLookupDecision("type-own-selected", @ns, sym)
 		return chain_
 	end if
 
-	'' Search symbols in the the UDT's imports, but only if inherieted from
+	'' Search symbols in the UDT's imports, but only if inherited from
 	'' a parent UDT - don't check imports from non-UDT namespaces
 
-	'' we already know that the current namespace is a TYPE
-	ns = symbGetCurrentNamespc( )
-
-	if( (symbGetCompExt( ns ) <> NULL) and (symbGetCompImportHead( ns ) <> NULL) ) then
-		chain_ = hLookupImportList( ns, id, index )
+	if( (symbGetCompExt( @ns ) <> NULL) andalso (symbGetCompImportHead( @ns ) <> NULL) ) then
+		chain_ = hLookupImportList( @ns, id, index )
 		sym = NULL
 
 		'' search UDT members
@@ -1398,7 +1418,7 @@ private function hsymbLookupTypeNS _
 				parent = symbGetParent( sym )
 				select case symbGetType( parent )
 				case FB_DATATYPE_STRUCT ', FB_DATATYPE_CLASS
-					if( symbGetUDTBaseLevel( ns, parent ) > 0 ) then
+					if( symbGetUDTBaseLevel( @ns, parent ) > 0 ) then
 						fbSemanticModelLookupDecision("base-member-selected", parent, chain_->sym)
 						return symbNewChainpool( chain_->sym )
 					end if
@@ -1422,7 +1442,7 @@ private function hsymbLookupTypeNS _
 	'' it's not any local or inherited UDT member, so we can now
 	'' just search the current namespace for the first symbol found
 	hashtb = symb.hashlist.tail
-	do
+	do while( hashtb <> NULL )
 		sym = hashLookupEx( @hashtb->tb, id, index )
 		fbSemanticModelLookupProbe("type-fallback", hashtb->owner, sym)
 		sym = hSkipThreadKeyword( sym )
@@ -1431,7 +1451,7 @@ private function hsymbLookupTypeNS _
 			return symbNewChainpool( sym )
 		end if
 		hashtb = hashtb->prev
-	loop while( hashtb <> NULL )
+	loop
 
 	'' still nothing? just return all the imports, which should only be from
 	'' using statements
@@ -1477,7 +1497,7 @@ function symbLookup _
 
 	'' keyword?
 	hashtb = symb.hashlist.tail
-	do
+	do while( hashtb <> NULL )
 		dim as FBSYMBOL ptr sym = hashLookupEx( @hashtb->tb, id, index )
 		fbSemanticModelLookupProbe("keywords", hashtb->owner, sym)
 		while( sym )
@@ -1508,21 +1528,22 @@ function symbLookup _
 			sym = sym->hash.next
 		wend
 		hashtb = hashtb->prev
-	loop while( hashtb <> NULL )
+	loop
 
 	'' Keep the token ID for THREAD LOCAL lookahead, but permit THREAD in
 	'' every ordinary identifier position, including procedure/type names.
 	if( tk = FB_TK_THREAD ) then tk_class = FB_TKCLASS_IDENTIFIER
 
 	'' In a TYPE's namespace?
-	if( symbGetCurrentNamespc( ) <> NULL ) then
-		select case symbGetClass( symbGetCurrentNamespc( ) )
+	var ns = symbGetCurrentNamespc( )
+	if( ns <> NULL ) then
+		select case symbGetClass( ns )
 		case FB_SYMBCLASS_STRUCT, FB_SYMBCLASS_CLASS
-			return fbSemanticModelLookupEnd(semantic_lookup, hsymbLookupTypeNS( id, hashtb, index ), tk, tk_class, "type-namespace")
+			return fbSemanticModelLookupEnd(semantic_lookup, hsymbLookupTypeNS( id, index, *ns ), tk, tk_class, "type-namespace")
 		end select
 	end if
 
-	return fbSemanticModelLookupEnd(semantic_lookup, hsymbLookupNS( id, hashtb, index ), tk, tk_class, "namespace")
+	return fbSemanticModelLookupEnd(semantic_lookup, hsymbLookupNS( id, index ), tk, tk_class, "namespace")
 
 end function
 
@@ -1589,6 +1610,10 @@ function symbLookupAt _
 		byval preserve_case as integer, _
 		byval search_imports as integer _
 	) as FBSYMCHAIN ptr
+	if( (ns = NULL) orelse (id = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
 	static as zstring * FB_MAXNAMELEN+1 sname
 
@@ -1707,7 +1732,7 @@ function symbFindByClass _
 	'' unassigned candidate for the access check.
 	do while( chain_ <> NULL )
 		sym = chain_->sym
-		do
+		while( sym <> NULL )
 			if( fbSemanticModelFilterCandidate(sym, sym->class = class_, "class") ) then
 				if( symbIsVar( sym ) ) then
 					if( fbSemanticModelFilterAccess(symbVarCheckAccess( sym )) = FALSE ) then return fbSemanticModelFilterEnd(semantic_filter, NULL, "denied")
@@ -1715,7 +1740,7 @@ function symbFindByClass _
 				return fbSemanticModelFilterEnd(semantic_filter, sym, "selected")
 			end if
 			sym = sym->hash.next
-		loop while( sym <> NULL )
+		wend
 		chain_ = chain_->next
 	loop
 	return fbSemanticModelFilterEnd(semantic_filter, NULL, "not-found")
@@ -1731,58 +1756,41 @@ function symbFindVarBySuffix _
 
 	dim as longint semantic_filter = fbSemanticModelFilterBegin("suffix", FB_SYMBCLASS_VAR, suffix, chain_)
 
-	dim as FBSYMBOL ptr sym = any
-
-	'' symbol has a suffix: lookup a symbol with the same type, suffixed or not
-
-	'' QB quirk: fixed-len and zstrings referenced using '$' as suffix..
-	if( suffix = FB_DATATYPE_STRING ) then
-		do while( chain_ <> NULL )
-			sym = chain_->sym
-			do
-				if( symbIsVar( sym ) ) then
+	'' A written $ suffix also accepts fixed-length and zero-terminated
+	'' strings. Use the selected type without its top-level qualifiers.
+	dim as integer string_suffix = (suffix = FB_DATATYPE_STRING)
+	while( chain_ <> NULL )
+		dim as FBSYMBOL ptr sym = chain_->sym
+		while( sym <> NULL )
+			dim as integer matches = FALSE
+			if( symbIsVar( sym ) ) then
+				if( string_suffix ) then
 					select case symbGetType( sym )
 					case FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_FIXSTR, FB_DATATYPE_CHAR
-						fbSemanticModelFilterCandidate(sym, TRUE, "suffix-string")
-						if( fbSemanticModelFilterAccess(symbVarCheckAccess( sym )) ) then
-							return fbSemanticModelFilterEnd(semantic_filter, sym, "selected")
-						end if
-						return fbSemanticModelFilterEnd(semantic_filter, NULL, "denied")
+						matches = TRUE
 					end select
+				else
+					matches = (symbGetType( sym ) = suffix)
 				end if
+			end if
 
-				fbSemanticModelFilterCandidate(sym, FALSE, "suffix-string")
-				sym = sym->hash.next
-			loop while( sym <> NULL )
-
-			chain_ = chain_->next
-		loop
-
-	'' anything but strings..
-	else
-		do while( chain_ <> NULL )
-			sym = chain_->sym
-			do
-				if( symbIsVar( sym ) ) then
-					if( symbGetType( sym ) = suffix ) then
-						fbSemanticModelFilterCandidate(sym, TRUE, "suffix-type")
-						if( fbSemanticModelFilterAccess(symbVarCheckAccess( sym )) ) then
-							return fbSemanticModelFilterEnd(semantic_filter, sym, "selected")
-						end if
-						return fbSemanticModelFilterEnd(semantic_filter, NULL, "denied")
-					end if
+			if( string_suffix ) then
+				fbSemanticModelFilterCandidate( sym, matches, "suffix-string" )
+			else
+				fbSemanticModelFilterCandidate( sym, matches, "suffix-type" )
+			end if
+			if( matches ) then
+				'' A denied match hides later candidates of the same name.
+				if( fbSemanticModelFilterAccess( symbVarCheckAccess( sym ) ) = FALSE ) then
+					return fbSemanticModelFilterEnd( semantic_filter, NULL, "denied" )
 				end if
-
-				fbSemanticModelFilterCandidate(sym, FALSE, "suffix-type")
-				sym = sym->hash.next
-			loop while( sym <> NULL )
-
-			chain_ = chain_->next
-		loop
-	end if
-
-	return fbSemanticModelFilterEnd(semantic_filter, NULL, "not-found")
-
+				return fbSemanticModelFilterEnd( semantic_filter, sym, "selected" )
+			end if
+			sym = sym->hash.next
+		wend
+		chain_ = chain_->next
+	wend
+	return fbSemanticModelFilterEnd( semantic_filter, NULL, "not-found" )
 end function
 
 '':::::
@@ -1794,75 +1802,48 @@ function symbFindVarByDefType _
 
 	dim as longint semantic_filter = fbSemanticModelFilterBegin("default-type", FB_SYMBCLASS_VAR, def_dtype, chain_)
 
-	dim as FBSYMBOL ptr sym = any
-
-	'' symbol has no suffix: lookup a symbol w/o suffix or with the
-	'' same type as default type (last DEF###)
-
-	'' QB quirk: see above
-	if( def_dtype = FB_DATATYPE_STRING ) then
-		do while( chain_ <> NULL )
-			sym = chain_->sym
-			do
-				if( symbIsVar( sym ) ) then
-					if( symbIsSuffixed( sym ) ) then
-						select case sym->typ
-						case FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_FIXSTR, FB_DATATYPE_CHAR
-							fbSemanticModelFilterCandidate(sym, TRUE, "default-string")
-							if( fbSemanticModelFilterAccess(symbVarCheckAccess( sym )) ) then
-								return fbSemanticModelFilterEnd(semantic_filter, sym, "selected")
-							end if
-							return fbSemanticModelFilterEnd(semantic_filter, NULL, "denied")
-						end select
-					else
-						fbSemanticModelFilterCandidate(sym, TRUE, "default-unsuffixed")
-						if( fbSemanticModelFilterAccess(symbVarCheckAccess( sym )) ) then
-							return fbSemanticModelFilterEnd(semantic_filter, sym, "selected")
-						end if
-						return fbSemanticModelFilterEnd(semantic_filter, NULL, "denied")
-					end if
+	'' An unsuffixed variable takes precedence over the current DEF type.
+	'' For suffixed variables, the legacy string rule compares the full
+	'' declared type, unlike an explicit $ suffix in the source.
+	dim as integer string_default = (def_dtype = FB_DATATYPE_STRING)
+	while( chain_ <> NULL )
+		dim as FBSYMBOL ptr sym = chain_->sym
+		while( sym <> NULL )
+			dim as integer matches = FALSE
+			dim as integer unsuffixed = FALSE
+			if( symbIsVar( sym ) ) then
+				unsuffixed = (symbIsSuffixed( sym ) = FALSE)
+				if( unsuffixed ) then
+					matches = TRUE
+				elseif( string_default ) then
+					select case sym->typ
+					case FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_FIXSTR, FB_DATATYPE_CHAR
+						matches = TRUE
+					end select
+				else
+					matches = (symbGetType( sym ) = def_dtype)
 				end if
+			end if
 
-				fbSemanticModelFilterCandidate(sym, FALSE, "default-string")
-				sym = sym->hash.next
-			loop while( sym <> NULL )
-
-			chain_ = chain_->next
-		loop
-
-	'' anything but strings..
-	else
-		do while( chain_ <> NULL )
-			sym = chain_->sym
-			do
-				if( symbIsVar( sym ) ) then
-					if( symbIsSuffixed( sym ) ) then
-						if( symbGetType( sym ) = def_dtype ) then
-							fbSemanticModelFilterCandidate(sym, TRUE, "default-type")
-							if( fbSemanticModelFilterAccess(symbVarCheckAccess( sym )) ) then
-								return fbSemanticModelFilterEnd(semantic_filter, sym, "selected")
-							end if
-							return fbSemanticModelFilterEnd(semantic_filter, NULL, "denied")
-						end if
-					else
-						fbSemanticModelFilterCandidate(sym, TRUE, "default-unsuffixed")
-						if( fbSemanticModelFilterAccess(symbVarCheckAccess( sym )) ) then
-							return fbSemanticModelFilterEnd(semantic_filter, sym, "selected")
-						end if
-						return fbSemanticModelFilterEnd(semantic_filter, NULL, "denied")
-					end if
+			if( unsuffixed ) then
+				fbSemanticModelFilterCandidate( sym, TRUE, "default-unsuffixed" )
+			elseif( string_default ) then
+				fbSemanticModelFilterCandidate( sym, matches, "default-string" )
+			else
+				fbSemanticModelFilterCandidate( sym, matches, "default-type" )
+			end if
+			if( matches ) then
+				'' A denied match hides later candidates of the same name.
+				if( fbSemanticModelFilterAccess( symbVarCheckAccess( sym ) ) = FALSE ) then
+					return fbSemanticModelFilterEnd( semantic_filter, NULL, "denied" )
 				end if
-
-				fbSemanticModelFilterCandidate(sym, FALSE, "default-type")
-				sym = sym->hash.next
-			loop while( sym <> NULL )
-
-			chain_ = chain_->next
-		loop
-	end if
-
-	return fbSemanticModelFilterEnd(semantic_filter, NULL, "not-found")
-
+				return fbSemanticModelFilterEnd( semantic_filter, sym, "selected" )
+			end if
+			sym = sym->hash.next
+		wend
+		chain_ = chain_->next
+	wend
+	return fbSemanticModelFilterEnd( semantic_filter, NULL, "not-found" )
 end function
 
 function symbFindByClassAndType _
@@ -1874,14 +1855,11 @@ function symbFindByClassAndType _
 
 	dim as longint semantic_filter = fbSemanticModelFilterBegin("class-and-type", symclass, dtype, chain_)
 
-	function = NULL
-
-	while( chain_ )
+	while( chain_ <> NULL )
 
 		var sym = chain_->sym
-		do
-
-			if( fbSemanticModelFilterCandidate(sym, (sym->class = symclass) and (symbGetFullType( sym ) = dtype), "class-and-type") ) then
+		while( sym <> NULL )
+			if( fbSemanticModelFilterCandidate(sym, (sym->class = symclass) andalso (symbGetFullType( sym ) = dtype), "class-and-type") ) then
 				if( symclass = FB_SYMBCLASS_VAR ) then
 					'' check if symbol isn't a non-shared module level one
 					if( fbSemanticModelFilterAccess(symbVarCheckAccess( sym )) = FALSE ) then
@@ -1892,7 +1870,7 @@ function symbFindByClassAndType _
 			end if
 
 			sym = sym->hash.next
-		loop while( sym )
+		wend
 
 		chain_ = chain_->next
 	wend
@@ -1910,6 +1888,7 @@ sub symbDelFromChainList _
 	( _
 		byval s as FBSYMBOL ptr _
 	)
+	if( s = NULL ) then exit sub
 
 	dim as FBSYMBOL ptr prv = any, nxt = any
 
@@ -1950,7 +1929,7 @@ sub symbDelFromHash _
 		byval s as FBSYMBOL ptr _
 	)
 
-	if( s->hash.item = NULL ) then
+	if( (s = NULL) orelse (s->hash.item = NULL) ) then
 		exit sub
 	end if
 
@@ -1965,6 +1944,7 @@ sub symbFreeSymbol _
 	( _
 		byval s as FBSYMBOL ptr _
 	)
+	if( s = NULL ) then exit sub
 
 	'' Symbol has forward type? That means it was added to the fwdref's list
 	'' of references/users for backpatching later. If the fwdref type is
@@ -1978,7 +1958,7 @@ sub symbFreeSymbol _
 		symbRemoveFromFwdRef( s->subtype, s )
 	end if
 
-	'' revove from hash tb
+	'' remove from hash tb
 	symbDelFromHash( s )
 
 	symbFreeSymbol_UnlinkOnly( s )
@@ -1991,6 +1971,7 @@ sub symbFreeSymbol_RemOnly _
 	( _
 		byval s as FBSYMBOL ptr _
 	)
+	if( s = NULL ) then exit sub
 
 	'' remove from symbol tb
 	fbSemanticLinkProcedureReleased(s)
@@ -2009,6 +1990,7 @@ sub symbFreeSymbol_UnlinkOnly _
 	( _
 		byval s as FBSYMBOL ptr _
 	)
+	if( s = NULL ) then exit sub
 
 	dim as FBSYMBOLTB ptr tb = any
 	dim as FBSYMBOL ptr prv = any, nxt = any
@@ -2040,6 +2022,7 @@ sub symbDelSymbol _
 		byval s as FBSYMBOL ptr, _
 		byval is_tbdel as integer _
 	)
+	if( s = NULL ) then exit sub
 
 	'' is_tbdel: If the whole symbol table of a scope or namespace is
 	'' being deleted, we don't need to bother deleting symbols recursively,
@@ -2065,6 +2048,7 @@ sub symbDelSymbol _
 end sub
 
 function symbCloneSymbol( byval s as FBSYMBOL ptr ) as FBSYMBOL ptr
+	if( s = NULL ) then return NULL
 	dim as integer arraydtype = any
 	dim as FBSYMBOL ptr arraysubtype = any
 
@@ -2076,16 +2060,16 @@ function symbCloneSymbol( byval s as FBSYMBOL ptr ) as FBSYMBOL ptr
 		'' Only procptr subtype PROC symbols, but no real PROCs,
 		'' should appear in TYPEINI scopes.
 		assert( symbGetIsFuncPtr( s ) )
-		function = symbAddProcPtrFromFunction( s )
+		return symbAddProcPtrFromFunction( s )
 
 	case FB_SYMBCLASS_VAR
-		function = symbCloneVar( s )
+		return symbCloneVar( s )
 
 	case FB_SYMBCLASS_CONST
-		function = symbCloneConst( s )
+		return symbCloneConst( s )
 
 	case FB_SYMBCLASS_LABEL
-		function = symbCloneLabel( s )
+		return symbCloneLabel( s )
 
 	case FB_SYMBCLASS_STRUCT
 
@@ -2096,14 +2080,14 @@ function symbCloneSymbol( byval s as FBSYMBOL ptr ) as FBSYMBOL ptr
 
 		if( symbIsDescriptor( s ) ) then
 			symbGetDescTypeArrayDtype( s, arraydtype, arraysubtype )
-			function = symbAddArrayDescriptorType( symbGetDescTypeDimensions( s ), arraydtype, arraysubtype )
+			return symbAddArrayDescriptorType( symbGetDescTypeDimensions( s ), arraydtype, arraysubtype )
 		else
-			function = symbCloneSimpleStruct( s )
+			return symbCloneSimpleStruct( s )
 		end if
 
 	case else
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-		function = NULL
+		return NULL
 	end select
 
 end function
@@ -2130,6 +2114,7 @@ sub symbDelSymbolTb _
 		byval tb as FBSYMBOLTB ptr, _
 		byval hashonly as integer _
 	)
+	if( tb = NULL ) then exit sub
 
 	'' del from hash tb only?
 	if( hashonly ) then
@@ -2165,35 +2150,39 @@ end sub
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
 function symbHasCtor( byval sym as FBSYMBOL ptr ) as integer
+	if( sym = NULL ) then return FALSE
 	'' shouldn't be called on structs - can directly use symbGetCompCtorHead()
 	assert( symbIsStruct( sym ) = FALSE )
 	'' Handle vars, params, function results, etc.
-	function = typeHasCtor( sym->typ, sym->subtype )
+	return typeHasCtor( sym->typ, sym->subtype )
 end function
 
 function symbHasDefCtor( byval sym as FBSYMBOL ptr ) as integer
+	if( sym = NULL ) then return FALSE
 	assert( symbIsStruct( sym ) = FALSE )
-	function = typeHasDefCtor( sym->typ, sym->subtype )
+	return typeHasDefCtor( sym->typ, sym->subtype )
 end function
 
 function symbHasDtor( byval sym as FBSYMBOL ptr ) as integer
+	if( sym = NULL ) then return FALSE
 	assert( symbIsStruct( sym ) = FALSE )
-	function = typeHasDtor( sym->typ, sym->subtype )
+	return typeHasDtor( sym->typ, sym->subtype )
 end function
 
 function symbIsDataDesc( byval sym as FBSYMBOL ptr ) as integer
-	if( symbGetType( sym ) = FB_DATATYPE_STRUCT ) then
-		function = (symbGetSubtype( sym ) = ast.data.desc)
-	end if
+	if( sym = NULL ) then return FALSE
+	if( symbGetType( sym ) <> FB_DATATYPE_STRUCT ) then return FALSE
+	return (symbGetSubtype( sym ) = ast.data.desc)
 end function
 
 function symbIsArray( byval sym as FBSYMBOL ptr ) as integer
+	if( sym = NULL ) then return FALSE
 	select case sym->class
 	case FB_SYMBCLASS_VAR, FB_SYMBCLASS_FIELD
 		assert( iif( symbGetIsDynamic( sym ), (symbGetArrayDimensions( sym ) <> 0), TRUE ) )
-		function = (symbGetArrayDimensions( sym ) <> 0)
+		return (symbGetArrayDimensions( sym ) <> 0)
 	case else
-		function = FALSE
+		return FALSE
 	end select
 end function
 
@@ -2213,22 +2202,22 @@ function symbIsString _
 end function
 
 function symbGetStrLength( byval sym as FBSYMBOL ptr ) as longint
+	if( sym = NULL ) then return 0
 	assert( symbIsString( symbGetType( sym ) ) )
 	select case as const symbGetType( sym )
 	case FB_DATATYPE_CHAR
-		function = (sym)->lgt - 1
+		return (sym)->lgt - 1
 	case FB_DATATYPE_WCHAR
-		function = ((sym)->lgt \ typeGetSize( env.target.wchar )) - 1
-	case FB_DATATYPE_STRING, FB_DATATYPE_USTRING
-		function = (sym)->lgt
-	case FB_DATATYPE_FIXSTR
-		function = (sym)->lgt
+		return ((sym)->lgt \ typeGetSize( env.target.wchar )) - 1
+	case FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_FIXSTR
+		return sym->lgt
 	end select
 end function
 
 function symbGetWstrLength( byval sym as FBSYMBOL ptr ) as longint
+	if( sym = NULL ) then return 0
 	assert( symbGetType( sym ) = FB_DATATYPE_WCHAR )
-	function = ((sym)->lgt \ typeGetSize( env.target.wchar )) - 1
+	return ((sym)->lgt \ typeGetSize( env.target.wchar )) - 1
 end function
 
 '':::::
@@ -2398,7 +2387,7 @@ function symbGetDefType _
 	c = symbol[0][0]
 
 	'' to upper
-	if( (c >= asc("a")) and (c <= asc("z")) ) then
+	if( (c >= asc("a")) andalso (c <= asc("z")) ) then
 		c -= (asc("a") - asc("A"))
 	end if
 
@@ -2406,7 +2395,7 @@ function symbGetDefType _
 
 	'' if lead character is not on the table, use the dialect default
 	'' (error recovery may create a temporary symbol name)
-	if( (i < lbound(deftypeTB)) or (i > ubound(deftypeTB)) ) then
+	if( (i < lbound(deftypeTB)) orelse (i > ubound(deftypeTB)) ) then
 		if( fbLangIsSet( FB_LANG_QB ) ) then
 			function = FB_DATATYPE_SINGLE
 		else
@@ -2427,7 +2416,9 @@ sub symbSetDefType _
 	)
 
 	dim as integer i = any
-	dim as integer semantic_first = ichar, semantic_last = echar, semantic_changed
+	dim as integer semantic_first = ichar
+	dim as integer semantic_last = echar
+	dim as integer semantic_changed
 	dim as longint semantic_context = fbSemanticModelCurrentContext( )
 
 	if( ichar < asc("A") ) then
@@ -2538,7 +2529,7 @@ function symbIsParentNamespace _
 	( _
 		byval dtype as FB_DATATYPE, _
 		byval subtype as FBSYMBOL ptr,  _
-		byval start_ns as FBSYMBOL ptr = NULL _
+		byval start_ns as FBSYMBOL ptr _
 	) as integer
 
 	'' Check if dtype/subtype is a parent of namespace (ns)
@@ -2629,7 +2620,7 @@ function symbCheckAccess _
 		byval sym as FBSYMBOL ptr _
 	) as integer
 
-	dim as FBSYMBOL ptr parent = any, context = any
+	dim as FBSYMBOL ptr parent = any
 
 	'' Neither private nor protected? Always ok.
 	if( (sym->attrib and (FB_SYMBATTRIB_VIS_PRIVATE or FB_SYMBATTRIB_VIS_PROTECTED)) = 0 ) then
@@ -2658,7 +2649,7 @@ function symbCheckAccess _
 	loop while( not symbIsStruct( parent ) )
 
 	'' check access based on parent
-	function = fbSemanticModelResolutionAccess(sym, hsymbCheckAccessParent( sym, parent ), "member")
+	return fbSemanticModelResolutionAccess(sym, hsymbCheckAccessParent( sym, parent ), "member")
 
 end function
 
@@ -2673,7 +2664,7 @@ function symbCheckAccessStruct _
 	''   fully correct for every context of access check, so more
 	''   work is still needed to get correct access checks.
 
-	dim as FBSYMBOL ptr parent = any, context = any
+	dim as FBSYMBOL ptr parent = any
 
 	'' Symbol and all parents have no protected or private?
 	parent = sym
@@ -2713,15 +2704,15 @@ function symbCheckAccessStruct _
 		parent = symbGetNamespace( parent )
 	loop while( parent <> @symbGetGlobalNamespc( ) )
 
-	function = fbSemanticModelResolutionAccess(sym, FALSE, "type-chain")
+	return fbSemanticModelResolutionAccess(sym, FALSE, "type-chain")
 end function
 
 function symbCheckConstAssignTopLevel _
 	( _
 		byval ldtype as FB_DATATYPE, _
 		byval rdtype as FB_DATATYPE, _
-		byval mode as FB_PARAMMODE = 0, _
-		byref matches as integer = 0 _
+		byval mode as FB_PARAMMODE, _
+		byref matches as integer _
 	) as integer
 
 	dim as integer i = any, lcount = any, rcount = any, rmatches = any
@@ -2761,7 +2752,6 @@ function symbCheckConstAssignTopLevel _
 	''     const something, match)
 	''
 
-	function = FALSE
 	matches = 0
 
 	'' no consts? short-circuit
@@ -2800,7 +2790,7 @@ function symbCheckConstAssignTopLevel _
 
 	'' Walk along all the CONST flags. It's an error if the rhs is CONST
 	'' while the lhs isn't, i.e. the lhs "loses" CONSTness.
-	while( (i <= lcount) and (i <= rcount) )
+	while( (i <= lcount) andalso (i <= rcount) )
 		lconst = typeIsConstAt( ldtype, i )
 		rconst = typeIsConstAt( rdtype, i )
 
@@ -2811,14 +2801,14 @@ function symbCheckConstAssignTopLevel _
 		end if
 
 		if( rconst and (not lconst) ) then
-			exit function
+			return FALSE
 		end if
 
 		rmatches -= 1
 		i += 1
 	wend
 
-	function = TRUE
+	return TRUE
 end function
 
 function symbHasUnsafeConstAddition _
@@ -2838,7 +2828,7 @@ function symbHasUnsafeConstAddition _
 	if( mode = FB_PARAMMODE_VARARG ) then return FALSE
 
 	dim as integer first_level = 1
-	if( mode = FB_PARAMMODE_BYREF or mode = FB_PARAMMODE_BYDESC ) then first_level = 0
+	if( mode = FB_PARAMMODE_BYREF orelse mode = FB_PARAMMODE_BYDESC ) then first_level = 0
 	for level as integer = first_level to typeGetPtrCnt(ldtype)
 		if( typeIsConstAt(ldtype, level) andalso typeIsConstAt(rdtype, level) = FALSE ) then
 			for intermediate as integer = first_level to level - 1
@@ -2932,9 +2922,9 @@ function symbCheckConstAssign _
 		byval rdtype as FB_DATATYPE, _
 		byval lsubtype as FBSYMBOL ptr, _
 		byval rsubtype as FBSYMBOL ptr, _
-		byval mode as FB_PARAMMODE = 0, _
-		byref matches as integer = 0, _
-		byref wrnmsg as FB_WARNINGMSG = 0 _
+		byval mode as FB_PARAMMODE, _
+		byref matches as integer, _
+		byref wrnmsg as FB_WARNINGMSG _
 	) as integer
 
 	dim ret as integer = any
@@ -2953,7 +2943,7 @@ function symbCheckConstAssign _
 
 	if( ret ) then
 		'' both types function pointer?
-		if( ( typeGetDtOnly( ldType ) = FB_DATATYPE_FUNCTION ) and ( typeGetDtOnly( rdType ) = FB_DATATYPE_FUNCTION ) ) then
+		if( ( typeGetDtOnly( ldType ) = FB_DATATYPE_FUNCTION ) andalso ( typeGetDtOnly( rdType ) = FB_DATATYPE_FUNCTION ) ) then
 			ret and= hSymbCheckConstAssignFuncPtr( lsubtype, rsubtype, wrnmsg )
 		end if
 	end if
@@ -2995,6 +2985,8 @@ sub symbForEachGlobal _
 		byval callback as sub( byval as FBSYMBOL ptr ) _
 	)
 
+	assert( callback <> NULL )
+	if( callback = NULL ) then exit sub
 	hForEachGlobal( symbGetGlobalTbHead( ), symclass, callback )
 
 end sub
@@ -3003,12 +2995,12 @@ private function hGetNamespacePrefix( byval sym as FBSYMBOL ptr ) as string
 	dim as FBSYMBOL ptr ns = any
 	dim as string s
 
-	if( symbGetHashtb( sym ) = NULL ) then
+	if( (sym = NULL) orelse (symbGetHashtb( sym ) = NULL) ) then
 		return "<no hash tb>"
 	end if
 
 	ns = symbGetNamespace( sym )
-	while( ns <> @symbGetGlobalNamespc( ) )
+	while( (ns <> NULL) andalso (ns <> @symbGetGlobalNamespc( )) )
 		s = *symbGetName( ns ) + "." + s
 
 		if( symbGetHashtb( ns ) = NULL ) then
@@ -3018,7 +3010,7 @@ private function hGetNamespacePrefix( byval sym as FBSYMBOL ptr ) as string
 		ns = symbGetNamespace( ns )
 	wend
 
-	function = s
+	return s
 end function
 
 #if (__FB_DEBUG__ <> 0) orelse defined(__GAS64_DEBUG__)
@@ -3586,14 +3578,14 @@ sub symbDumpLookup( byval id as zstring ptr )
 	dim as uinteger index = hashHash( id )
 	dim as FBHASHTB ptr hashtb = any
 	hashtb = symb.hashlist.tail
-	do
+	do while( hashtb <> NULL )
 		dim as FBSYMBOL ptr sym = hashLookupEx( @hashtb->tb, id, index )
 		while( sym )
 			print symbDumpToStr( sym )
 			sym = sym->hash.next
 		wend
 		hashtb = hashtb->prev
-	loop while( hashtb <> NULL )
+	loop
 
 	dim as FBSYMCHAIN ptr imp_chain = hashLookupEx( @symb.imphashtb, id, index )
 	symbDumpChain( imp_chain )

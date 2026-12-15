@@ -177,7 +177,7 @@ function cOperatorNew( ) as ASTNODE ptr
 				errReport( FB_ERRMSG_EXPLICITCTORCALLINVECTOR, TRUE )
 			else
 				initexpr = cCtorCall( subtype )
-				if( (initexpr <> NULL) and astIsCALLCTOR(initexpr) ) then
+				if( (initexpr <> NULL) andalso astIsCALLCTOR(initexpr) ) then
 					fbSemanticModelExportImplicitCall(subtype, astGetSymbol(initexpr->l), _
 						"new-constructor", semantic_site)
 				end if
@@ -191,7 +191,7 @@ function cOperatorNew( ) as ASTNODE ptr
 				'' only if not a vector
 				if( op <> AST_OP_NEW_VEC ) then
 					initexpr = cCtorCall( subtype )
-					if( (initexpr <> NULL) and astIsCALLCTOR(initexpr) ) then
+					if( (initexpr <> NULL) andalso astIsCALLCTOR(initexpr) ) then
 						fbSemanticModelExportImplicitCall(subtype, astGetSymbol(initexpr->l), _
 							"new-constructor", semantic_site)
 					end if

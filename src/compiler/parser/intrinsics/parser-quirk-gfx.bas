@@ -145,7 +145,7 @@ private function hNidxArray2ArrayAccess( byval nidxarray as ASTNODE ptr ) as AST
 					FB_DATATYPE_UINT ) )
 	end if
 
-	function = astNewIDX( varexpr, idxexpr  )
+	return astNewIDX( varexpr, idxexpr  )
 end function
 
 private function hMaybeArrayAccess2Ptr _
@@ -268,10 +268,10 @@ private function hFbImageExpr _
 
 	expr = cExpressionWithNIDXARRAY( TRUE )
 	if( expr = NULL ) then
-		exit function
+		return NULL
 	end if
 
-	function = hCheckFbImageExpr( expr, allow_const, pdescexpr )
+	return hCheckFbImageExpr( expr, allow_const, pdescexpr )
 end function
 
 '' [Expr ','] '('
@@ -281,18 +281,18 @@ private function hFbImageExprInFrontOfCoord( byval allow_const as integer ) as A
 	'' '('? Assume it's the (x, y) coordinate syntax, instead of an FB.IMAGE
 	'' expression in parentheses.
 	if( lexGetToken( ) = CHAR_LPRNT ) then
-		exit function
+		return NULL
 	end if
 
 	expr = hFbImageExpr( allow_const )
 	if( expr = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' ','
 	hMatchCOMMA( )
 
-	function = expr
+	return expr
 end function
 
 '':::::WriteConsoleOutputAttribute
@@ -789,8 +789,6 @@ end function
 function cGfxDraw as integer
 	dim as ASTNODE ptr expr1, expr2
 
-	function = FALSE
-
 	'' DRAW STRING?
 	if( hMatch( FB_TK_STRING, LEXCHECK_POST_SUFFIX ) ) then
 		return cGfxDrawString( )
@@ -800,7 +798,7 @@ function cGfxDraw as integer
 	expr1 = cExpressionWithNIDXARRAY( TRUE )
 	if( expr1 = NULL ) then
 		errReport( FB_ERRMSG_EXPECTEDEXPRESSION )
-		exit function
+		return FALSE
 	end if
 
 	'' ','? (have 2nd expression?)
@@ -814,13 +812,13 @@ function cGfxDraw as integer
 		'' 1st was the string expression, disallow NIDXARRAYs
 		if( astIsNIDXARRAY( expr1 ) ) then
 			errReport( FB_ERRMSG_EXPECTEDINDEX, TRUE )
-			exit function
+			return FALSE
 		end if
 		expr2 = expr1
 		expr1 = NULL
 	end if
 
-	function = rtlGfxDraw( expr1, expr2 )
+	return rtlGfxDraw( expr1, expr2 )
 end function
 
 '':::::
@@ -1162,8 +1160,6 @@ end function
 ''
 function cGfxScreen( byval isqb as integer ) as integer
 
-	function = FALSE
-
 	if( isqb = FALSE ) then
 		'' Expr?
 		dim as ASTNODE ptr mexpr = cExpression( )
@@ -1197,7 +1193,7 @@ function cGfxScreen( byval isqb as integer ) as integer
 			rexpr = cExpression( )
 		end if
 
-		function = rtlGfxScreenSet( mexpr, dexpr, pexpr, fexpr, rexpr )
+		return rtlGfxScreenSet( mexpr, dexpr, pexpr, fexpr, rexpr )
 
 	else
 		'' mode?
@@ -1225,9 +1221,9 @@ function cGfxScreen( byval isqb as integer ) as integer
 		end if
 
 		if( mode = NULL ) then
-			function = rtlPageSet( active, visible, FALSE ) <> NULL
+			return rtlPageSet( active, visible, FALSE ) <> NULL
 		else
-			function = rtlGfxScreenSetQB( mode, active, visible )
+			return rtlGfxScreenSetQB( mode, active, visible )
 		end if
 	end if
 
@@ -1309,7 +1305,7 @@ end function
 #macro CHECK_CODEMASK( )
 	if( cCompStmtIsAllowed( FB_CMPSTMT_MASK_CODE ) = FALSE ) then
 		hSkipStmt( )
-		exit function
+		return FALSE
 	end if
 #endmacro
 
@@ -1407,7 +1403,7 @@ function cGfxStmt _
 	end select
 
 	fbSemanticModelIntrinsicEnd(semantic_dispatch, "statement", semantic_route, tk, res)
-	function = res
+	return res
 
 end function
 

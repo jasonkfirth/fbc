@@ -13,6 +13,7 @@
 ''     - draw left and right stick positions
 ''     - draw trigger pressure bars
 ''     - highlight the currently pressed buttons
+''     - show the browser's GETJOYSTICK readings alongside the pad layout
 ''
 '' This file intentionally does NOT contain:
 ''
@@ -30,6 +31,10 @@ declare sub draw_button( byval x as integer, byval y as integer, byval label as 
 dim state as XPAD_EXAMPLE_STATE
 dim as integer pad = 0
 dim as integer done
+#ifdef __FB_JS__
+dim as integer joy_buttons, joy_result
+dim joy_axis(0 to 7) as single
+#endif
 
 if screenres( 800, 480, 32 ) <> 0 then
 	print "Unable to open a graphics screen."
@@ -43,6 +48,11 @@ do
 	if multikey( SC_4 ) then pad = 3
 
 	xpad_poll pad, state
+#ifdef __FB_JS__
+	'' A flight stick may expose controls outside the standard gamepad layout.
+	joy_result = getjoystick( pad, joy_buttons, joy_axis(0), joy_axis(1), _
+		joy_axis(2), joy_axis(3), joy_axis(4), joy_axis(5), joy_axis(6), joy_axis(7) )
+#endif
 
 	screenlock
 	cls
@@ -74,9 +84,29 @@ do
 		draw string ( 70, 118 ), "D-pad: " + xpad_dpad_name( state.dpad ), rgb( 220, 220, 220 )
 		draw string ( 70, 138 ), "Buttons: " + xpad_button_list( state.buttons ), rgb( 220, 220, 220 )
 	else
+#ifdef __FB_JS__
+		draw string ( 24, 112 ), "Focus this page and press a controller button to make the pad visible.", rgb( 255, 220, 90 )
+#else
 		draw string ( 24, 112 ), "Connect an Xbox-style controller or select another pad.", rgb( 255, 220, 90 )
+#endif
 		draw string ( 24, 132 ), "GETXPAD keeps missing, connected, and previously disconnected states separate.", rgb( 180, 180, 180 )
 	end if
+
+#ifdef __FB_JS__
+	if joy_result = 0 then
+		dim as string reading
+		draw string ( 24, 416 ), "GETJOYSTICK axes:", rgb( 220, 220, 220 )
+		for i as integer = 0 to ubound( joy_axis )
+			if joy_axis(i) < -1.0 then
+				reading = "   --"
+			else
+				reading = xpad_axis_text( joy_axis(i) )
+			end if
+			draw string ( csng( 184 + i * 64 ), 416 ), reading, rgb( 220, 220, 220 )
+		next
+		draw string ( 24, 436 ), "Button mask: &h" + hex( cuint( joy_buttons ), 8 ), rgb( 220, 220, 220 )
+	end if
+#endif
 
 	screenunlock
 

@@ -38,8 +38,20 @@ def payload(fields, number, unescape, absent=False):
 
 def validate_evaluations(model, number, unescape):
     events, scopes, summaries, states = {}, {}, {}, {}
-    for row in model.records["K"]:
-        if not row[3].startswith(PREFIX):
+    active_module = None
+    model.evaluation_expression_owners = {}
+    # Keep E records in wire order. A macro argument can be evaluated
+    # before the parser has opened its first language statement.
+    for row in model.rows:
+        if row[0] == "E" and active_module is not None and row[2] == "0":
+            identity = int(row[1])
+            stack = states[active_module]["stack"]
+            if (stack and stack[-1]["buffer_event"] is not None
+                    and stack[-1]["begin"][4:6] == ["constant-expression", "0"]
+                    and ("expression", identity) not in model.statement_owners
+                    and model.origins.get(("expression", identity)) == int(stack[-1]["begin"][7])):
+                model.evaluation_expression_owners[active_module, identity] = stack[-1]["id"]
+        if row[0] != "K" or not row[3].startswith(PREFIX):
             continue
         module = scalar(row[2], number, 1)
         if row[1] != "module" or model.bindings_only or model.capabilities.get(module, {}).get(FEATURE) != "available":
@@ -149,6 +161,7 @@ def validate_evaluations(model, number, unescape):
                 state["pending"] = scope
             state["ends"] += 1
         stream.append(fields)
+        active_module = module if state["stack"] else None
     for module, capabilities in model.capabilities.items():
         if capabilities.get(BUFFER_FEATURE) == "available" and capabilities.get(FEATURE) != "available":
             raise ValueError("Evaluation buffers lack their evaluation context capability")

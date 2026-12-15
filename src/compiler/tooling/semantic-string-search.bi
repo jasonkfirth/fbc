@@ -1,5 +1,8 @@
 '' Project: FreeBASIC compiler semantic observations
 '' File: tooling/semantic-string-search.bi
+'' Module state counts searches before lowering. The closing count covers all
+'' procedures in the current translation.
+'' Private implementation include for semantic-model.bas.
 '' Purpose: Preserve original operands and ownership for native string searches.
 '' Responsibilities: Record typed INSTR/INSTRREV inputs and per-module counts.
 '' This file intentionally does NOT infer patterns or change runtime evaluation.
@@ -22,8 +25,8 @@ sub fbSemanticModelStringSearch(byval result as ASTNODE ptr, byref kind as const
 
 	dim as longint statement = fbSemanticModelCurrentStatement()
 	dim as longint sourceid = fbSemanticModelCurrentSource()
-	if( (haystack <= 0) or (pattern <= 0) or (start_at < 0) or _
-	    (statement <= 0) or (sourceid <= 0) or (semantic_string_search_count >= 1000000) ) then
+	if( (haystack <= 0) orelse (pattern <= 0) orelse (start_at < 0) orelse _
+	    (statement <= 0) orelse (sourceid <= 0) orelse (semantic_string_search_count >= 1000000) ) then
 		fbSemanticModelFailAt("original string search operands are unavailable")
 		exit sub
 	end if
@@ -36,8 +39,8 @@ sub fbSemanticModelStringSearch(byval result as ASTNODE ptr, byref kind as const
 	dim as longint expressionid = fbSemanticModelOriginalExpression(result, first, nonphysical_start, _
 		last, lexGetNonphysicalTokenCount())
 	dim as longint owner = fbSemanticModelSymbolId(@symbGetGlobalNamespc())
-	if( (expressionid <= haystack) or (expressionid <= pattern) or _
-	    (expressionid <= start_at) or (owner <= 0) ) then
+	if( (expressionid <= haystack) orelse (expressionid <= pattern) orelse _
+	    (expressionid <= start_at) orelse (owner <= 0) ) then
 		fbSemanticModelFailAt("completed string search identity is unavailable")
 		exit sub
 	end if

@@ -169,7 +169,8 @@ declare sub _flush _
 	)
 
 
-'' globals
+'' The TAC backend owns the instruction and virtual register lists.
+'' The emitter owns the register classes borrowed between _init and _end.
 	dim shared ctx as IRTAC_CTX
 
 	dim shared regTB(0 to EMIT_REGCLASSES-1) as REGCLASS ptr
@@ -247,49 +248,45 @@ private sub hLoadIDX( byval vreg as IRVREG ptr )
 		exit sub
 	end if
 
-	regTB(FB_DATACLASS_INTEGER)->ensure( regTB(FB_DATACLASS_INTEGER), vi, NULL, typeGetSize( FB_DATATYPE_INTEGER ) )
+	regTB(FB_DATACLASS_INTEGER)->ensure( *regTB(FB_DATACLASS_INTEGER), vi, NULL, typeGetSize( FB_DATATYPE_INTEGER ) )
 end sub
 
 '':::::
 '' Datatype is required; omit class or kind outputs when they are not consumed.
-#macro hGetVREG( vreg, dt, dc, t )
-	if( vreg <> NULL ) then
-#if __FB_ARG_COUNT__(t) > 0
-		t = vreg->typ
-#endif
+private sub hGetVREG _
+	( _
+		byval vreg as IRVREG ptr, _
+		byref dtype as integer, _
+		byref dclass as integer = INVALID, _
+		byref vtype as integer = INVALID _
+	)
 
-		dt = typeGet( vreg->dtype )
-		if( dt = FB_DATATYPE_POINTER ) then
-			dt = FB_DATATYPE_UINT
-		end if
-
-#if __FB_ARG_COUNT__(dc) > 0
-		dc = symbGetDatatypeInfo(dt).class
-#else
-		symbGetDatatypeInfo(dt)
-#endif
-
-	else
-#if __FB_ARG_COUNT__(t) > 0
-		t  = INVALID
-#endif
-		dt = FB_DATATYPE_INVALID
-#if __FB_ARG_COUNT__(dc) > 0
-		dc = INVALID
-#endif
+	if( vreg = NULL ) then
+		dtype = FB_DATATYPE_INVALID
+		dclass = INVALID
+		vtype = INVALID
+		exit sub
 	end if
-#endmacro
+
+	vtype = vreg->typ
+	dtype = typeGet( vreg->dtype )
+	'' The 32-bit register allocator treats addresses as unsigned
+	'' integers. Validate the normalized table index even for callers
+	'' interested only in dtype.
+	if( dtype = FB_DATATYPE_POINTER ) then dtype = FB_DATATYPE_UINT
+	dclass = symbGetDatatypeInfo( dtype ).class
+end sub
 
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
 '' Add the IRTACVREG to the IRVREG's list
-private sub hRelink( byval vreg as IRVREG ptr, byval tvreg as IRTACVREG ptr )
-	if( vreg->tacvhead = NULL ) then
-		vreg->tacvhead = tvreg
+private sub hRelink( byref vreg as IRVREG, byval tvreg as IRTACVREG ptr )
+	if( vreg.tacvhead = NULL ) then
+		vreg.tacvhead = tvreg
 	else
-		vreg->tacvtail->next = tvreg
+		vreg.tacvtail->next = tvreg
 	end if
-	vreg->tacvtail = tvreg
+	vreg.tacvtail = tvreg
 end sub
 
 '' Setup an IRTAC's vr, v1 or v2 fields for the given IRVREG and its idx/aux
@@ -299,14 +296,14 @@ end sub
 	t->v.reg.next = NULL
 
 	if( v <> NULL ) then
-		hRelink( v, @t->v.reg )
+		hRelink( *v, @t->v.reg )
 		v->taclast = t
 
 		if( v->vidx <> NULL ) then
 			t->v.idx.vreg = v->vidx
 			t->v.idx.parent = v
 			t->v.idx.next = NULL
-			hRelink( v->vidx, @t->v.idx )
+			hRelink( *v->vidx, @t->v.idx )
 			v->vidx->taclast = t
 		end if
 
@@ -314,7 +311,7 @@ end sub
 			t->v.aux.vreg = v->vaux
 			t->v.aux.parent = v
 			t->v.aux.next = NULL
-			hRelink( v->vaux, @t->v.aux )
+			hRelink( *v->vaux, @t->v.aux )
 			v->vaux->taclast = t
 		end if
 	end if
@@ -468,7 +465,7 @@ private sub _emitProcBegin _
 
 	'' clear regs so they aren't different from one proc to another
 	for class_ = 0 to EMIT_REGCLASSES-1
-		regTB(class_)->Clear( regTB(class_) )
+		regTB(class_)->Clear( *regTB(class_) )
 	next
 
 	emitProcHeader( proc, initlabel )
@@ -536,6 +533,10 @@ private sub _emitUop _
 end sub
 
 private sub _emitConvert( byval v1 as IRVREG ptr, byval v2 as IRVREG ptr )
+	if( (v1 = NULL) orelse (v2 = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	select case( typeGetClass( v1->dtype ) )
 	case FB_DATACLASS_INTEGER
 		if( typeGetDtAndPtrOnly( v1->dtype ) = FB_DATATYPE_BOOLEAN ) then
@@ -606,6 +607,10 @@ private sub _emitPushArg _
 
 	'' passing argument in register?
 	if( lreg <> NULL ) then
+		if( (param = NULL) orelse (vr = NULL) ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			exit sub
+		end if
 		dim as integer vr_dclass = any, vr_dtype = any, vr_typ = any
 		dim as integer reg1 = INVALID
 
@@ -617,7 +622,7 @@ private sub _emitPushArg _
 			if( irIsREG( vr ) ) then
 				lreg->dtype = vr->dtype
 			end if
-			regTB(vr_dclass)->ensure( regTB(vr_dclass), lreg, NULL, typeGetSize( vr_dtype ) )
+			regTB(vr_dclass)->ensure( *regTB(vr_dclass), lreg, NULL, typeGetSize( vr_dtype ) )
 
 			'' Even if the argument is to be passed in register, still use the AST_OP_PUSH operation:
 			'' The proper register will get allocated when we flush the argument stack
@@ -1015,13 +1020,15 @@ private function _allocVrImm _
 	vr = hNewVR( dtype, subtype, IR_VREGTYPE_IMM )
 
 	if( ISLONGINT( dtype ) ) then
+		const DWORD_BITS = 32
+		const DWORD_MASK = &hFFFFFFFFLL
 		'' Only the low 32bits go in the main vreg
-		vr->value.i = value and &hFFFFFFFFll
+		vr->value.i = value and DWORD_MASK
 
 		'' The aux vreg takes the high 32bits
 		'' (doing cunsg() to get an unsigned shr, no sign extension)
 		vr->vaux = hNewVR( FB_DATATYPE_INTEGER, NULL, IR_VREGTYPE_IMM )
-		vr->vaux->value.i = cunsg( value ) shr 32
+		vr->vaux->value.i = cunsg( value ) shr DWORD_BITS
 	else
 		vr->value.i = value
 	end if
@@ -1198,10 +1205,10 @@ sub hDumpFreeIntRegs( )
 	DZstrZero( used )
 
 	'' For each register in the integer class
-	reg = regTB(FB_DATACLASS_INTEGER)->getFirst( regTB(FB_DATACLASS_INTEGER) )
+	reg = regTB(FB_DATACLASS_INTEGER)->getFirst( *regTB(FB_DATACLASS_INTEGER) )
 	while( reg <> INVALID )
 
-		if( regTB(FB_DATACLASS_INTEGER)->isFree( regTB(FB_DATACLASS_INTEGER), reg ) ) then
+		if( regTB(FB_DATACLASS_INTEGER)->isFree( *regTB(FB_DATACLASS_INTEGER), reg ) ) then
 			if( free.len > 0 ) then DZstrConcatAssign( free, ", " )
 			DZstrConcatAssign( free, emitDumpRegName( FB_DATATYPE_INTEGER, reg ) )
 		else
@@ -1209,7 +1216,7 @@ sub hDumpFreeIntRegs( )
 			DZstrConcatAssign( used, emitDumpRegName( FB_DATATYPE_INTEGER, reg ) )
 		end if
 
-		reg = regTB(FB_DATACLASS_INTEGER)->getNext( regTB(FB_DATACLASS_INTEGER), reg )
+		reg = regTB(FB_DATACLASS_INTEGER)->getNext( *regTB(FB_DATACLASS_INTEGER), reg )
 	wend
 
 	if( used.data <> NULL ) then usedtext = *used.data
@@ -1316,9 +1323,17 @@ private sub hRename _
 
 	dim as IRTACVREG ptr t = any
 
+	if( (vold = NULL) orelse (vnew = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	'' reassign tac table vregs
 	'' (assuming res, v1 and v2 will never point to the same vreg!)
 	t = vold->tacvhead
+	if( t = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	do
 		'' if it's an index or auxiliary vreg, update parent
 		if( t->parent ) then
@@ -1342,7 +1357,7 @@ end sub
 '':::::
 private sub hReuse _
 	( _
-		byval t as IRTAC ptr _
+		byref t as IRTAC _
 	)
 
 	dim as IRVREG ptr v1 = any, v2 = any, vr = any
@@ -1351,14 +1366,17 @@ private sub hReuse _
 	dim as integer vr_dtype = any
 	dim as integer op = any
 
-	op = t->op
-	v1 = t->v1.reg.vreg
-	v2 = t->v2.reg.vreg
-	vr = t->vr.reg.vreg
+	op = t.op
+	v1 = t.v1.reg.vreg
+	v2 = t.v2.reg.vreg
+	vr = t.vr.reg.vreg
 
-	hGetVREG( v1, v1_dtype, v1_dclass,  )
+	'' Only operations with a result and a source can reuse a register.
+	if( (vr = NULL) orelse (v1 = NULL) ) then exit sub
+
+	hGetVREG( v1, v1_dtype, v1_dclass )
 	hGetVREG( v2, v2_dtype, v2_dclass, v2_typ )
-	hGetVREG( vr, vr_dtype, ,  )
+	hGetVREG( vr, vr_dtype )
 
 	'' Allow operand reg to be re-used as result reg (to avoid allocating yet another reg)
 	'' but only if the dtype is similar (same size, same signedness),
@@ -1377,7 +1395,7 @@ private sub hReuse _
 	case AST_NODECLASS_BOP, AST_NODECLASS_COMP
 		dim as integer v1rename = any, v2rename = any
 
-		if( vr = NULL ) then
+		if( v2 = NULL ) then
 			exit sub
 		end if
 
@@ -1418,7 +1436,7 @@ private sub hReuse _
 			hRename( vr, v1 )
 
 		elseif( v2rename ) then
-			swap t->v1, t->v2
+			swap t.v1, t.v2
 
 			hRename( vr, v2 )
 		end if
@@ -1438,10 +1456,14 @@ private sub _flush static
 	end if
 
 	t = flistGetHead( @ctx.tacTB )
+	if( t = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	do
 		ctx.tacidx = t
 
-		hReuse( t )
+		hReuse( *t )
 
 		op = t->op
 		v1 = t->v1.reg.vreg
@@ -1556,20 +1578,20 @@ private sub hFreePreservedRegs( ) static
 	for class_ = 0 to EMIT_REGCLASSES-1
 
 		'' for each register on that class
-		reg = regTB(class_)->getFirst( regTB(class_) )
+		reg = regTB(class_)->getFirst( *regTB(class_) )
 		do until( reg = INVALID )
 			'' if not free
-			if( regTB(class_)->isFree( regTB(class_), reg ) = FALSE ) then
+			if( regTB(class_)->isFree( *regTB(class_), reg ) = FALSE ) then
 
 				assert( emitIsRegPreserved( class_, reg ) )
 
 				'' free reg
-				regTB(class_)->free( regTB(class_), reg )
+				regTB(class_)->free( *regTB(class_), reg )
 
 			end if
 
 			'' next reg
-			reg = regTB(class_)->getNext( regTB(class_), reg )
+			reg = regTB(class_)->getNext( *regTB(class_), reg )
 		loop
 
 	next
@@ -1596,7 +1618,7 @@ private function hPreserveReg( byval vr as IRVREG ptr ) as integer
 		return TRUE
 	end if
 
-	hGetVREG( vr, vr_dtype, vr_dclass,  )
+	hGetVREG( vr, vr_dtype, vr_dclass )
 
 	assert( irIsREG( vr ) )
 	origvreg = *vr
@@ -1623,7 +1645,7 @@ private function hPreserveReg( byval vr as IRVREG ptr ) as integer
 			'' None free, need to spill
 			return FALSE
 		end if
-		vr->reg = regTB(vr_dclass)->allocateReg( regTB(vr_dclass), freg1, vr, NULL )
+		vr->reg = regTB(vr_dclass)->allocateReg( *regTB(vr_dclass), freg1, vr, NULL )
 	end if
 
 	if( preserved2 = FALSE ) then
@@ -1635,12 +1657,12 @@ private function hPreserveReg( byval vr as IRVREG ptr ) as integer
 			'' None free, need to spill
 			if( preserved1 = FALSE ) then
 				'' Restore vr to its old reg
-				regTB(vr_dclass)->free( regTB(vr_dclass), vr->reg )
+				regTB(vr_dclass)->free( *regTB(vr_dclass), vr->reg )
 				vr->reg = origvreg.reg
 			end if
 			return FALSE
 		end if
-		vr->vaux->reg = regTB(FB_DATACLASS_INTEGER)->allocateReg( regTB(FB_DATACLASS_INTEGER), freg2, vr->vaux, vr )
+		vr->vaux->reg = regTB(FB_DATACLASS_INTEGER)->allocateReg( *regTB(FB_DATACLASS_INTEGER), freg2, vr->vaux, vr )
 	end if
 
 	if( (not preserved1) and (not preserved2) ) then
@@ -1669,13 +1691,13 @@ private function hPreserveReg( byval vr as IRVREG ptr ) as integer
 
 	'' Free the original register(s)
 	if( preserved1 = FALSE ) then
-		regTB(vr_dclass)->free( regTB(vr_dclass), origvreg.reg )
+		regTB(vr_dclass)->free( *regTB(vr_dclass), origvreg.reg )
 	end if
 	if( preserved2 = FALSE ) then
-		regTB(FB_DATACLASS_INTEGER)->free( regTB(FB_DATACLASS_INTEGER), origvaux.reg )
+		regTB(FB_DATACLASS_INTEGER)->free( *regTB(FB_DATACLASS_INTEGER), origvaux.reg )
 	end if
 
-	function = TRUE
+	return TRUE
 end function
 
 private sub hPreserveRegs( byval ptrvreg as IRVREG ptr = NULL )
@@ -1706,24 +1728,21 @@ private sub hPreserveRegs( byval ptrvreg as IRVREG ptr = NULL )
 		end if
 
 		'' for each register on that class
-		reg = regTB(class_)->getFirst( regTB(class_) )
+		reg = regTB(class_)->getFirst( *regTB(class_) )
 		do until( reg = INVALID )
 			'' if not free
-			if( (regTB(class_)->isFree( regTB(class_), reg ) = FALSE) and _
+			if( (regTB(class_)->isFree( *regTB(class_), reg ) = FALSE) andalso _
 				(reg <> npreg) ) then
 
 				'' get the attached vreg
-				vr = regTB(class_)->getVreg( regTB(class_), reg, vauxparent )
+				vr = regTB(class_)->getVreg( *regTB(class_), reg, vauxparent )
 
 				'' If this is a LONGINT vreg's vaux, use the main vreg instead.
 				'' This way we ensure that we'll always check both the main and
 				'' aux vregs, no matter which one is found first in this loop.
 				if( vauxparent ) then
-					if( vauxparent->vaux = vr ) then
-						vr = vauxparent
-					else
-						assert( vauxparent->vaux = vr )
-					end if
+					assert( vauxparent->vaux = vr )
+					if( vauxparent->vaux = vr ) then vr = vauxparent
 				end if
 
 				if( vr ) then
@@ -1736,12 +1755,12 @@ private sub hPreserveRegs( byval ptrvreg as IRVREG ptr = NULL )
 					end if
 				else
 					'' No IR value owns this reserved allocator entry.
-					regTB(class_)->free( regTB(class_), reg )
+					regTB(class_)->free( *regTB(class_), reg )
 				end if
 			end if
 
 			'' next reg
-			reg = regTB(class_)->getNext( regTB(class_), reg )
+			reg = regTB(class_)->getNext( *regTB(class_), reg )
 		loop
 	next
 
@@ -1752,32 +1771,57 @@ private sub hLoadPointer( byval v1 as IRVREG ptr )
 	hGetVREG( v1, dtype, dclass, vtype )
 	hLoadIDX( v1 )
 	if( vtype = IR_VREGTYPE_REG ) then
-		regTB(dclass)->ensure( regTB(dclass), v1, NULL, typeGetSize( dtype ) )
+		regTB(dclass)->ensure( *regTB(dclass), v1, NULL, typeGetSize( dtype ) )
 	end if
 end sub
 
-private sub hLoadResult( byval proc as FBSYMBOL ptr, byval vr as IRVREG ptr )
-	dim as integer dtype = any, dclass = any, reg1 = any, reg2 = any
-	dim as IRVREG ptr va = any
+'' A call produces its value in the same registers that LOADRES must
+'' populate before returning. The emitter chooses both halves of the pair.
+'' Check them before updating either virtual register.
+private function hReserveResultRegs _
+	( _
+		byval vr as IRVREG ptr, _
+		byval dtype as integer, _
+		byval dclass as integer, _
+		byval current_reg as integer = INVALID _
+	) as integer
 
-	'' Load result, if any (fb allows function calls w/o saving the result)
-	if( vr ) then
-		hGetVREG( vr, dtype, dclass,  )
-		emitGetResultReg( dtype, dclass, reg1, reg2 )
+	dim as integer primary = INVALID, highword = INVALID
+	emitGetResultReg( dtype, dclass, primary, highword )
+	if( (primary <> INVALID) andalso (primary = current_reg) ) then return FALSE
+	if( (primary = INVALID) orelse (vr = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return FALSE
+	end if
 
-		if( ISLONGINT( dtype ) ) then
-			va = vr->vaux
-			va->reg = regTB(dclass)->allocateReg( regTB(dclass), reg2, va, vr )
-			va->typ = IR_VREGTYPE_REG
+	if( ISLONGINT( dtype ) ) then
+		dim as IRVREG ptr va = vr->vaux
+		if( (va = NULL) orelse (highword = INVALID) ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			return FALSE
 		end if
+		va->reg = regTB(dclass)->allocateReg( *regTB(dclass), highword, va, vr )
+		va->typ = IR_VREGTYPE_REG
+	end if
+	vr->reg = regTB(dclass)->allocateReg( *regTB(dclass), primary, vr, NULL )
+	vr->typ = IR_VREGTYPE_REG
+	return TRUE
+end function
 
-		vr->reg = regTB(dclass)->allocateReg( regTB(dclass), reg1, vr, NULL )
-		vr->typ = IR_VREGTYPE_REG
-
+private sub hLoadResult( byval proc as FBSYMBOL ptr, byval vr as IRVREG ptr )
+	'' Load result, if any (fb allows function calls w/o saving the result)
+	if( vr <> NULL ) then
+		dim as integer dtype, dclass
+		hGetVREG( vr, dtype, dclass )
+		if( hReserveResultRegs( vr, dtype, dclass ) = FALSE ) then exit sub
 		hFreeREG( vr )
 	else
 		'' Integer function results in EAX[:EDX] or float results in xmm0 can just be ignored,
 		'' but float results in st(0) must be popped from the FPU stack.
+		if( proc = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			exit sub
+		end if
 		if( (typeGetClass( symbGetProcRealType( proc ) ) = FB_DATACLASS_FPOINT) and _
 		    (proc->proc.returnMethod <> FB_RETURN_SSE) ) then
 			emitPOPST0( )
@@ -1879,10 +1923,10 @@ private sub hFlushSTACK _
 		'' handle longint
 		if( ISLONGINT( v1_dtype ) ) then
 			va = v1->vaux
-			regTB(v1_dclass)->ensure( regTB(v1_dclass), va, v1, typeGetSize( FB_DATATYPE_INTEGER ) )
+			regTB(v1_dclass)->ensure( *regTB(v1_dclass), va, v1, typeGetSize( FB_DATATYPE_INTEGER ) )
 			v1_dtype = FB_DATATYPE_INTEGER
 		end if
-		regTB(v1_dclass)->ensure( regTB(v1_dclass), v1, NULL, typeGetSize( v1_dtype ) )
+		regTB(v1_dclass)->ensure( *regTB(v1_dclass), v1, NULL, typeGetSize( v1_dtype ) )
 	end if
 
 	''
@@ -1917,11 +1961,15 @@ private sub hFlushUOP _
 	dim as IRVREG ptr va
 
 	dim as integer v1vector
+	if( v1 = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	v1vector = v1->vector
 
 	''
-	hGetVREG( v1, v1_dtype, v1_dclass,  )
-	hGetVREG( vr, vr_dtype, vr_dclass,  )
+	hGetVREG( v1, v1_dtype, v1_dclass )
+	hGetVREG( vr, vr_dtype, vr_dclass )
 
 	hLoadIDX( v1 )
 	hLoadIDX( vr )
@@ -1932,10 +1980,10 @@ private sub hFlushUOP _
 			'' handle longint
 			if( ISLONGINT( vr_dtype ) ) then
 				va = vr->vaux
-				regTB(vr_dclass)->ensure( regTB(vr_dclass), va, vr, typeGetSize( FB_DATATYPE_INTEGER ) )
+				regTB(vr_dclass)->ensure( *regTB(vr_dclass), va, vr, typeGetSize( FB_DATATYPE_INTEGER ) )
 				vr_dtype = FB_DATATYPE_INTEGER
 			end if
-			regTB(vr_dclass)->ensure( regTB(vr_dclass), vr, NULL, typeGetSize( vr_dtype ) )
+			regTB(vr_dclass)->ensure( *regTB(vr_dclass), vr, NULL, typeGetSize( vr_dtype ) )
 		end if
 	end if
 
@@ -1944,7 +1992,7 @@ private sub hFlushUOP _
 		'' handle longint
 		if( ISLONGINT( v1_dtype ) ) then
 			va = v1->vaux
-			regTB(v1_dclass)->ensure( regTB(v1_dclass), va, v1, typeGetSize( FB_DATATYPE_INTEGER ) )
+			regTB(v1_dclass)->ensure( *regTB(v1_dclass), va, v1, typeGetSize( FB_DATATYPE_INTEGER ) )
 			v1_dtype = FB_DATATYPE_INTEGER
 		end if
 
@@ -1953,7 +2001,7 @@ private sub hFlushUOP _
 			v1->vector = 0
 		end if
 
-		regTB(v1_dclass)->ensure( regTB(v1_dclass), v1, NULL, typeGetSize( v1_dtype ) )
+		regTB(v1_dclass)->ensure( *regTB(v1_dclass), v1, NULL, typeGetSize( v1_dtype ) )
 
 		if( op = AST_OP_SWZ_REPEAT ) then
 			v1->vector = v1vector
@@ -2040,9 +2088,13 @@ private sub hFlushBOP _
 	dim as IRVREG ptr va
 
 	''
-	hGetVREG( v1, v1_dtype, v1_dclass,  )
+	if( (v1 = NULL) orelse (v2 = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	hGetVREG( v1, v1_dtype, v1_dclass )
 	hGetVREG( v2, v2_dtype, v2_dclass, v2_typ )
-	hGetVREG( vr, vr_dtype, vr_dclass,  )
+	hGetVREG( vr, vr_dtype, vr_dclass )
 
 	hLoadIDX( v1 )
 	hLoadIDX( v2 )
@@ -2054,30 +2106,30 @@ private sub hFlushBOP _
 			'' handle longint
 			if( ISLONGINT( v2_dtype ) ) then
 				va = v2->vaux
-				regTB(v2_dclass)->ensure( regTB(v2_dclass), va, v2, typeGetSize( FB_DATATYPE_INTEGER ) )
+				regTB(v2_dclass)->ensure( *regTB(v2_dclass), va, v2, typeGetSize( FB_DATATYPE_INTEGER ) )
 				v2_dtype = FB_DATATYPE_INTEGER
 			end if
-			regTB(v2_dclass)->ensure( regTB(v2_dclass), v2, NULL, typeGetSize( v2_dtype ) )
+			regTB(v2_dclass)->ensure( *regTB(v2_dclass), v2, NULL, typeGetSize( v2_dtype ) )
 		end if
 	else
 		if( v2_typ = IR_VREGTYPE_REG ) then         '' x86 assumption
 			'' handle longint
 			if( ISLONGINT( v2_dtype ) ) then
 				va = v2->vaux
-				regTB(v2_dclass)->ensure( regTB(v2_dclass), va, v2, typeGetSize( FB_DATATYPE_INTEGER ) )
+				regTB(v2_dclass)->ensure( *regTB(v2_dclass), va, v2, typeGetSize( FB_DATATYPE_INTEGER ) )
 				v2_dtype = FB_DATATYPE_INTEGER
 			end if
-			regTB(v2_dclass)->ensure( regTB(v2_dclass), v2, NULL, typeGetSize( v2_dtype ) )
+			regTB(v2_dclass)->ensure( *regTB(v2_dclass), v2, NULL, typeGetSize( v2_dtype ) )
 		end if
 
 		'' destine allocation comes *after* source, 'cause the x86 FPU stack
 		'' handle longint
 		if( ISLONGINT( v1_dtype ) ) then
 			va = v1->vaux
-			regTB(v1_dclass)->ensure( regTB(v1_dclass), va, v1, typeGetSize( FB_DATATYPE_INTEGER ) )
+			regTB(v1_dclass)->ensure( *regTB(v1_dclass), va, v1, typeGetSize( FB_DATATYPE_INTEGER ) )
 			v1_dtype = FB_DATATYPE_INTEGER
 		end if
-		regTB(v1_dclass)->ensure( regTB(v1_dclass), v1, NULL, typeGetSize( v1_dtype ) )
+		regTB(v1_dclass)->ensure( *regTB(v1_dclass), v1, NULL, typeGetSize( v1_dtype ) )
 	end if
 
 	''
@@ -2124,10 +2176,10 @@ private sub hFlushBOP _
 			'' handle longint
 			if( ISLONGINT( vr_dtype ) ) then
 				va = vr->vaux
-				regTB(vr_dclass)->ensure( regTB(vr_dclass), va, vr, typeGetSize( FB_DATATYPE_INTEGER ) )
+				regTB(vr_dclass)->ensure( *regTB(vr_dclass), va, vr, typeGetSize( FB_DATATYPE_INTEGER ) )
 				vr_dtype = FB_DATATYPE_INTEGER
 			end if
-			regTB(vr_dclass)->ensure( regTB(vr_dclass), vr, NULL, typeGetSize( vr_dtype ) )
+			regTB(vr_dclass)->ensure( *regTB(vr_dclass), vr, NULL, typeGetSize( vr_dtype ) )
 			emitMOV( vr, v1 )
 		end if
 	end if
@@ -2158,9 +2210,13 @@ private sub hFlushCOMP _
 	dim as integer doload
 
 	''
+	if( (v1 = NULL) orelse (v2 = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	hGetVREG( v1, v1_dtype, v1_dclass, v1_typ )
 	hGetVREG( v2, v2_dtype, v2_dclass, v2_typ )
-	hGetVREG( vr, vr_dtype, vr_dclass,  )
+	hGetVREG( vr, vr_dtype, vr_dclass )
 
 	hLoadIDX( v1 )
 	hLoadIDX( v2 )
@@ -2182,45 +2238,35 @@ private sub hFlushCOMP _
 		'' handle longint
 		if( ISLONGINT( v2_dtype ) ) then
 			va = v2->vaux
-			regTB(v2_dclass)->ensure( regTB(v2_dclass), va, v2, typeGetSize( FB_DATATYPE_INTEGER ) )
+			regTB(v2_dclass)->ensure( *regTB(v2_dclass), va, v2, typeGetSize( FB_DATATYPE_INTEGER ) )
 			v2_dtype = FB_DATATYPE_INTEGER
 		end if
-		regTB(v2_dclass)->ensure( regTB(v2_dclass), v2, NULL, typeGetSize( v2_dtype ) )
+		regTB(v2_dclass)->ensure( *regTB(v2_dclass), v2, NULL, typeGetSize( v2_dtype ) )
 		v2_typ = IR_VREGTYPE_REG
 	end if
 
-	'' destine allocation comes *after* source, 'cause the FPU stack
-	doload = FALSE
-	if( (vr <> NULL) and (vr = v1) ) then           '' x86 assumption
-		doload = TRUE
-	elseif( v1_dclass = FB_DATACLASS_FPOINT ) then  '' /
-		doload = TRUE
-	elseif( v1_typ = IR_VREGTYPE_IMM) then          '' /
-		doload = TRUE
-	elseif( v1_typ = IR_VREGTYPE_OFS and v2_typ = IR_VREGTYPE_IMM ) then
-		doload = TRUE
-	elseif( v2_typ <> IR_VREGTYPE_REG ) then        '' /
-		if( v2_typ <> IR_VREGTYPE_IMM ) then
-			doload = TRUE
-		end if
-	elseif( v1_typ = IR_VREGTYPE_OFS ) then
-		doload = TRUE
-	end if
+	'' Allocate the destination after the source to preserve x87 stack
+	'' order. x86 cannot compare two memory operands or write to an
+	'' immediate. An offset needs a register for either source form.
+	doload = ((vr <> NULL) andalso (vr = v1)) orelse _
+	         (v1_dclass = FB_DATACLASS_FPOINT) orelse _
+	         (v1_typ = IR_VREGTYPE_IMM) orelse (v1_typ = IR_VREGTYPE_OFS) orelse _
+	         ((v2_typ <> IR_VREGTYPE_REG) andalso (v2_typ <> IR_VREGTYPE_IMM))
 
 	if( (v1_typ = IR_VREGTYPE_REG) or doload ) then
 		'' handle longint
 		if( ISLONGINT( v1_dtype ) ) then
 			va = v1->vaux
-			regTB(v1_dclass)->ensure( regTB(v1_dclass), va, v1, typeGetSize( FB_DATATYPE_INTEGER ) )
+			regTB(v1_dclass)->ensure( *regTB(v1_dclass), va, v1, typeGetSize( FB_DATATYPE_INTEGER ) )
 			v1_dtype = FB_DATATYPE_INTEGER
 		end if
-		regTB(v1_dclass)->ensure( regTB(v1_dclass), v1, NULL, typeGetSize( v1_dtype ) )
+		regTB(v1_dclass)->ensure( *regTB(v1_dclass), v1, NULL, typeGetSize( v1_dtype ) )
 	end if
 
 	'' result not equal destine? (can happen with DAG optimizations and floats comparations)
 	if( vr <> NULL ) then
 		if( vr <> v1 ) then
-			vr->reg = regTB(vr_dclass)->_allocate( regTB(vr_dclass), vr, NULL, typeGetSize( vr_dtype ) )
+			vr->reg = regTB(vr_dclass)->_allocate( *regTB(vr_dclass), vr, NULL, typeGetSize( vr_dtype ) )
 			vr->typ = IR_VREGTYPE_REG
 		end if
 	end if
@@ -2257,12 +2303,12 @@ private sub hSpillRegs( )
 	'' for each reg class
 	for class_ as integer = 0 to EMIT_REGCLASSES-1
 		'' for each register on that class
-		reg = regTB(class_)->getFirst( regTB(class_) )
+		reg = regTB(class_)->getFirst( *regTB(class_) )
 		do until( reg = INVALID )
 			'' if not free
-			if( regTB(class_)->isFree( regTB(class_), reg ) = FALSE ) then
+			if( regTB(class_)->isFree( *regTB(class_), reg ) = FALSE ) then
 				'' get the attached vreg
-				vr = regTB(class_)->getVreg( regTB(class_), reg, vauxparent )
+				vr = regTB(class_)->getVreg( *regTB(class_), reg, vauxparent )
 				assert( irIsREG( vr ) )
 				assert( vr->reg = reg )
 
@@ -2271,7 +2317,7 @@ private sub hSpillRegs( )
 			end if
 
 			'' next reg
-			reg = regTB(class_)->getNext( regTB(class_), reg )
+			reg = regTB(class_)->getNext( *regTB(class_), reg )
 		loop
 	next
 end sub
@@ -2295,22 +2341,26 @@ private sub hFlushSTORE _
 	end if
 
 	''
-	hGetVREG( v1, v1_dtype, v1_dclass,  )
+	if( (v1 = NULL) orelse (v2 = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	hGetVREG( v1, v1_dtype, v1_dclass )
 	hGetVREG( v2, v2_dtype, v2_dclass, v2_typ )
 
 	hLoadIDX( v1 )
 	hLoadIDX( v2 )
 
 	'' if dst is a fpoint, only load src if its a reg (x86 assumption)
-	if( (v2_typ = IR_VREGTYPE_REG) or _
-		((v2_typ <> IR_VREGTYPE_IMM) and (v1_dclass = FB_DATACLASS_INTEGER)) ) then
+	if( (v2_typ = IR_VREGTYPE_REG) orelse _
+		((v2_typ <> IR_VREGTYPE_IMM) andalso (v1_dclass = FB_DATACLASS_INTEGER)) ) then
 		'' handle longint
 		if( ISLONGINT( v2_dtype ) ) then
 			va = v2->vaux
-			regTB(v2_dclass)->ensure( regTB(v2_dclass), va, v2, typeGetSize( FB_DATATYPE_INTEGER ) )
+			regTB(v2_dclass)->ensure( *regTB(v2_dclass), va, v2, typeGetSize( FB_DATATYPE_INTEGER ) )
 			v2_dtype = FB_DATATYPE_INTEGER
 		end if
-		regTB(v2_dclass)->ensure( regTB(v2_dclass), v2, NULL, typeGetSize( v2_dtype ) )
+		regTB(v2_dclass)->ensure( *regTB(v2_dclass), v2, NULL, typeGetSize( v2_dtype ) )
 	end if
 
 	''
@@ -2334,6 +2384,10 @@ private sub hFlushLOAD _
 	dim as IRVREG ptr va
 
 	''
+	if( v1 = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	hGetVREG( v1, v1_dtype, v1_dclass, v1_typ )
 
 	hLoadIDX( v1 )
@@ -2344,10 +2398,10 @@ private sub hFlushLOAD _
 		'' handle longint
 		if( ISLONGINT( v1_dtype ) ) then
 			va = v1->vaux
-			regTB(v1_dclass)->ensure( regTB(v1_dclass), va, v1, typeGetSize( FB_DATATYPE_INTEGER ) )
+			regTB(v1_dclass)->ensure( *regTB(v1_dclass), va, v1, typeGetSize( FB_DATATYPE_INTEGER ) )
 			v1_dtype = FB_DATATYPE_INTEGER
 		end if
-		regTB(v1_dclass)->ensure( regTB(v1_dclass), v1, NULL, typeGetSize( v1_dtype ) )
+		regTB(v1_dclass)->ensure( *regTB(v1_dclass), v1, NULL, typeGetSize( v1_dtype ) )
 
 	case AST_OP_LOADRES
 		if( (ast.proc.curr <> NULL) andalso _
@@ -2363,31 +2417,17 @@ private sub hFlushLOAD _
 			'' handle longint
 			if( ISLONGINT( v1_dtype ) ) then
 				va = v1->vaux
-				regTB(v1_dclass)->ensure( regTB(v1_dclass), va, v1, typeGetSize( FB_DATATYPE_INTEGER ) )
+				regTB(v1_dclass)->ensure( *regTB(v1_dclass), va, v1, typeGetSize( FB_DATATYPE_INTEGER ) )
 				'' can't change v1_dtype
-				v1_reg = regTB(v1_dclass)->ensure( regTB(v1_dclass), v1, NULL, typeGetSize( FB_DATATYPE_INTEGER ) )
+				v1_reg = regTB(v1_dclass)->ensure( *regTB(v1_dclass), v1, NULL, typeGetSize( FB_DATATYPE_INTEGER ) )
 			else
-				v1_reg = regTB(v1_dclass)->ensure( regTB(v1_dclass), v1, NULL, typeGetSize( v1_dtype ) )
+				v1_reg = regTB(v1_dclass)->ensure( *regTB(v1_dclass), v1, NULL, typeGetSize( v1_dtype ) )
 			end if
 		else
 			v1_reg = INVALID
 		end if
 
-		dim as integer vr_reg, vr_reg2
-
-		emitGetResultReg( v1_dtype, v1_dclass, vr_reg, vr_reg2 )
-
-		if( vr_reg <> v1_reg ) then
-			'' handle longint
-			if( ISLONGINT( v1_dtype ) ) then
-				va = vr->vaux
-				va->reg = regTB(v1_dclass)->allocateReg( regTB(v1_dclass), vr_reg2, va, vr )
-				va->typ = IR_VREGTYPE_REG
-			end if
-
-			vr->reg = regTB(v1_dclass)->allocateReg( regTB(v1_dclass), vr_reg, vr, NULL )
-			vr->typ = IR_VREGTYPE_REG
-
+		if( hReserveResultRegs( vr, v1_dtype, v1_dclass, v1_reg ) ) then
 			'' decide where to put the float (st(0) or xmm0) at the end of the function
 			if( ast.proc.curr->sym->proc.returnMethod <> FB_RETURN_SSE ) then
 				vr->regFamily = IR_REG_FPU_STACK
@@ -2419,7 +2459,11 @@ private sub hFlushCONVERT _
 	dim as IRVREG ptr va
 
 	''
-	hGetVREG( v1, v1_dtype, v1_dclass,  )
+	if( (v1 = NULL) orelse (v2 = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	hGetVREG( v1, v1_dtype, v1_dclass )
 	hGetVREG( v2, v2_dtype, v2_dclass, v2_typ )
 
 	hLoadIDX( v1 )
@@ -2428,7 +2472,7 @@ private sub hFlushCONVERT _
 	'' x86 assumption: if src is a reg and if classes are the same and
 	''                 src won't be used (DAG?), reuse src
 	reuse = FALSE
-	if( (v1_dclass = v2_dclass) and (v2_typ = IR_VREGTYPE_REG) ) then
+	if( (v1_dclass = v2_dclass) andalso (v2_typ = IR_VREGTYPE_REG) ) then
 
 		'' fp to fp conversion with source already on stack? do nothing..
 		if( v2_dclass = FB_DATACLASS_FPOINT ) then
@@ -2439,7 +2483,7 @@ private sub hFlushCONVERT _
 				v1->reg = v2->reg
 				v2->reg = INVALID
 				v1->typ = IR_VREGTYPE_REG
-				regTB(v1_dclass)->setOwner( regTB(v1_dclass), v1->reg, v1, NULL )
+				regTB(v1_dclass)->setOwner( *regTB(v1_dclass), v1->reg, v1, NULL )
 				exit sub
 			end if
 		end if
@@ -2466,26 +2510,26 @@ private sub hFlushCONVERT _
 	if( reuse ) then
 		v1->reg = v2->reg
 		v1->typ = IR_VREGTYPE_REG
-		regTB(v1_dclass)->setOwner( regTB(v1_dclass), v1->reg, v1, NULL )
+		regTB(v1_dclass)->setOwner( *regTB(v1_dclass), v1->reg, v1, NULL )
 	else
 		if( v2_typ = IR_VREGTYPE_REG ) then         '' x86 assumption
 			'' handle longint
 			if( ISLONGINT( v2_dtype ) ) then
 				va = v2->vaux
-				regTB(v2_dclass)->ensure( regTB(v2_dclass), va, v2, typeGetSize( FB_DATATYPE_INTEGER ) )
+				regTB(v2_dclass)->ensure( *regTB(v2_dclass), va, v2, typeGetSize( FB_DATATYPE_INTEGER ) )
 				v2_dtype = FB_DATATYPE_INTEGER
 			end if
-			regTB(v2_dclass)->ensure( regTB(v2_dclass), v2, NULL, typeGetSize( v2_dtype ) )
+			regTB(v2_dclass)->ensure( *regTB(v2_dclass), v2, NULL, typeGetSize( v2_dtype ) )
 		end if
 
 		'' handle longint
 		if( ISLONGINT( v1_dtype ) ) then
 			va = v1->vaux
-			va->reg = regTB(v1_dclass)->_allocate( regTB(v1_dclass), va, v1, typeGetSize( FB_DATATYPE_INTEGER ) )
+			va->reg = regTB(v1_dclass)->_allocate( *regTB(v1_dclass), va, v1, typeGetSize( FB_DATATYPE_INTEGER ) )
 			va->typ = IR_VREGTYPE_REG
 			v1_dtype = FB_DATATYPE_INTEGER
 		end if
-		v1->reg = regTB(v1_dclass)->_allocate( regTB(v1_dclass), v1, NULL, typeGetSize( v1_dtype ) )
+		v1->reg = regTB(v1_dclass)->_allocate( *regTB(v1_dclass), v1, NULL, typeGetSize( v1_dtype ) )
 		v1->typ = IR_VREGTYPE_REG
 	end if
 
@@ -2524,11 +2568,11 @@ private sub hFlushADDR _
 
 	''
 	if( v1_typ = IR_VREGTYPE_REG ) then             '' x86 assumption
-		regTB(v1_dclass)->ensure( regTB(v1_dclass), v1, NULL, typeGetSize( v1_dtype ) )
+		regTB(v1_dclass)->ensure( *regTB(v1_dclass), v1, NULL, typeGetSize( v1_dtype ) )
 	end if
 
 	if( vr_typ = IR_VREGTYPE_REG ) then             '' x86 assumption
-		regTB(vr_dclass)->ensure( regTB(vr_dclass), vr, NULL, typeGetSize( vr_dtype ) )
+		regTB(vr_dclass)->ensure( *regTB(vr_dclass), vr, NULL, typeGetSize( vr_dtype ) )
 	end if
 
 	''
@@ -2622,7 +2666,7 @@ end sub
 private sub hFreeIDX _
 	( _
 		byval vreg as IRVREG ptr, _
-		byval force as integer = FALSE _
+		byval force as integer _
 	)
 
 	dim as IRVREG ptr vidx
@@ -2645,7 +2689,7 @@ end sub
 private sub hFreeREG _
 	( _
 		byval vreg as IRVREG ptr, _
-		byval force as integer = FALSE _
+		byval force as integer _
 	)
 
 	dim as integer dclass, dist
@@ -2675,15 +2719,13 @@ private sub hFreeREG _
 
 	if( dist = IR_MAXDIST ) then
 		'' aux?
-		if( vreg->vaux <> NULL ) then
-			vaux = vreg->vaux
-			if( vaux->reg <> INVALID ) then
-				hFreeREG( vaux, TRUE )
-			end if
+		vaux = vreg->vaux
+		if( (vaux <> NULL) andalso (vaux->reg <> INVALID) ) then
+			hFreeREG( vaux, TRUE )
 		end if
 
 		dclass = typeGetClass(vreg->dtype)
-		regTB(dclass)->free( regTB(dclass), vreg->reg )
+		regTB(dclass)->free( *regTB(dclass), vreg->reg )
 		vreg->reg = INVALID
 	end if
 
@@ -2715,9 +2757,9 @@ private function _GetDistance _
 
 	'' not used anymore?
 	if( dist < 0 ) then
-		function = IR_MAXDIST
+		return IR_MAXDIST
 	else
-		function = dist
+		return dist
 	end if
 
 end function
@@ -2731,6 +2773,10 @@ private sub _loadVR _
 
 	dim as IRVREG rvreg
 
+	if( vreg = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	if( vreg->typ <> IR_VREGTYPE_REG ) then
 		'' Don't load aux vregs now - they'll be loaded when their
 		'' parent vreg is loaded
@@ -2751,7 +2797,7 @@ private sub _loadVR _
 
 	vreg->reg = reg
 
-	if( (env.clopt.fputype >= FB_FPUTYPE_SSE) and (vauxparent <> NULL) ) then
+	if( (env.clopt.fputype >= FB_FPUTYPE_SSE) andalso (vauxparent <> NULL) ) then
 		vreg->regFamily = IR_REG_SSE
 	end if
 
@@ -2810,10 +2856,10 @@ private sub _storeVR _
 	end if
 
 	if( ISLONGINT( origvreg.dtype ) ) then
-		regTB(FB_DATACLASS_INTEGER)->free( regTB(FB_DATACLASS_INTEGER), origvaux.reg )
+		regTB(FB_DATACLASS_INTEGER)->free( *regTB(FB_DATACLASS_INTEGER), origvaux.reg )
 	end if
 	vr_dclass = typeGetClass( origvreg.dtype )
-	regTB(vr_dclass)->free( regTB(vr_dclass), origvreg.reg )
+	regTB(vr_dclass)->free( *regTB(vr_dclass), origvreg.reg )
 
 end sub
 

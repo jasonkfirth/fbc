@@ -33,6 +33,54 @@ class SidecarTests(unittest.TestCase):
         from evaluations import check_constants
         check_constants(self)
 
+    def test_evaluation_string_inputs_before_first_statement_token(self) -> None:
+        from driver_inputs import text_rows
+
+        source = self.source('''#macro show_text( value )
+    print value
+#endmacro
+show_text( __FB_EVAL__( wstr("a""b") ) )
+show_text( __FB_EVAL__( wstr("next") ) )
+print wstr("ordinary")
+''', "evaluation-strings.bas")
+        for backend in self.backends:
+            model = self.compile(source, backend=backend)
+            calls = sorted(identity for (domain, identity), properties in model.properties.items()
+                           if domain == "expression" and properties.get("string-intrinsic-kind") == "wstr")
+            self.assertEqual(len(calls), 3)
+            first, second, ordinary = calls
+            self.assertEqual(model.evaluation_expression_owners[1, first], 1)
+            self.assertEqual(model.evaluation_expression_owners[1, second], 2)
+            self.assertNotIn((1, ordinary), model.evaluation_expression_owners)
+            self.assertIn(("expression", ordinary), model.statement_owners)
+
+            # Both arguments precede the second call, and neither has a
+            # statement. Only its own evaluation can supply the argument.
+            rows = [row.copy() for row in model.rows]
+            arguments = {int(row[2]): row for row in rows
+                         if row[0] == "K" and row[1] == "expression" and row[3] == "string-intrinsic-argument-1"}
+            arguments[second][4] = arguments[first][4]
+            with self.assertRaisesRegex(ValueError, "another evaluation"):
+                Model(text_rows(rows))
+
+    def test_evaluation_literal_definition_and_expansion_sources(self) -> None:
+        from driver_inputs import text_rows
+
+        self.source('#define first_value 42\n', 'first-value.bi')
+        self.source('#define other_value 77\n', 'other-value.bi')
+        source = self.source('#include "first-value.bi"\n#include "other-value.bi"\n'
+                             'print first_value, other_value\n', "included-values.bas")
+        for backend in self.backends:
+            model = self.compile(source, backend=backend, extra=("-semantic-extra-facts", "hints,literal-groups"))
+            rows = [row.copy() for row in model.rows]
+            first, other = [row for row in rows if row[:2] == ["LOC", "expression"]
+                            and row[3] == "literal-token-source"]
+            self.assertNotEqual(first[4], other[4])
+            self.assertNotEqual(int(first[4]), model.origins["expression", int(first[2])])
+            first[4] = other[4]
+            with self.assertRaisesRegex(ValueError, "differs from its source origin"):
+                Model(text_rows(rows))
+
     def test_evaluation_queries_preserve_actual_retry_lifetimes(self) -> None:
         from evaluations import check_queries
         check_queries(self)
@@ -202,6 +250,34 @@ class SidecarTests(unittest.TestCase):
     def test_parser_observations_reject_corrupt_or_missing_receipts(self) -> None:
         from parser_observations import check_rejection
         check_rejection(self)
+
+    def test_operator_locations_survive_includes_remapping_and_module_reset(self) -> None:
+        header = self.source("a = a * 2\n", "opheader.bi")
+        sources = []
+        expected = []
+        for name in ("first.bas", "second.bas"):
+            sources.append(self.source(
+                'dim a as long\n#line 222 "other.bas"\n'
+                'a = a + 2\na = a - 1\n#include "opheader.bi"\n'
+                f'#line 9 "mapped-{name}"\na = a + a\n'
+                '#line 333 "other.bas"\na = a - 2\n', name))
+            # The next token after #line N starts at logical line N + 1.
+            expected.extend([
+                ("add", "0", "other.bas", 223),
+                ("subtract", "0", "other.bas", 224),
+                ("multiply", "1", header.name, 1),
+                ("add", "0", "mapped-" + name, 10),
+                ("subtract", "0", "other.bas", 334),
+            ])
+        for mode in ("expressions", "full"):
+            with self.subTest(mode=mode):
+                _, path = self.invoke(sources, mode=mode)
+                model = Model.read(path, expressions_only=mode == "expressions")
+                operators = [row for row in model.records["EX"] if row[2] == "binary"]
+                self.assertEqual([(row[3], row[7], Path(row[8]).name, int(row[9]))
+                                  for row in operators], expected)
+                for row in operators:
+                    self.assertEqual(row[10:13], ["6", row[9], "7"])
 
     def test_macro_expression_boundaries_keep_both_written_operands(self) -> None:
         from macro_expression_spans import check_boundaries
@@ -840,6 +916,68 @@ class SidecarTests(unittest.TestCase):
         datatypes = re.findall(r"^\s*FB_DATATYPE_[A-Z0-9_]+\b", block[1], re.MULTILINE)
         self.assertEqual(len(datatypes), len(PRIMITIVE_NAMES))
 
+    def test_cpp_substitution_indices_above_single_digits(self) -> None:
+        # Each BYREF adds the named type and then its reference. Reuse
+        # odd indices on both sides of the base-36 digit boundary.
+        names = [f"T{i:02d}" for i in range(20)]
+        params = names + [names[i] for i in (0, 5, 16, 17, 18, 19)]
+        types = "".join(f"type {name}\n    x as long\nend type\n" for name in names)
+        args = ", ".join(f"byref a{i} as {name}" for i, name in enumerate(params))
+        source = self.source('extern "C++"\n' + types + f"sub verify cdecl ({args})\n"
+                             "end sub\nend extern\n", "substitutions.bas")
+        self.invoke([source], mode="off")
+        # Match the linker name, independently of the C identifier used
+        # for the procedure. This spelling is shared with g++.
+        expected = "_Z6verify" + "".join("R3" + name for name in names) + "S0_SA_SW_SY_S10_S12_"
+        self.assertIn(expected.encode("ascii"), source.with_suffix(".c").read_bytes())
+
+    def test_bound_dimension_recovery_and_limits(self) -> None:
+        # The array remains valid. A failed conversion must not pass its
+        # already discarded expression to the runtime bound helper.
+        for declaration in ("dim a(3 to 7) as integer", "redim a(3 to 7) as integer"):
+            source = self.source(declaration + '\nprint lbound(a, "bad")\nprint ubound(a, "bad")\n',
+                                 "bad-dimension.bas")
+            for mode in ("off", "full"):
+                with self.subTest(array=declaration, mode=mode):
+                    result, _ = self.invoke([source], mode=mode, success=False)
+                    output = result.stdout + result.stderr
+                    self.assertEqual(output.count("error 58:"), 2, output)
+                    for query in ("LBOUND", "UBOUND"):
+                        self.assertIn("parameter 2 (dimension) of " + query, output)
+
+        # A large dimension whose low word is 1 must not select the first
+        # dimension when a 32-bit compiler emits code for a 64-bit target.
+        source = self.source("""dim a(3 to 7, -4 to 5) as integer
+#assert lbound(a, 0) = 1
+#assert ubound(a, 0) = 2
+#assert ubound(a, 1) = 7
+#assert lbound(a, 2) = -4
+#assert lbound(a, 4294967297ll) = 0
+#assert ubound(a, 4294967297ll) = -1
+#assert lbound(a, -9223372036854775808ll) = 0
+#assert ubound(a, -9223372036854775808ll) = -1
+""", "bound-limits.bas")
+        self.invoke([source], mode="off", extra=("-target", "linux-x86_64"))
+
+    def test_scope_limit_includes_implicit_scopes_and_main(self) -> None:
+        # Main starts at zero. Each of these statements opens one more
+        # scope, even SWAP when its temporaries are optimized away.
+        limit = 128
+        for statement in ("swap a, b", "do\nloop while 0", "if a then\nend if",
+                          "while a\nwend", "scope\nend scope"):
+            for depth in (limit - 1, limit):
+                with self.subTest(statement=statement, depth=depth):
+                    text = ("dim as integer a, b\n" + "scope\n" * depth
+                            + statement + "\n" + "end scope\n" * depth)
+                    source = self.source(text, "scope-limit.bas")
+                    result, _ = self.invoke([source], mode="off", success=depth < limit)
+                    if depth == limit:
+                        self.assertEqual((result.stdout + result.stderr).count("error 27:"), 1)
+        # An ordinary statement needs no additional scope. The C backend
+        # must still have room for its output at the largest legal depth.
+        self.invoke([self.source("scope\n" * limit + "print 1\n" + "end scope\n" * limit,
+                                 "last-scope.bas")], mode="off")
+
     def test_declarations_references_and_scope_shadowing(self) -> None:
         source = self.fixture("bindings.bas")
         model = self.compile(source)
@@ -951,6 +1089,17 @@ End Function
         later = self.one(model, "LaterType", "type")
         self.assertEqual(int(model.types[alias][7]), later)
         self.assertTrue(any(int(row[4]) == later for row in model.relations("canonical-symbol")))
+
+    def test_array_extent_cannot_wrap_to_zero(self) -> None:
+        # The inclusive span has 2^64 elements. Stop at compiler output so
+        # the test never allocates or links the declared target storage.
+        source = self.source('dim shared a(-9223372036854775807ll - 1 to '
+                             '9223372036854775807ll) as byte\n', 'array-span.bas')
+        for backend in self.backends:
+            for mode in ('off', 'full'):
+                with self.subTest(backend=backend, mode=mode):
+                    result, _ = self.invoke([source], backend=backend, mode=mode, success=False)
+                    self.assertIn('error 50:', result.stdout + result.stderr)
 
     def test_array_rank_bounds_and_type_categories(self) -> None:
         model = self.compile(self.fixture("types.bas"))
@@ -1381,6 +1530,41 @@ End Function
                 self.assertTrue(bindings)
                 self.assertTrue(all(row[3] == "0" for row in bindings))
 
+    def test_qb_dotted_identifier_length(self) -> None:
+        # The QB scanner looks up the first segment before continuing
+        # at the dot. Both passes must share the same 128-character limit.
+        for length in range(125, 130):
+            with self.subTest(first_segment=length):
+                name = "a" * length + ".b"
+                source = self.source(f"dim {name} as integer\nprint 1\n", "dotted.bas")
+                result, _ = self.invoke([source], mode="off", extra=("-lang", "qb", "-w", "2"))
+                self.assertEqual((result.stdout + result.stderr).count("warning 7("),
+                                 int(len(name) > 128))
+
+    def test_unicode_character_across_lexer_refill(self) -> None:
+        # LEX_MAXBUFFCHARS counts host WSTRING units. A supplementary
+        # character may need two even when only one slot is still free.
+        capacity = 8192
+        encodings = (("utf-8", codecs.BOM_UTF8), ("utf-32-le", codecs.BOM_UTF32_LE),
+                     ("utf-32-be", codecs.BOM_UTF32_BE))
+        declaration = '\nconst greeting = "'
+        checks = """\U0001f600"
+#if sizeof(wstring) = 2
+    #assert asc(greeting, 1) = &hD83D
+    #assert asc(greeting, 2) = &hDE00
+#elseif sizeof(wstring) = 4
+    #assert asc(greeting) = &h1F600
+#endif
+print greeting
+"""
+        for encoding, bom in encodings:
+            for offset in (capacity - 2, capacity - 1, capacity):
+                with self.subTest(encoding=encoding, offset=offset):
+                    source = self.working / (encoding + ".bas")
+                    padding = "'".ljust(offset - len(declaration))
+                    source.write_bytes(bom + (padding + declaration + checks).encode(encoding))
+                    self.invoke([source], mode="off")
+
     def test_unicode_encodings_utf16_columns_and_long_lines(self) -> None:
         text = "dim value as long = 1\nprint len(\"😀\") + value\nprint " + " " * 1500 + "value + 2\n"
         encodings = (("utf-8", codecs.BOM_UTF8), ("utf-16-le", codecs.BOM_UTF16_LE),
@@ -1467,6 +1651,37 @@ End Function
         self.assertEqual(sum(line.startswith("M\t") for line in text.splitlines()), 1)
         with self.assertRaises(ValueError):
             Model(text)
+
+    def test_large_module_staging_reuse_and_rollback(self) -> None:
+        # Cross the 4 MiB staging window twice, then reuse the journal for
+        # a shorter module. Scan lines so the test itself needs no graph.
+        first = self.source("dim first_amount as long\n" + "first_amount += 1\n" * 900, "large.bas")
+        body = "dim second_amount as long\n" + "second_amount += 2\n" * 500
+        second = self.source(body, "shorter.bas")
+        _, path = self.invoke([first, second])
+        sizes = []
+        with path.open("rb") as rows:
+            for row in rows:
+                if row.startswith(b"M\t"):
+                    sizes.append(0)
+                if sizes:
+                    sizes[-1] += len(row)
+        self.assertEqual(len(sizes), 2)
+        self.assertGreater(sizes[0], 8 * 1024**2)
+        self.assertGreater(sizes[1], 4 * 1024**2)
+        self.assertTrue(row.startswith(b"END\t"))
+        path.unlink()
+
+        second.write_text(body + "print missing_name\n", encoding="ascii")
+        _, path = self.invoke([first, second], success=False)
+        with path.open("rb") as rows:
+            modules = 0
+            for row in rows:
+                modules += row.startswith(b"M\t")
+                if row.startswith(b"END\t") or b"SECOND_AMOUNT" in row:
+                    self.fail("Rejected module reached the published model")
+        self.assertEqual(modules, 1)
+        self.assertFalse(list(self.working.glob(".fb-semantic-*")))
 
     def test_parser_restart_discards_attempts(self) -> None:
         source = self.source('#lang "fblite"\ndim value as long = 1\nprint value + 2\n')
@@ -2359,6 +2574,39 @@ WithDefault()
                         self.assertIn(int(row[11]), model.types)
 
 
+    def test_long_macro_whitespace_keeps_the_following_operand(self) -> None:
+        # Macro arguments retain whitespace. Cross both the token capacity
+        # and the wide character buffer size before the next operator.
+        for encoding in ("ascii", "utf-8-sig", "utf-16", "utf-32"):
+            with self.subTest(encoding=encoding):
+                source = self.working / "spaces.bas"
+                text = "#define passthrough(x) x\n"
+                for index, length in enumerate((1023, 1024, 1025, 4097)):
+                    gap = (" \t" * length)[:length]
+                    text += f"const kept{index} as integer = passthrough(40{gap}+ 2)\n"
+                source.write_bytes(text.encode(encoding))
+                _, path = self.invoke([source])
+                model = Model.read(path)
+                for index in range(4):
+                    identity = self.one(model, f"kept{index}", "constant")
+                    self.assertEqual(model.constants["symbol", identity], ("signed", "42"))
+
+    def test_unicode_escape_recovery_keeps_complete_source_characters(self) -> None:
+        # The two scanners use different cursor strides. A long run of short
+        # escapes used to expand into more output than the scratch buffer held.
+        text = (r'const decoded as integer = len(!"\65\U00000042\u0043")' + "\n"
+                + 'print !"' + r'\U' * 32 + '"\n'
+                + r'print !"\uAb"' + "\n")
+        for encoding in ("ascii", "utf-8-sig", "utf-16", "utf-32"):
+            with self.subTest(encoding=encoding):
+                source = self.working / "escapes.bas"
+                source.write_bytes(text.encode(encoding))
+                result, path = self.invoke([source], extra=("-w", "all"))
+                self.assertEqual((result.stdout + result.stderr).count("warning 52("), 2)
+                model = Model.read(path)
+                identity = self.one(model, "decoded", "constant")
+                self.assertEqual(model.constants["symbol", identity], ("signed", "3"))
+
     def test_wire_bytes_round_trip_without_unicode_loss(self) -> None:
         payload = bytes(range(256))
         escaped = "".join(f"%{value:02X}" for value in payload)
@@ -2832,6 +3080,31 @@ WithDefault()
     def test_default_type_policy_production_helpers_preserve_native_bounds_and_exclusions(self) -> None:
         from default_types import check_guards
         check_guards(self)
+
+    def test_mangling_keeps_method_owner_at_namespace_limit(self) -> None:
+        # FB_MAXNAMESPCRECLEVEL counts namespaces. A member has another
+        # owning scope that must also appear in its external name.
+        names = [f'N{i}' for i in range(64)]
+        opening = ''.join(f'namespace {name}\n' for name in names)
+        closing = 'end namespace\n' * len(names)
+        body = ('type Point\n x as long\n declare sub move_()\nend type\n'
+                'sub Point.move_()\n x = 42\nend sub\n')
+        source = self.source(opening + body + closing, 'nested-member.bas')
+        encoded = ''.join(f'{len(name)}{name}' for name in names)
+        expected = ('_ZN' + encoded + '5POINT5MOVE_E').encode('ascii')
+        for backend in self.backends:
+            with self.subTest(backend=backend):
+                self.invoke([source], mode='off', backend=backend)
+                emitted = self.emission_path(source.stem, backend)
+                baseline = emitted.read_bytes()
+                self.assertIn(expected, baseline)
+                self.compile(source, backend=backend)
+                self.assertEqual(emitted.read_bytes(), baseline)
+
+        invalid = self.source(opening + 'namespace extra\nend namespace\n' + closing,
+                              'too-many-namespaces.bas')
+        result, _ = self.invoke([invalid], mode='off', success=False)
+        self.assertIn('error 27:', result.stdout + result.stderr)
 
     def test_extern_mangling_preserves_native_scopes_and_declaration_contexts(self) -> None:
         from extern_mangling import check_scopes
@@ -4007,10 +4280,18 @@ End Sub
                      ("utf-16-le", codecs.BOM_UTF16_LE), ("utf-16-be", codecs.BOM_UTF16_BE),
                      ("utf-32-le", codecs.BOM_UTF32_LE), ("utf-32-be", codecs.BOM_UTF32_BE))
         for index, (encoding, bom) in enumerate(encodings):
-            for line_ending in ("\n", "\r\n", "\r"):
-                with self.subTest(encoding=encoding, bom=bool(bom), ending=repr(line_ending)):
+            for line_ending, split in (("\n", False), ("\r\n", False), ("\r", False), ("\r\n", True)):
+                with self.subTest(encoding=encoding, bom=bool(bom), ending=repr(line_ending), split=split):
                     source = self.working / f"coordinates-{index}.bas"
-                    original = bom + text.replace("\n", line_ending).encode(encoding)
+                    contents = text
+                    if split:
+                        # Put CR in the last code unit of an 8 KiB read after
+                        # the BOM. LF must still be consumed as part of it.
+                        first, rest = text.split("\n", 1)
+                        width = len(" ".encode(encoding))
+                        first = (first + " '").ljust(8192 // width - 1)
+                        contents = first + "\n" + rest
+                    original = bom + contents.replace("\n", line_ending).encode(encoding)
                     source.write_bytes(original)
                     model = self.compile(source)
                     model.validate_physical_locations()
@@ -4152,6 +4433,28 @@ End Sub
                 self.assertEqual(model.capabilities[1]["argument-default-origin"], "available")
                 self.assertEqual(model.capabilities[1]["external-call-effects"], "unavailable")
                 self.assertEqual(model.capabilities[1]["expression-node-links"], "partial")
+
+    def test_indexed_pointer_store_reads_the_pointer(self) -> None:
+        source = self.source("sub Store(byref dest as integer ptr, byval at_index as integer)\n"
+                             "dim local_ptr as integer ptr\n"
+                             "local_ptr = dest\n"
+                             "local_ptr[0] = 11\n"
+                             "local_ptr[at_index] += 1\n"
+                             "dest[at_index] = 22\n"
+                             "dest = local_ptr\n"
+                             "end sub\n")
+        for mode in ("full", "bindings"):
+            with self.subTest(mode=mode):
+                model = self.compile(source, mode=mode)
+                for text, token, role in (("local_ptr = dest", "local_ptr", "write"),
+                                          ("local_ptr[0]", "local_ptr", "read"),
+                                          ("local_ptr[at_index]", "local_ptr", "read"),
+                                          ("dest[at_index]", "dest", "read"),
+                                          ("dest = local_ptr", "dest", "write")):
+                    span = self.span(source, text, token)
+                    binding = next(index for index, row in enumerate(model.records["B"], 1)
+                                   if source_range(row, 4) == span and row[2] == "reference")
+                    self.assertEqual(model.access_roles[binding], role, text)
 
     def test_binding_access_roles_work_without_ast_export(self) -> None:
         source = self.fixture("sufficiency.bas")
@@ -4722,6 +5025,17 @@ End Sub
                     self.invoke([source], mode=mode, backend=backend, extra=extra)
                     self.assertEqual(output.read_bytes(), baseline, (backend, mode))
 
+    def test_signed_for_limits_preserve_reachable_negative_bounds(self) -> None:
+        # Check the warning with semantic observations enabled. Only the
+        # two signed endpoints should produce warning 45.
+        for limit, expected in (("-4 to -2", 0), ("1 to 9223372036854775807ll", 1),
+                                ("1 to -9223372036854775808ll step -1", 1)):
+            with self.subTest(limit=limit):
+                source = self.source(f"for i as longint = {limit}\nnext\n")
+                result, path = self.invoke([source], extra=("-w", "all"))
+                self.assertEqual((result.stdout + result.stderr).count("warning 45("), expected)
+                Model.read(path)
+
     def test_for_counter_bindings_record_initialization_writes(self) -> None:
         source = self.source('sub CountValue(byval counter_value as long, byval bound_value as long)\n'
                              'for counter_value = 0 to bound_value step bound_value\n'
@@ -4820,6 +5134,31 @@ End Sub
             compact = self.compile(source, mode=mode)
             self.assertEqual(compact.capabilities[1]['direct-source-writes'], 'unavailable')
             self.assertFalse(any('direct-source-write' in properties for properties in compact.properties.values()))
+
+    def test_direct_source_write_bits_survive_growth(self) -> None:
+        # Exercise every bit position, then force the write map to grow
+        # before the compiler serializes either procedure's parameters.
+        lines = []
+        expected = {}
+        for prefix in ("early", "late"):
+            names = [f"{prefix}_{i}" for i in range(16)]
+            params = ", ".join(f"byval {name} as long" for name in names)
+            lines.append(f"sub writes_{prefix}({params})")
+            for i, name in enumerate(names):
+                expected[name] = str(i % 2)
+                if i % 2:
+                    lines.append(f"{name} = 1")
+            lines.append("end sub")
+            if prefix == "early":
+                lines.extend(f"dim shared gap_{i} as long" for i in range(1100))
+        model = self.compile(self.source("\n".join(lines) + "\n"))
+        observed = {}
+        for row in model.records["G"]:
+            formal = model.properties.get(("symbol", int(row[2])), {})
+            name = formal.get("declaration-name")
+            if name in expected and formal.get("formal-role") == "definition":
+                observed[name] = model.properties["symbol", int(row[7])]["direct-source-write"]
+        self.assertEqual(observed, expected)
 
     def test_direct_source_write_observations_do_not_change_emission(self) -> None:
         source = self.source('sub Writes(byval number_value as long, byval text_value as string)\n'
@@ -5390,6 +5729,27 @@ Delete Allocated
                         self.assertTrue(any(row[1] == str(reduced_variables["INFERREDGLOBAL"]) and row[2] == "declaration"
                                             for row in reduced.records["B"]))
 
+    def test_wstr_preserves_raw_bytes_and_truncated_utf8(self) -> None:
+        source = self.working / "raw-wide.bas"
+        # DOS stores one byte per WSTRING unit. A non-ASCII byte after a
+        # plain prefix must not pass through the host code page.
+        source.write_bytes(b'dim as wstring * 8 rawtext = wstr("A\x80B")\n'
+                           b'dim as wstring * 8 shorttext = wstr("\xf0\x90\x80")\n'
+                           b'dim as wstring * 8 validtext = wstr("\xf0\x9f\x98\x80")\n'
+                           b'print rawtext, shorttext, validtext\n')
+        for target in ("dos", "wince-arm", "xbox"):
+            with self.subTest(target=target):
+                extra = ("-target", target)
+                self.invoke([source], mode="off", extra=extra)
+                emitted = source.with_suffix(".c").read_bytes()
+                if target == "dos":
+                    self.assertIn(br'"A\x80" "B"', emitted)
+                else:
+                    self.assertIn(br'L"\x00F0" L"\x0090" L"\x0080"', emitted)
+                    self.assertIn(br'L"\xD83D" L"\xDE00"', emitted)
+                self.invoke([source], extra=extra)
+                self.assertEqual(source.with_suffix(".c").read_bytes(), emitted)
+
     def test_target_wide_literal_prefixes_follow_selected_backend_bytes(self) -> None:
         source = self.fixture("target-wide-prefixes.bas")
         for backend, target, unit_bytes in (("gas", "win32", 2), ("gas64", "win64", 2),
@@ -5756,6 +6116,27 @@ Next
                     self.assertEqual([policies[identity] for identity in included], flags)
                     self.assertEqual([row[5] for row in model.records["INC"]], outcomes)
                     self.assertEqual(self.emission_path(source.stem, backend).read_bytes(), emission)
+
+    def test_numeric_limits_preserve_exponents_and_significant_digits(self) -> None:
+        # The exponent marker, sign or last digit can land on the old
+        # mantissa boundary. The value must not depend on which one does.
+        checks = ["#assert 1." + "0" * zeros + "e+001 = 10" for zeros in range(58, 63)]
+        checks += ["#assert &h" + "0" * 2048 + "aBcD = 43981",
+                   "#assert &o" + "0" * 2048 + "53 = 43",
+                   "#assert &b" + "0" * 2048 + "1101 = 13",
+                   "#assert &b" + "0" * 2048 + "1" * 64 + "ull = &hFFFFFFFFFFFFFFFFull"]
+        # Force truncation inside the exponent and verify that scanning
+        # continues at the comma, with just one diagnostic for that token.
+        checks.append("Print 1." + "0" * 60 + "e+" + "0" * 2048 + "1, 72")
+        source = self.source("\n".join(checks) + "\n")
+        for backend in self.backends:
+            with self.subTest(backend=backend):
+                outputs = []
+                for mode in ("off", "full"):
+                    result, _ = self.invoke([source], mode=mode, backend=backend, extra=("-w", "all"))
+                    self.assertEqual((result.stdout + result.stderr).count("warning 8("), 1)
+                    outputs.append(self.emission_path(source.stem, backend).read_bytes())
+                self.assertEqual(*outputs)
 
     def test_original_float_inputs_keep_bounded_text_and_initializer_owners(self) -> None:
         source = self.source("Const PreciseValue As Double = 1.23456789\n"

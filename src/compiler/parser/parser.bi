@@ -96,6 +96,9 @@ end type
 '' observation writer checks the same bound before advertising completion.
 const FB_MAXJUMPTBSLOTS = 8192
 
+'' CHR and WCHR share the argument list and the semantic operand limit.
+const FB_MAXCHRARGS = 32
+
 type FB_CMPSTMT_SELCONST
 	base            as integer
 	deflabel        as FBSYMBOL ptr
@@ -283,6 +286,8 @@ enum FB_VAREXPROPT
 	FB_VAREXPROPT_ISEXPR          = &h00000004
 	FB_VAREXPROPT_ISASSIGN        = &h00000010  '' Used by SWAP to disallow CALLs etc.
 end enum
+
+declare sub parserSetOption( byval flag as FB_PARSEROPT, byval enabled as integer )
 
 declare sub parserAsmInit( )
 declare sub parserAsmEnd( )
@@ -618,7 +623,7 @@ declare function cAtom _
 declare function cVariable _
 	( _
 		byval chain as FBSYMCHAIN ptr, _
-		byval checkarray as integer = TRUE _
+		byval check_array as integer = TRUE _
 	) as ASTNODE ptr
 
 declare function cVariableEx overload _
@@ -631,16 +636,16 @@ declare function cVariableEx overload _
 declare function cVariableEx _
 	( _
 		byval chain as FBSYMCHAIN ptr, _
-		byval checkarray as integer _
+		byval check_array as integer _
 	) as ASTNODE ptr
 
-declare function cWithVariable( byval checkarray as integer ) as ASTNODE ptr
+declare function cWithVariable( byval check_array as integer ) as ASTNODE ptr
 
 declare function cImplicitDataMember _
 	( _
 		byval base_parent as FBSYMBOL ptr, _
 		byval chain_ as FBSYMCHAIN ptr, _
-		byval checkarray as integer, _
+		byval check_array as integer, _
 		byval options as FB_PARSEROPT _
 	) as ASTNODE ptr
 
@@ -794,7 +799,7 @@ declare function cMemberDeref _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr, _
 		byval varexpr as ASTNODE ptr, _
-		byval checkarray as integer _
+		byval check_array as integer _
 	) as ASTNODE ptr
 
 declare function cFuncPtrOrMemberDeref _
@@ -811,7 +816,7 @@ declare function cStrIdxOrMemberDeref _
 		byval expr as ASTNODE ptr _
 	) as ASTNODE ptr
 
-declare sub cAssignment(byval assgexpr as ASTNODE ptr, byval source_start as LEX_LOCATION ptr = NULL)
+declare sub cAssignment(byval l as ASTNODE ptr, byval source_start as LEX_LOCATION ptr = NULL)
 declare function cAssignFunctResult( byval is_return as integer ) as integer
 
 declare function cGfxStmt _
@@ -929,6 +934,8 @@ declare sub hSkipCompound _
 		byval until_token as integer = INVALID, _
 		byval flags as LEXCHECK = LEXCHECK_EVERYTHING _
 	)
+
+declare function hFileNumberExpression( ) as ASTNODE ptr
 
 declare function hMatchExpr _
 	( _
@@ -1054,20 +1061,6 @@ declare function hIntegerTypeFromBitSize _
 #endmacro
 
 '':::::
-#macro hMatchFileNumberExpression(e, dtype)
-	e = cExpression( )
-	if( e = NULL ) then
-		errReport( FB_ERRMSG_EXPECTEDFILENUMBEREXPRESSION )
-		'' error recovery: fake an expr
-		if( dtype = FB_DATATYPE_INVALID ) then
-			return NULL
-		end if
-
-		e = astNewCONSTz( dtype )
-	end if
-#endmacro
-
-'':::::
 #macro hEmitCurrLine( )
 	if( env.clopt.debuginfo ) then
 		if( env.includerec = 0 ) then
@@ -1084,83 +1077,29 @@ declare function hIntegerTypeFromBitSize _
 #define fbGetCompStmtId( ) parser.stmt.id
 
 #define fbGetPrntOptional( ) ((parser.options and FB_PARSEROPT_PRNTOPT) <> 0)
-
-#macro fbSetPrntOptional( _bool )
-	if( _bool ) then
-		parser.options or= FB_PARSEROPT_PRNTOPT
-	else
-		parser.options and= not FB_PARSEROPT_PRNTOPT
-	end if
-#endmacro
+#define fbSetPrntOptional( enabled ) parserSetOption( FB_PARSEROPT_PRNTOPT, (enabled) )
 
 #define fbGetCheckArray( ) ((parser.options and FB_PARSEROPT_CHKARRAY) <> 0)
-
-#macro fbSetCheckArray( _bool )
-	if( _bool ) then
-		parser.options or= FB_PARSEROPT_CHKARRAY
-	else
-		parser.options and= not FB_PARSEROPT_CHKARRAY
-	end if
-#endmacro
+#define fbSetCheckArray( enabled ) parserSetOption( FB_PARSEROPT_CHKARRAY, (enabled) )
 
 #define fbGetIsExpression( ) ((parser.options and FB_PARSEROPT_ISEXPR) <> 0)
-
-#macro fbSetIsExpression( _bool )
-	if( _bool ) then
-		parser.options or= FB_PARSEROPT_ISEXPR
-	else
-		parser.options and= not FB_PARSEROPT_ISEXPR
-	end if
-#endmacro
+#define fbSetIsExpression( enabled ) parserSetOption( FB_PARSEROPT_ISEXPR, (enabled) )
 
 #define fbGetIsScope( ) ((parser.options and FB_PARSEROPT_ISSCOPE) <> 0)
-
-#macro fbSetIsScope( _bool )
-	if( _bool ) then
-		parser.options or= FB_PARSEROPT_ISSCOPE
-	else
-		parser.options and= not FB_PARSEROPT_ISSCOPE
-	end if
-#endmacro
+#define fbSetIsScope( enabled ) parserSetOption( FB_PARSEROPT_ISSCOPE, (enabled) )
 
 #define fbGetEqInParensOnly( ) ((parser.options and FB_PARSEROPT_EQINPARENSONLY) <> 0)
-
-#macro fbSetEqInParensOnly( _bool )
-	if( _bool ) then
-		parser.options or= FB_PARSEROPT_EQINPARENSONLY
-	else
-		parser.options and= not FB_PARSEROPT_EQINPARENSONLY
-	end if
-#endmacro
+#define fbSetEqInParensOnly( enabled ) parserSetOption( FB_PARSEROPT_EQINPARENSONLY, (enabled) )
 
 #define fbGetGtInParensOnly( ) ((parser.options and FB_PARSEROPT_GTINPARENSONLY) <> 0)
-
-#macro fbSetGtInParensOnly( _bool )
-	if( _bool ) then
-		parser.options or= FB_PARSEROPT_GTINPARENSONLY
-	else
-		parser.options and= not FB_PARSEROPT_GTINPARENSONLY
-	end if
-#endmacro
+#define fbSetGtInParensOnly( enabled ) parserSetOption( FB_PARSEROPT_GTINPARENSONLY, (enabled) )
 
 '' Whether the expression being parsed is a PP expression (#ifdef etc.)
 #define fbGetIsPP( ) ((parser.options and FB_PARSEROPT_ISPP) <> 0)
-#macro fbSetIsPP( _bool )
-	if( _bool ) then
-		parser.options or= FB_PARSEROPT_ISPP
-	else
-		parser.options and= not FB_PARSEROPT_ISPP
-	end if
-#endmacro
+#define fbSetIsPP( enabled ) parserSetOption( FB_PARSEROPT_ISPP, (enabled) )
 
 #define fbGetIdxInParensOnly( ) ((parser.options and FB_PARSEROPT_IDXINPARENSONLY) <> 0)
-#macro fbSetIdxInParensOnly( _bool )
-	if( _bool ) then
-		parser.options or= FB_PARSEROPT_IDXINPARENSONLY
-	else
-		parser.options and= not FB_PARSEROPT_IDXINPARENSONLY
-	end if
-#endmacro
+#define fbSetIdxInParensOnly( enabled ) parserSetOption( FB_PARSEROPT_IDXINPARENSONLY, (enabled) )
 
 ''
 '' inter-module globals

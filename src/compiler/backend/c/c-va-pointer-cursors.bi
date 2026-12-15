@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-va-pointer-cursors.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Give builtin pointer va_list operations a correctly typed cursor.
 	Responsibilities: Evaluate raw slot addresses once, transfer pointer bytes to
 	naturally aligned native storage, and write back after cursor consumption.
@@ -41,7 +42,7 @@ private function hCVaPointerOperand _
 		if( object_value <> NULL andalso object_value->class = EXPRCLASS_SYM ) then
 			var sym = object_value->sym
 			if( sym <> NULL andalso symbIsVar(sym) ) then
-				if( symbIsRef(sym) = FALSE and symbIsParamVarBydescOrByref(sym) = FALSE and _
+				if( symbIsRef(sym) = FALSE andalso symbIsParamVarBydescOrByref(sym) = FALSE andalso _
 				    symbGetArrayDimensions(sym) = 0 ) then
 					select case symbGetValistType(symbGetFullType(sym), symbGetSubtype(sym))
 					case FB_CVA_LIST_BUILTIN_POINTER, FB_CVA_LIST_BUILTIN_VOID_POINTER

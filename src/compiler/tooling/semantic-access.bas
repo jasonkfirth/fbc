@@ -2,6 +2,8 @@
 '' File: tooling/semantic-access.bas
 '' Purpose: Preserve parser-selected access roles independently of AST emission.
 '' Responsibilities: Own binding-indexed roles and export surviving node links.
+'' Module state ownership: This module releases role arrays and the write bitmap at reset.
+'' The shared role vocabulary is immutable and contains only string literals.
 '' This file intentionally does NOT contain: invented writes by BYREF callees.
 
 #include once "tooling/semantic-private.bi"
@@ -9,16 +11,47 @@
 #include once "crt/mem.bi"
 #include once "tooling/semantic-extra-facts.bi"
 
-'' Project: FreeBASIC semantic source access observations
-'' File: macro-access-observer.bi
-'' Purpose: Preserve access roles for exact generated variable occurrences.
-'' Responsibilities: Bounded MR identities, final parser roles and closed counts.
-'' This file intentionally does NOT change AST, access flags or alias effects.
+'' -------------------------------------------------------------------------
+'' Access roles for ordinary and macro-generated occurrences
+'' -------------------------------------------------------------------------
 
-const MACRO_ACCESS_LIMIT as longint = 1000000
+'' Slot zero means the parser has not captured a binding. A captured binding
+'' starts as a read until the parser selects a more specific role.
+const ACCESS_READ as ubyte = 1
+private dim shared as const zstring const ptr role_names(ACCESS_READ to ...) => _
+	{ @"read", @"write", @"read-write", @"address", @"byref", @"callee" }
+
+private sub hSetRole( byref current as ubyte, byref role as const string )
+	if( current = 0 ) then exit sub
+	for i as integer = lbound(role_names) to ubound(role_names)
+		if( role = *role_names(i) ) then
+			current = cubyte(i)
+			exit sub
+		end if
+	next
+end sub
+
+const SEMANTIC_ACCESS_MAX_BINDINGS = 1000000
+const ACCESS_INITIAL_CAPACITY = 128
+const ACCESS_MAX_WRAPPERS = 64
+const BITS_PER_WRITE_BYTE = 8
+
+'' The caller validates the index before growth. Capacities count elements,
+'' except for the direct-write bitmap where the index is a byte offset.
+private function hAccessCapacity( byval capacity as integer, byval index as longint ) as integer
+	if( capacity = 0 ) then capacity = ACCESS_INITIAL_CAPACITY
+	while( capacity <= index )
+		capacity += capacity
+		if( capacity >= SEMANTIC_ACCESS_MAX_BINDINGS ) then return SEMANTIC_ACCESS_MAX_BINDINGS
+	wend
+	return capacity
+end function
+
+'' Macro references use their own numbering and retain the selected symbol.
 dim shared as ubyte ptr macro_access_roles
 dim shared as longint ptr macro_access_symbols
-dim shared as longint macro_access_capacity, macro_access_last, macro_access_count
+dim shared as integer macro_access_capacity
+dim shared as longint macro_access_last, macro_access_count
 
 private sub hMacroAccessReset( )
 	deallocate(macro_access_roles)
@@ -40,26 +73,22 @@ end function
 
 sub fbSemanticModelCaptureMacroAccess(byval reference as longint, byval symbolid as longint)
 	if( fbSemanticExtraFactsEnabled(FB_SEMEXTRA_MACRO_ACCESS) = FALSE ) then exit sub
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or _
-		(fbSemanticModelMacroProvenanceEnabled( ) = FALSE) or lex.ctx->semantic_probe ) then exit sub
-	if( (reference < 1) or (reference >= MACRO_ACCESS_LIMIT) or (symbolid < 1) ) then
+	if( (fbSemanticModelFullEnabled( ) = FALSE) orelse _
+		(fbSemanticModelMacroProvenanceEnabled( ) = FALSE) orelse lex.ctx->semantic_probe ) then exit sub
+	if( (reference < 1) orelse (reference >= SEMANTIC_ACCESS_MAX_BINDINGS) orelse (symbolid < 1) ) then
 		fbSemanticModelFailAt("invalid macro source access identity")
 		exit sub
 	end if
 	if( reference >= macro_access_capacity ) then
-		dim as longint capacity = iif(macro_access_capacity = 0, 128, macro_access_capacity)
-		do while( reference >= capacity )
-			capacity *= 2
-			if( capacity > MACRO_ACCESS_LIMIT ) then capacity = MACRO_ACCESS_LIMIT
-		loop
-		dim as ubyte ptr roles = reallocate(macro_access_roles, capacity)
+		dim as integer capacity = hAccessCapacity(macro_access_capacity, reference)
+		dim as ubyte ptr roles = reallocate(macro_access_roles, cuint(capacity))
 		if( roles = NULL ) then fbSemanticModelFailAt("macro access role allocation failed"): exit sub
 		macro_access_roles = roles
-		dim as longint ptr symbols = reallocate(macro_access_symbols, capacity * sizeof(longint))
+		dim as longint ptr symbols = reallocate(macro_access_symbols, cuint(capacity) * sizeof(longint))
 		if( symbols = NULL ) then fbSemanticModelFailAt("macro access symbol allocation failed"): exit sub
 		macro_access_symbols = symbols
-		memset(macro_access_roles + macro_access_capacity, 0, capacity - macro_access_capacity)
-		memset(macro_access_symbols + macro_access_capacity, 0, (capacity - macro_access_capacity) * sizeof(longint))
+		memset(macro_access_roles + macro_access_capacity, 0, cuint(capacity - macro_access_capacity))
+		memset(macro_access_symbols + macro_access_capacity, 0, cuint(capacity - macro_access_capacity) * sizeof(longint))
 		macro_access_capacity = capacity
 	end if
 	if( macro_access_roles[reference] <> 0 ) then
@@ -67,25 +96,16 @@ sub fbSemanticModelCaptureMacroAccess(byval reference as longint, byval symbolid
 		exit sub
 	end if
 	macro_access_symbols[reference] = symbolid
-	macro_access_roles[reference] = 1
+	macro_access_roles[reference] = ACCESS_READ
 	macro_access_count += 1
 	if( reference > macro_access_last ) then macro_access_last = reference
 end sub
 
 private sub hMacroAccessSet(byval binding as longint, byref role as const string)
 	if( fbSemanticExtraFactsEnabled(FB_SEMEXTRA_MACRO_ACCESS) = FALSE ) then exit sub
-	if( binding >= 0 ) then exit sub
+	if( (binding >= 0) orelse (binding <= -macro_access_capacity) ) then exit sub
 	dim as longint reference = -binding
-	if( reference >= macro_access_capacity ) then exit sub
-	if( macro_access_roles[reference] = 0 ) then exit sub
-	select case role
-	case "read": macro_access_roles[reference] = 1
-	case "write": macro_access_roles[reference] = 2
-	case "read-write": macro_access_roles[reference] = 3
-	case "address": macro_access_roles[reference] = 4
-	case "byref": macro_access_roles[reference] = 5
-	case "callee": macro_access_roles[reference] = 6
-	end select
+	hSetRole(macro_access_roles[reference], role)
 end sub
 
 private sub hMacroAccessExport( )
@@ -93,19 +113,15 @@ private sub hMacroAccessExport( )
 	if( (fbSemanticModelFullEnabled( ) = FALSE) or _
 		(fbSemanticModelMacroProvenanceEnabled( ) = FALSE) ) then exit sub
 	for reference as longint = 1 to macro_access_last
-		dim as string role
-		select case macro_access_roles[reference]
-		case 1: role = "read"
-		case 2: role = "write"
-		case 3: role = "read-write"
-		case 4: role = "address"
-		case 5: role = "byref"
-		case 6: role = "callee"
-		case else: continue for
-		end select
+		dim as ubyte code = macro_access_roles[reference]
+		if( code = 0 ) then continue for
+		if( code > ubound(role_names) ) then
+			fbSemanticModelFailAt("invalid source access role")
+			exit sub
+		end if
 		fbSemanticModelAppendDetail("K" + TABCHAR + "symbol" + TABCHAR + _
 			fbSemanticModelNumber(macro_access_symbols[reference]) + TABCHAR + _
-			"macro-source-access:" + fbSemanticModelNumber(reference) + TABCHAR + role)
+			"macro-source-access:" + fbSemanticModelNumber(reference) + TABCHAR + *role_names(code))
 	next
 	fbSemanticModelAppendDetail("K" + TABCHAR + "symbol" + TABCHAR + _
 		fbSemanticModelNumber(fbSemanticModelSymbolId(@symbGetGlobalNamespc( ))) + TABCHAR + _
@@ -113,13 +129,10 @@ private sub hMacroAccessExport( )
 		fbSemanticModelNumber(macro_access_count))
 end sub
 
-'' end of macro-access-observer.bi
-
 
 '' Binding identities are contiguous across one invocation. Roles are staged
 '' with their module; AST copies retain the binding identity without owning
 '' this checked array. Classification never changes compiler symbol flags.
-const SEMANTIC_ACCESS_MAX_BINDINGS = 1000000
 dim shared as ubyte ptr access_roles
 dim shared as integer access_capacity
 dim shared as longint access_base, access_last
@@ -150,25 +163,21 @@ sub fbSemanticModelCaptureAccess(byval binding as longint)
 	if( binding <= access_base ) then exit sub
 	dim as longint index = binding - access_base - 1
 	if( index >= SEMANTIC_ACCESS_MAX_BINDINGS ) then
-		fbSemanticModelFailAt("semantic-access.bas:39")
+		fbSemanticModelFailAt("source access binding limit exceeded")
 		exit sub
 	end if
 	if( index >= access_capacity ) then
-		dim as integer capacity = iif(access_capacity = 0, 128, access_capacity)
-		do while( index >= capacity )
-			capacity *= 2
-			if( capacity > SEMANTIC_ACCESS_MAX_BINDINGS ) then capacity = SEMANTIC_ACCESS_MAX_BINDINGS
-		loop
-		dim as ubyte ptr storage = reallocate(access_roles, capacity)
+		dim as integer capacity = hAccessCapacity(access_capacity, index)
+		dim as ubyte ptr storage = reallocate(access_roles, cuint(capacity))
 		if( storage = NULL ) then
-			fbSemanticModelFailAt("semantic-access.bas:50")
+			fbSemanticModelFailAt("source access role allocation failed")
 			exit sub
 		end if
-		memset(storage + access_capacity, 0, capacity - access_capacity)
+		memset(storage + access_capacity, 0, cuint(capacity - access_capacity))
 		access_roles = storage
 		access_capacity = capacity
 	end if
-	access_roles[index] = 1
+	access_roles[index] = ACCESS_READ
 	if( binding > access_last ) then access_last = binding
 end sub
 
@@ -195,22 +204,24 @@ private sub hDirectSourceWrite(byval node as ASTNODE ptr, byref role as const st
 		case AST_NODECLASS_VAR
 			if( node->sym = NULL ) then exit sub
 			dim as longint identity = fbSemanticModelSymbolId(node->sym)
-			if( identity > 0 ) then
-				if( identity >= SEMANTIC_ACCESS_MAX_BINDINGS ) then fbSemanticModelFailAt("semantic-access.bas:85"): exit sub
-				if( identity >= direct_capacity ) then
-					dim as integer capacity = iif(direct_capacity = 0, 128, direct_capacity)
-					do while( identity >= capacity )
-						capacity *= 2
-						if( capacity > SEMANTIC_ACCESS_MAX_BINDINGS ) then capacity = SEMANTIC_ACCESS_MAX_BINDINGS
-					loop
-					dim as ubyte ptr storage = reallocate(direct_writes, capacity)
-					if( storage = NULL ) then fbSemanticModelFailAt("semantic-access.bas:93"): exit sub
-					memset(storage + direct_capacity, 0, capacity - direct_capacity)
-					direct_writes = storage
-					direct_capacity = capacity
-				end if
-				direct_writes[identity] = 1
+			if( identity <= 0 ) then exit sub
+			if( identity >= SEMANTIC_ACCESS_MAX_BINDINGS ) then
+				fbSemanticModelFailAt("direct write symbol limit exceeded")
+				exit sub
 			end if
+			dim as integer slot = cint(identity) \ BITS_PER_WRITE_BYTE
+			if( slot >= direct_capacity ) then
+				dim as integer capacity = hAccessCapacity(direct_capacity, slot)
+				dim as ubyte ptr storage = reallocate(direct_writes, cuint(capacity))
+				if( storage = NULL ) then
+					fbSemanticModelFailAt("direct write bitmap allocation failed")
+					exit sub
+				end if
+				memset(storage + direct_capacity, 0, cuint(capacity - direct_capacity))
+				direct_writes = storage
+				direct_capacity = capacity
+			end if
+			direct_writes[slot] = cubyte(bitset(direct_writes[slot], cint(identity) mod BITS_PER_WRITE_BYTE))
 			exit sub
 		case else
 			'' A field, index or dereference writes other storage, not the
@@ -218,17 +229,21 @@ private sub hDirectSourceWrite(byval node as ASTNODE ptr, byref role as const st
 			exit sub
 		end select
 		depth += 1
-		if( depth > 64 ) then exit sub
+		if( depth > ACCESS_MAX_WRAPPERS ) then exit sub
 	wend
 end sub
 
 function fbSemanticModelDirectSourceWrite(byval identity as longint) as integer
-	if( (identity < 1) or (identity >= direct_capacity) ) then return 0
-	return direct_writes[identity]
+	if( (identity < 1) orelse (identity >= SEMANTIC_ACCESS_MAX_BINDINGS) ) then return 0
+	dim as integer slot = cint(identity) \ BITS_PER_WRITE_BYTE
+	if( slot >= direct_capacity ) then return 0
+	'' The transport uses 0 and 1, not the BASIC true mask.
+	return (direct_writes[slot] shr (cint(identity) mod BITS_PER_WRITE_BYTE)) and 1
 end function
 
 sub fbSemanticModelSetAccess(byval node as ASTNODE ptr, byref role as const string)
-	if( (fbSemanticModelEnabled( ) = FALSE) or (node = NULL) ) then exit sub
+	if( fbSemanticModelEnabled( ) = FALSE ) then exit sub
+	if( node = NULL ) then exit sub
 	if( node->semantic_binding < 0 ) then
 		hMacroAccessSet(node->semantic_binding, role)
 		exit sub
@@ -246,23 +261,16 @@ sub fbSemanticModelSetAccess(byval node as ASTNODE ptr, byref role as const stri
 			exit sub
 		end select
 		depth += 1
-		if( (node = NULL) or (depth > 64) ) then exit sub
+		if( node = NULL ) then exit sub
+		if( depth > ACCESS_MAX_WRAPPERS ) then exit sub
 	wend
 	if( node->semantic_binding < 0 ) then
 		hMacroAccessSet(node->semantic_binding, role)
 		exit sub
 	end if
 	dim as longint index = node->semantic_binding - access_base - 1
-	if( (index < 0) or (index >= access_capacity) ) then exit sub
-	if( access_roles[index] = 0 ) then exit sub
-	select case role
-	case "read": access_roles[index] = 1
-	case "write": access_roles[index] = 2
-	case "read-write": access_roles[index] = 3
-	case "address": access_roles[index] = 4
-	case "byref": access_roles[index] = 5
-	case "callee": access_roles[index] = 6
-	end select
+	if( (index < 0) orelse (index >= access_capacity) ) then exit sub
+	hSetRole(access_roles[index], role)
 end sub
 
 sub fbSemanticModelExportAccess( )
@@ -276,25 +284,27 @@ sub fbSemanticModelExportAccess( )
 	end if
 	fbSemanticModelExportMacroCallCount(macro_call_count)
 	for binding as longint = access_base + 1 to access_last
-		dim as string role
-		select case access_roles[binding - access_base - 1]
-		case 1: role = "read"
-		case 2: role = "write"
-		case 3: role = "read-write"
-		case 4: role = "address"
-		case 5: role = "byref"
-		case 6: role = "callee"
-		case else: continue for
-		end select
-		fbSemanticModelAppendProvenance("ACC" + TABCHAR + fbSemanticModelNumber(binding) + TABCHAR + role)
+		dim as ubyte code = access_roles[binding - access_base - 1]
+		if( code = 0 ) then continue for
+		if( code > ubound(role_names) ) then
+			fbSemanticModelFailAt("invalid source access role")
+			exit sub
+		end if
+		fbSemanticModelAppendProvenance("ACC" + TABCHAR + fbSemanticModelNumber(binding) + TABCHAR + *role_names(code))
 	next
 end sub
 
 sub fbSemanticModelExportBindingLink(byval node as ASTNODE ptr, byval identity as longint)
+	if( node = NULL ) then exit sub
 	if( node->semantic_binding = 0 ) then exit sub
 	'' Generated variable tags use their independent source-access stream.
 	'' They are not selected procedure references, including after AST copies.
 	if( node->semantic_binding < 0 ) then
+		'' Check the signed tag before negating it, including LONGINT_MIN.
+		if( node->semantic_binding < -SEMANTIC_ACCESS_MAX_BINDINGS ) then
+			fbSemanticModelFailAt("invalid macro binding identity")
+			exit sub
+		end if
 		dim as longint reference = -node->semantic_binding
 		if( reference < macro_access_capacity ) then
 			if( macro_access_roles[reference] <> 0 ) then
@@ -314,9 +324,9 @@ sub fbSemanticModelExportBindingLink(byval node as ASTNODE ptr, byval identity a
 	if( node->semantic_binding < 0 ) then
 		'' Negative tags are exact macro references captured after overload
 		'' selection. Never export them as B ordinals or editable locations.
-		if( (node->class <> AST_NODECLASS_CALL) or _
-			(fbSemanticModelFullEnabled( ) = FALSE) or _
-			(fbSemanticModelMacroProvenanceEnabled( ) = FALSE) or _
+		if( (node->class <> AST_NODECLASS_CALL) orelse _
+			(fbSemanticModelFullEnabled( ) = FALSE) orelse _
+			(fbSemanticModelMacroProvenanceEnabled( ) = FALSE) orelse _
 			(macro_call_count >= SEMANTIC_ACCESS_MAX_BINDINGS) ) then
 			fbSemanticModelFailAt("invalid macro source-call association")
 			exit sub

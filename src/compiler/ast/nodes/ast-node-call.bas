@@ -44,8 +44,8 @@ end sub
 function astNewCALL _
 	( _
 		byval sym as FBSYMBOL ptr, _
-		byval ptrexpr as ASTNODE ptr = NULL, _
-		byval canprofile as integer = TRUE _
+		byval ptrexpr as ASTNODE ptr, _
+		byval canprofile as integer _
 	) as ASTNODE ptr
 
 	dim as ASTNODE ptr n = any
@@ -55,9 +55,11 @@ function astNewCALL _
 	dim as FBSYMBOL ptr semantic_target = NULL
 
 	'' sym might be null if user undefined a builtin rtl proc
-	'' and it was undefined.  rtlLookUpProc() a.k.a. PROCLOOKUP()
-	'' calls often do not check the return value for failure.
-	assert( sym <> NULL )
+	'' and it was undefined. rtlLookUpProc() already reports the error,
+	'' so return before inspecting the missing symbol.
+	if( sym = NULL ) then
+		return NULL
+	end if
 
 	'' sym might not be a proc if builtin rtl proc was redefined to
 	'' something else
@@ -84,6 +86,12 @@ function astNewCALL _
 	'' That's not the case for the array descriptor structures.
 	''
 	if( ptrexpr ) then
+		'' Error recovery can leave a function-pointer expression without a
+		'' procedure subtype. Symbol helpers below require a valid symbol.
+		if( ptrexpr->subtype = NULL ) then
+			return NULL
+		end if
+
 		if( symbIsVirtual(sym) and (symbGetIsFuncPtr(sym) = FALSE) ) then semantic_target = sym
 		assert( astGetDataType( ptrexpr ) = typeAddrOf( FB_DATATYPE_FUNCTION ) )
 		assert( (ptrexpr->subtype = sym) or (symbCalcProcMatch( ptrexpr->subtype, sym, 0 ) > FB_OVLPROC_NO_MATCH) )
@@ -98,24 +106,18 @@ function astNewCALL _
 
 	'' alloc new node
 	n = astNewNode( AST_NODECLASS_CALL, dtype, subtype )
-	function = n
 
 	n->sym = sym
 	n->l = ptrexpr
 	n->call.args = 0
 	n->call.semantic_target = semantic_target
 
-	if( sym <> NULL ) then
-		n->call.currarg = symbGetProcHeadParam( sym )
-		n->call.isrtl = symbGetIsRTL( sym )
+	n->call.currarg = symbGetProcHeadParam( sym )
+	n->call.isrtl = symbGetIsRTL( sym )
 
-		callback = symbGetProcCallback( sym )
-		if( callback <> NULL ) then
-			callback( sym )
-		end if
-	else
-		n->call.currarg = NULL
-		n->call.isrtl = FALSE
+	callback = symbGetProcCallback( sym )
+	if( callback <> NULL ) then
+		callback( sym )
 	end if
 
 	n->call.argtail = NULL
@@ -153,6 +155,7 @@ function astNewCALL _
 			end if
 		end if
 	end if
+	return n
 end function
 
 '':::::
@@ -164,6 +167,10 @@ function astNewCALLCTOR _
 
 	dim as ASTNODE ptr n = any
 
+	if( instptr = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 	n = astNewNode( AST_NODECLASS_CALLCTOR, _
 					astGetFullType( instptr ), _
 					astGetSubtype( instptr ) )
@@ -171,15 +178,15 @@ function astNewCALLCTOR _
 	n->l = procexpr
 	n->r = instptr
 
-	function = n
+	return n
 end function
 
 '' Copy-back any fixed-length strings that were passed to BYREF parameters
-private sub hCopyStringsBack( byval f as ASTNODE ptr )
+private sub hCopyStringsBack( byref f as ASTNODE )
 	dim as ASTNODE ptr t = any
 	dim as AST_TMPSTRLIST_ITEM ptr n = any, p = any
 
-	n = f->call.strtail
+	n = f.call.strtail
 	do while( n <> NULL )
 
 		t = rtlStrAssign( n->srctree, astNewVAR( n->sym ) )
@@ -195,7 +202,43 @@ end sub
 declare function irhlcErrorUDTCallBegin( byval call_node as ASTNODE ptr ) as integer
 declare sub irhlcErrorUDTCallComplete( byval index as integer, byval is_dtor as integer )
 
-function astLoadCALL( byval n as ASTNODE ptr ) as IRVREG ptr
+'' hSetupProcRegisterParameters numbers THISCALL and FASTCALL slots
+'' starting at one. Hold each argument across nested calls until we
+'' can load the two registers immediately before the call instruction.
+private type AST_REGARG
+	param as FBSYMBOL ptr
+	value as IRVREG ptr
+	target as IRVREG ptr
+	lgt as longint
+end type
+
+private sub hSaveRegisterArg _
+	( _
+		slots() as AST_REGARG, _
+		byref arg as ASTNODE, _
+		byref expr as ASTNODE, _
+		byval value as IRVREG ptr _
+	)
+
+	'' Check the ordinal before indexing, even in release builds.
+	var regnum = arg.sym->param.regnum
+	if( (regnum < lbound( slots )) orelse (regnum > ubound( slots )) orelse _
+	    (slots(regnum).param <> NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+
+	var target = irAllocVREG( typeGetDtAndPtrOnly( expr.dtype ), expr.subtype )
+	if( target = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	'' Retain the qualifiers after allocating the underlying type.
+	target->dtype = expr.dtype
+	slots(regnum) = type( arg.sym, value, target, arg.arg.lgt )
+end sub
+
+function astLoadCALL( byref n as ASTNODE ) as IRVREG ptr
 	static as integer reclevel = 0
 	'' totalstackbytes is the sum of all args and padding currently on the stack
 	'' for function calls. (Assumes recursive calls can happen only while
@@ -205,19 +248,22 @@ function astLoadCALL( byval n as ASTNODE ptr ) as IRVREG ptr
 	dim as FBSYMBOL ptr proc = any
 	dim as integer bytestopop = any, bytestoalign = any, argbytes = any
 	dim as integer prev_totalstackbytes = totalstackbytes
-	dim as IRVREG ptr vr = NULL, v1 = any, lreg = NULL, pcvr = NULL
-	dim as FBSYMBOL ptr regarg_param(0 to 1)
-	dim as IRVREG ptr regarg_value(0 to 1), regarg_target(0 to 1)
-	dim as longint regarg_length(0 to 1)
-	dim as integer regarg_count = 0
+	dim as IRVREG ptr vr = NULL, v1 = any, pcvr = NULL
+	const ARG_ECX = 1, ARG_EDX = 2
+	dim as AST_REGARG regarg(ARG_ECX to ARG_EDX)
 
 	'' ARGs can contain CALLs themselves, then astLoadCALL() will recurse
+	proc = n.sym
+	if( proc = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+
 	reclevel += 1
 
 	dim as integer c_owner_resource = -1
-	proc = n->sym
 	if( ast.doemit and (env.clopt.backend = FB_BACKEND_GCC or env.clopt.backend = FB_BACKEND_CLANG) ) then
-		c_owner_resource = irhlcErrorUDTCallBegin(n)
+		c_owner_resource = irhlcErrorUDTCallBegin(@n)
 	end if
 
 	if( (env.clopt.backend = FB_BACKEND_GAS) andalso _
@@ -227,7 +273,7 @@ function astLoadCALL( byval n as ASTNODE ptr ) as IRVREG ptr
 		'' assuming the current stack pointer was already aligned that way
 		'' before the first (non-recursive) call to astLoadCALL.
 		argbytes = 0
-		arg = n->r
+		arg = n.r
 		while( arg )
 			l = arg->l
 			if( arg->sym->param.regnum = 0 ) then
@@ -263,7 +309,7 @@ function astLoadCALL( byval n as ASTNODE ptr ) as IRVREG ptr
 	'' argument.
 
 	'' Push each argument
-	arg = n->r
+	arg = n.r
 	while( arg )
 		nextarg = arg->r
 		l = arg->l
@@ -291,20 +337,7 @@ function astLoadCALL( byval n as ASTNODE ptr ) as IRVREG ptr
 
 		if( ast.doemit ) then
 			if( arg->sym->param.regnum <> 0 ) then
-				lreg = irAllocVREG( typeGetDtAndPtrOnly( l->dtype ), l->subtype )
-				'' regFamily should be irrelevent for thiscall/fastcall
-				'' lreg->regFamily = IR_REG_FPU_STACK | IR_REG_SSE
-				lreg->dtype = l->dtype
-			else
-				lreg = NULL
-			end if
-			if( lreg <> NULL ) then
-				assert( regarg_count <= ubound( regarg_param ) )
-				regarg_param(regarg_count) = arg->sym
-				regarg_value(regarg_count) = v1
-				regarg_target(regarg_count) = lreg
-				regarg_length(regarg_count) = arg->arg.lgt
-				regarg_count += 1
+				hSaveRegisterArg( regarg(), *arg, *l, v1 )
 
 				'' The deferred ECX/EDX load keeps this value live while
 				'' later arguments are evaluated.  Spill it now so those
@@ -339,12 +372,12 @@ function astLoadCALL( byval n as ASTNODE ptr ) as IRVREG ptr
 			'' Clear a structure result so assignments to its fields start from
 			'' a defined state. Scalar result slots are written by the callee.
 			if( (symbGetType( proc ) = FB_DATATYPE_STRUCT) andalso _
-			    (symbHasCtor( n->call.tmpres ) = FALSE) ) then
-				astLoad( astBuildTempVarClear( n->call.tmpres ) )
+			    (symbHasCtor( n.call.tmpres ) = FALSE) ) then
+				astLoad( astBuildTempVarClear( n.call.tmpres ) )
 			end if
 
 			'' Pass the address of the temp result slot.
-			l = astNewVAR( n->call.tmpres )
+			l = astNewVAR( n.call.tmpres )
 			l = astNewADDROF( l )
 			v1 = astLoad( l )
 			'' (passing NULL param, because the hidden result parameter has
@@ -356,28 +389,22 @@ function astLoadCALL( byval n as ASTNODE ptr ) as IRVREG ptr
 
 	if( ast.doemit ) then
 		'' SUB or function result ignored?
-		if( astGetDataType( n ) = FB_DATATYPE_VOID ) then
+		if( astGetDataType( @n ) = FB_DATATYPE_VOID ) then
 			vr = NULL
 		else
 
-			'' va_list mangling is handled by the emitter. Other return types
-			'' must already have been remapped when returning BYREF.
-			if( typeGetMangleDt( astGetFullType( n ) ) <> FB_DATATYPE_VA_LIST ) then
+			'' The emitter handles va_list. Other BYREF results must
+			'' already have been remapped by astBuildByrefResultDeref().
+			assert( (typeGetMangleDt( n.dtype ) = FB_DATATYPE_VA_LIST) orelse _
+			        (symbIsReturnByRef( proc ) = FALSE) orelse _
+			        (typeGetDtPtrAndMangleDtOnly( n.dtype ) = _
+			         typeGetDtPtrAndMangleDtOnly( symbGetProcRealType( proc ) )) )
 
-				'' When returning BYREF the CALL's dtype should have
-				'' been remapped by astBuildByrefResultDeref()
-				assert( iif( symbIsReturnByRef( proc ), _
-						typeGetDtPtrAndMangleDtOnly( astGetFullType( n ) ) = typeGetDtPtrAndMangleDtOnly( symbGetProcRealType( proc ) ), _
-						TRUE ) )
-			end if
-
-			if( symbIsGAS32CLongDoubleCAbiResult( proc ) ) then
-				'' The result pointer is carried as backend metadata, not as a
-				'' C argument. The GAS32 emitter stores ST(0) into this slot.
-				vr = NULL
-			elseif( symbProcReturnsOnStack( proc ) andalso _
-			    typeIsInteger128Scalar( symbGetFullType( proc ) ) ) then
-				'' The hidden result slot already contains the full scalar value.
+			if( symbIsGAS32CLongDoubleCAbiResult( proc ) orelse _
+			    (symbProcReturnsOnStack( proc ) andalso typeIsInteger128Scalar( symbGetFullType( proc ) )) ) then
+				'' Neither result needs a new register. GAS32 stores ST(0)
+				'' via backend metadata and the 128-bit scalar already has
+				'' a hidden result slot.
 				vr = NULL
 			else
 				vr = irAllocVREG( symbGetProcRealType( proc ), _
@@ -391,15 +418,15 @@ function astLoadCALL( byval n as ASTNODE ptr ) as IRVREG ptr
 	end if
 
 	'' signal function start for profiling
-	if( n->call.profbegin <> NULL ) then
-		pcvr = astLoad( n->call.profbegin )
-		astDelNode( n->call.profbegin )
-		n->call.profbegin = NULL
+	if( n.call.profbegin <> NULL ) then
+		pcvr = astLoad( n.call.profbegin )
+		astDelNode( n.call.profbegin )
+		n.call.profbegin = NULL
 	end if
 
 	'' Evaluate a function-pointer expression before loading register
 	'' arguments because it may contain a call of its own.
-	l = n->l
+	l = n.l
 	var is_indirect = (l <> NULL)
 	dim as IRVREG ptr call_target = NULL
 	if( is_indirect ) then
@@ -409,13 +436,13 @@ function astLoadCALL( byval n as ASTNODE ptr ) as IRVREG ptr
 
 	if( ast.doemit ) then
 		if( symbIsGAS32CLongDoubleCAbiResult( proc ) ) then
-			l = astNewVAR( n->call.tmpres )
+			l = astNewVAR( n.call.tmpres )
 			l = astNewADDROF( l )
 			vr = astLoad( l )
 			astDelNode( l )
 		end if
 
-		if( regarg_count > 0 ) then
+		if( (regarg(ARG_ECX).param <> NULL) or (regarg(ARG_EDX).param <> NULL) ) then
 			'' Profiling and function-pointer evaluation happen after the
 			'' arguments.  Preserve any values they leave live before ECX and
 			'' EDX are assigned for the call.
@@ -424,13 +451,12 @@ function astLoadCALL( byval n as ASTNODE ptr ) as IRVREG ptr
 
 		'' Load EDX first and ECX last. The register loads are adjacent to the
 		'' call, so no intervening expression can overwrite either argument.
-		for regnum as integer = 2 to 1 step -1
-			for i as integer = 0 to regarg_count - 1
-				if( regarg_param(i)->param.regnum = regnum ) then
-					irEmitPUSHARG( regarg_param(i), regarg_value(i), _
-					               regarg_length(i), reclevel, regarg_target(i) )
+		for regnum as integer = ARG_EDX to ARG_ECX step -1
+			with regarg(regnum)
+				if( .param <> NULL ) then
+					irEmitPUSHARG( .param, .value, .lgt, reclevel, .target )
 				end if
-			next
+			end with
 		next
 
 		'' Copy only carried identities after recursive argument/target loading.
@@ -438,7 +464,7 @@ function astLoadCALL( byval n as ASTNODE ptr ) as IRVREG ptr
 		'' and deferred string copyback calls must not inherit this source call.
 		dim as FBSYMBOL ptr semantic_caller = NULL
 		if( astGetProc( ) <> NULL ) then semantic_caller = astGetProc( )->sym
-		fbSemanticModelCallAbiContext(n, semantic_caller)
+		fbSemanticModelCallAbiContext(@n, semantic_caller)
 		fbSemanticModelLoadCall(proc, is_indirect, "call")
 		if( is_indirect ) then
 			irEmitCALLPTR( proc, call_target, vr, bytestopop, reclevel )
@@ -454,7 +480,7 @@ function astLoadCALL( byval n as ASTNODE ptr ) as IRVREG ptr
 		elseif( symbProcReturnsOnStack( proc ) andalso _
 		    typeIsInteger128Scalar( symbGetFullType( proc ) ) ) then
 			'' Expose the caller-owned result slot as the scalar expression value.
-			l = astNewVAR( n->call.tmpres )
+			l = astNewVAR( n.call.tmpres )
 			vr = astLoad( l )
 			astDelNode( l )
 		end if
@@ -463,16 +489,16 @@ function astLoadCALL( byval n as ASTNODE ptr ) as IRVREG ptr
 	totalstackbytes = prev_totalstackbytes
 
 	'' signal function end for profiling
-	if( n->call.profend <> NULL ) then
+	if( n.call.profend <> NULL ) then
 		if( pcvr ) then
 			if( ast.doemit ) then
 				irEmitPUSHARG( NULL, pcvr, 0, reclevel, NULL )
-				fbSemanticModelLoadCall(n->call.profend->sym, FALSE, "profile-end")
-				irEmitCALLFUNCT( n->call.profend->sym, 0, NULL, reclevel )
+				fbSemanticModelLoadCall(n.call.profend->sym, FALSE, "profile-end")
+				irEmitCALLFUNCT( n.call.profend->sym, 0, NULL, reclevel )
 			end if
 		end if
-		astDelTree( n->call.profend )
-		n->call.profend = NULL
+		astDelTree( n.call.profend )
+		n.call.profend = NULL
 	end if
 
 	hCopyStringsBack( n )
@@ -483,21 +509,21 @@ function astLoadCALL( byval n as ASTNODE ptr ) as IRVREG ptr
 
 	reclevel -= 1
 
-	function = vr
+	return vr
 end function
 
-function astLoadCALLCTOR( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadCALLCTOR( byref n as ASTNODE ) as IRVREG ptr
 	dim as IRVREG ptr vr = any
 
 	'' flush the ctor CALL to initialize the temp var
-	astLoad( n->l )
-	astDelNode( n->l )
+	astLoad( n.l )
+	astDelNode( n.l )
 
 	'' return the VAR access to the temp var
-	vr = astLoad( n->r )
-	astDelNode( n->r )
+	vr = astLoad( n.r )
+	astDelNode( n.r )
 
-	function = vr
+	return vr
 end function
 
 '':::::
@@ -507,7 +533,11 @@ sub astCloneCALL _
 		byval c as ASTNODE ptr _
 	)
 
-	'' profiled function have sub nodes
+	if( (n = NULL) orelse (c = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	'' The profiling calls are children outside the regular argument list.
 	scope
 		dim as ASTNODE ptr t = any
 
@@ -537,16 +567,12 @@ sub astCloneCALL _
 		loop
 	end scope
 
-	'' Find the last ARG (if any); for each ARG...
-	n = c->r
-	while( n )
-		'' last one?
-		if( n->r = NULL ) then
-			exit while
-		end if
-		n = n->r
+	'' The cloned list belongs to c, including its final ARG node.
+	c->call.argtail = c->r
+	while( c->call.argtail <> NULL )
+		if( c->call.argtail->r = NULL ) then exit while
+		c->call.argtail = c->call.argtail->r
 	wend
-	c->call.argtail = n
 
 end sub
 
@@ -556,7 +582,8 @@ sub astDelCALL _
 		byval n as ASTNODE ptr _
 	)
 
-	'' profiled function have sub nodes
+	if( n = NULL ) then exit sub
+
 	if( n->call.profbegin <> NULL ) then
 		astDelTree( n->call.profbegin )
 		astDelTree( n->call.profend )
@@ -586,7 +613,8 @@ sub astReplaceSymbolOnCALL _
 		byval new_sym as FBSYMBOL ptr _
 	)
 
-	'' profiled function have sub nodes
+	if( n = NULL ) then exit sub
+
 	if( n->call.profbegin <> NULL ) then
 		astReplaceSymbolOnTree( n->call.profbegin, old_sym, new_sym )
 		astReplaceSymbolOnTree( n->call.profend, old_sym, new_sym )
@@ -661,12 +689,13 @@ function astBuildByrefResultDeref( byval expr as ASTNODE ptr ) as ASTNODE ptr
 
 	'' Only for CALLs; it could be a CONST( 0 ) after error recovery in
 	'' cProcArgList()
+	if( expr = NULL ) then return NULL
 	if( astIsCALL( expr ) = FALSE ) then
 		return expr
 	end if
 
 	'' And only if it actually has a BYREF result
-	if( symbIsReturnByref( expr->sym ) = FALSE ) then
+	if( (expr->sym = NULL) orelse (symbIsReturnByref( expr->sym ) = FALSE) ) then
 		return expr
 	end if
 
@@ -689,17 +718,17 @@ function astBuildByrefResultDeref( byval expr as ASTNODE ptr ) as ASTNODE ptr
 
 	astSetType( expr, dtype, subtype )
 
-	function = astNewDEREF( expr )
+	return astNewDEREF( expr )
 end function
 
 function astIsByrefResultDeref( byval expr as ASTNODE ptr ) as integer
-	function = FALSE
-	'' DEREF with expression? (and not just DEREF of a constant)
-	if( astIsDEREF( expr ) andalso expr->l ) then
-		if( astIsCALL( expr->l ) ) then
-			function = symbIsReturnByref( expr->l->sym )
-		end if
-	end if
+	if( expr = NULL ) then return FALSE
+	if( astIsDEREF( expr ) = FALSE ) then return FALSE
+	var callnode = expr->l
+	if( callnode = NULL ) then return FALSE
+	if( astIsCALL( callnode ) = FALSE ) then return FALSE
+	if( callnode->sym = NULL ) then return FALSE
+	return symbIsReturnByref( callnode->sym )
 end function
 
 function astRemoveByrefResultDeref( byval expr as ASTNODE ptr ) as ASTNODE ptr
@@ -719,12 +748,13 @@ private function hCanIgnoreFunctionResult( byval dtype as integer ) as integer
 			return TRUE
 		end select
 	end if
-	function = FALSE
+	return FALSE
 end function
 
 function astIgnoreCallResult( byval n as ASTNODE ptr ) as ASTNODE ptr
 	dim as integer dtype = any
 
+	if( n = NULL ) then return NULL
 	assert( astIsCALL( n ) )
 	dtype = astGetDataType( n )
 
@@ -768,7 +798,7 @@ function astIgnoreCallResult( byval n as ASTNODE ptr ) as ASTNODE ptr
 	'' - also floats, because the ASM backend takes care to pop st(0) from
 	''   the FPU stack as needed by the ABI
 	astSetType( n, FB_DATATYPE_VOID, NULL )
-	function = n
+	return n
 end function
 
 '' Build a fake CALL to the given procedure, to be used for error recovery.
@@ -783,7 +813,7 @@ function astBuildFakeCall( byval proc as FBSYMBOL ptr ) as ASTNODE ptr
 		param = param->next
 	wend
 
-	function = c
+	return c
 end function
 
 '' end of ast/nodes/ast-node-call.bas

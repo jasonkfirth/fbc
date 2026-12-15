@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - semantic source contexts
 '' File: tooling/semantic-source.bas
+'' The module owns the source revision table. Include depth selects the current
+'' file and revision during recursive inclusion.
 '' Purpose: Preserve actual file revisions and source context occurrences.
 '' Responsibilities: Observe open/close, include outcomes, remaps, and origins.
 '' This file intentionally does NOT contain: path search, decoding, or parsing.
@@ -26,7 +28,7 @@ dim shared as longint semantic_source_ids(0 to FB_MAXINCRECLEVEL)
 '' actual opened revision's path separately for observers with raw coordinates.
 dim shared as string semantic_source_paths(0 to FB_MAXINCRECLEVEL)
 dim shared as any ptr semantic_source_revisions(0 to FB_MAXINCRECLEVEL)
-dim shared as integer semantic_source_handles(0 to FB_MAXINCRECLEVEL)
+dim shared as long semantic_source_handles(0 to FB_MAXINCRECLEVEL)
 dim shared as integer semantic_source_formats(0 to FB_MAXINCRECLEVEL)
 dim shared as integer semantic_source_regular(0 to FB_MAXINCRECLEVEL)
 '' Serial source occurrences own their counts, including include-once outcomes.
@@ -84,7 +86,7 @@ function fbSemanticModelSourcePath( byval identity as longint ) as string
 	return ""
 end function
 
-function fbSemanticModelSourceHandle( byval identity as longint, byref format as integer ) as integer
+function fbSemanticModelSourceHandle( byval identity as longint, byref format as integer ) as long
 	if( identity = 0 ) then return 0
 	for depth as integer = 0 to FB_MAXINCRECLEVEL
 		if( (semantic_source_ids(depth) = identity) and (semantic_source_revisions(depth) <> NULL) and semantic_source_regular(depth) ) then
@@ -99,7 +101,7 @@ sub fbSemanticModelOpenSource(byref filename as const string, byval depth as int
 	byref kind as const string, byref requested as const string, byval directive as LEX_LOCATION ptr)
 	fbSemanticLinkSourceOpen(filename, depth)
 	if( fbSemanticModelEnabled( ) = FALSE ) then exit sub
-	if( (depth < 0) or (depth > FB_MAXINCRECLEVEL) or (semantic_source_revisions(depth) <> NULL) ) then
+	if( (depth < 0) orelse (depth > FB_MAXINCRECLEVEL) orelse (semantic_source_revisions(depth) <> NULL) ) then
 		fbSemanticModelFailAt("semantic-source.bas:74")
 		exit sub
 	end if
@@ -139,7 +141,7 @@ end sub
 
 sub fbSemanticModelCloseSource(byval depth as integer)
 	fbSemanticLinkSourceClose(depth)
-	if( (depth < 0) or (depth > FB_MAXINCRECLEVEL) ) then exit sub
+	if( (depth < 0) orelse (depth > FB_MAXINCRECLEVEL) ) then exit sub
 	if( semantic_source_revisions(depth) = NULL ) then exit sub
 	dim as long status = fbSemanticSourceClose(semantic_source_revisions(depth))
 	semantic_source_revisions(depth) = NULL
@@ -174,7 +176,7 @@ sub fbSemanticModelSourcePolicyInput _
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
 	dim as integer depth = env.includerec
 	dim as longint sourceid = fbSemanticModelCurrentSource( )
-	if( (sourceid = 0) or (depth < 0) or (depth > FB_MAXINCRECLEVEL) ) then
+	if( (sourceid = 0) orelse (depth < 0) orelse (depth > FB_MAXINCRECLEVEL) ) then
 		fbSemanticModelFailAt("semantic-source.bas:header-policy")
 		exit sub
 	end if
@@ -184,7 +186,7 @@ sub fbSemanticModelSourcePolicyInput _
 	case "namespace-import"
 		dim as longint statementid = fbSemanticModelCurrentStatement( )
 		dim as longint recipient = fbSemanticModelSymbolId(symbGetCurrentNamespc( ))
-		if( (statementid = 0) or (recipient = 0) ) then
+		if( (statementid = 0) orelse (recipient = 0) ) then
 			fbSemanticModelFailAt("semantic-source.bas:import-recipient")
 			exit sub
 		end if

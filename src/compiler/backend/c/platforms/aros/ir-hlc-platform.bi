@@ -73,7 +73,7 @@ private function irHlcArosEmitNan _
 		text = "(-" + text + ")"
 	end if
 
-	function = TRUE
+	return TRUE
 end function
 
 #endif

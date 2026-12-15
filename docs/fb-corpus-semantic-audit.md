@@ -131,21 +131,23 @@ rendered PPM files have identical bytes between the two backends. The larger
 matrix stops at compiler emission; GUI behavior and every project's runtime
 are outside this audit.
 
-## Reproduce
+## Original reproduction steps
 
-Capture fresh GCC controls and audit the successful projects:
+The October 2, 2026 audit used the following command to capture GCC controls
+and audit the successful projects:
 
 ```sh
 make compiler-semantic-projects-test \
   COMPILER_SEMANTIC_PROJECTS_FLAGS="--corpus /home/jkfirth/fb_corpus --fbc ./bin/fbc --output out/fb-corpus-audit --jobs 3"
 ```
 
-The recipes live in `build_scripts/fb-corpus-semantic-projects.json`. Select a
-project with `--project`, capture controls alone with `--prepare-only`, or
-replay a frozen `--snapshot`. The runner accepts `--backend`, `--case`, and
-`--resume`; resume requires the same compiler, validator, helper, plan,
-selections, and timestamp setting. Completed models and emissions are compressed
-without changing their bytes.
+The project recipes used by the audit are recorded in
+`build_scripts/fb-corpus-semantic-projects.json`. The runner selected projects
+with `--project`, captured controls alone with `--prepare-only`, and replayed
+frozen inputs with `--snapshot`. It accepted `--backend`, `--case`, and
+`--resume`. Resuming required the same compiler, validator, helper, plan,
+selections, and timestamp setting. Completed models and emissions were
+compressed without changing their bytes.
 
 Evidence is retained under `out/fb-corpus-semantic-20261002/`:
 

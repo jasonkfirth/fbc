@@ -221,6 +221,19 @@ sub hSkipCompound _
 end sub
 
 '':::::
+'' File and console statements accept the same file-number expression.
+'' Keep the file-specific diagnostic and recover with an integer zero so
+'' the caller can continue parsing the rest of the statement.
+function hFileNumberExpression( ) as ASTNODE ptr
+	var expr = cExpression( )
+	if( expr <> NULL ) then return expr
+
+	errReport( FB_ERRMSG_EXPECTEDFILENUMBEREXPRESSION )
+	return fbSemanticModelRecoveryNode( _
+		astNewCONSTz( FB_DATATYPE_INTEGER ), "replacement-zero", __FUNCTION__, _
+		"parser/parser-helper.bas", __LINE__)
+end function
+
 function hMatchExpr _
 	( _
 		byval dtype as integer _
@@ -241,7 +254,7 @@ function hMatchExpr _
 			"parser/parser-helper.bas", __LINE__)
 	end if
 
-	function = expr
+	return expr
 
 end function
 
@@ -263,7 +276,7 @@ sub hDisallowVirtualCtor( byref attrib as FB_SYMBATTRIB, byref pattrib as FB_PRO
 		else
 			errReport( FB_ERRMSG_VIRTUALCTOR )
 		end if
-		pattrib and= not (FB_PROCATTRIB_ABSTRACT or FB_ERRMSG_VIRTUALCTOR)
+		pattrib and= not (FB_PROCATTRIB_ABSTRACT or FB_PROCATTRIB_VIRTUAL)
 	end if
 end sub
 
@@ -337,6 +350,7 @@ end sub
 
 '':::::
 sub hComplainAboutConstDynamicArray( byval sym as FBSYMBOL ptr )
+	if( sym = NULL ) then exit sub
 	'' Disallow const dynamic arrays, they could never be assigned,
 	'' since dynamic arrays aren't allowed to have initializers.
 	if( typeIsConst( symbGetFullType( sym ) ) ) then
@@ -424,16 +438,14 @@ private function hExprTbIsConst _
 	) as integer
 
 	for i as integer = 0 to dimensions-1
-		if( astIsCONST( exprTB(i, 0) ) = FALSE ) then
-			return FALSE
-		elseif( exprTB(i, 1) = NULL ) then
-			'' do nothing, allow NULL expression here for ellipsis
-		elseif( astIsCONST( exprTB(i, 1) ) = FALSE ) then
+		'' An ellipsis leaves the upper bound for the initializer.
+		if( astIsCONST( exprTB(i, 0) ) = FALSE ) then return FALSE
+		if( (exprTB(i, 1) <> NULL) andalso (astIsCONST( exprTB(i, 1) ) = FALSE) ) then
 			return FALSE
 		end if
 	next
 
-	function = TRUE
+	return TRUE
 end function
 
 '':::::

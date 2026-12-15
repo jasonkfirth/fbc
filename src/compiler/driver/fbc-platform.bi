@@ -144,7 +144,7 @@ end sub
 #include once "driver/platforms/amiga/fbc-platform.bi"
 
 '' must be same order as enum FB_COMPTARGET
-static shared as FBC_PLATFORM_HOOKS fbcplatforms(0 to FB_COMPTARGETS-1) = _
+static shared as const FBC_PLATFORM_HOOKS fbcplatforms(0 to FB_COMPTARGETS-1) = _
 { _
 	( @fbcPlatformGetDefaultLinkerTool, @fbcWin32PlatformAddDefaultLibPaths, _
 	  @fbcWin32PlatformAddGfxLibs, @fbcWin32PlatformAddSfxLibs, _
@@ -248,7 +248,7 @@ function fbcPlatformGetToolPrefix( byval cputype as integer ) as string
 		return fbcWincePlatformGetToolPrefix( cputype )
 	end select
 
-	function = ""
+	return ""
 end function
 
 sub fbcPlatformAddDefaultIncludePaths( byref incpath as string )
@@ -274,7 +274,7 @@ function fbcPlatformCompilesDirectlyToObject( ) as integer
 		return fbcWincePlatformCompilesDirectlyToObject( )
 	end select
 
-	function = FALSE
+	return FALSE
 end function
 
 function fbcPlatformGetClangTargetOption( ) as string
@@ -283,7 +283,7 @@ function fbcPlatformGetClangTargetOption( ) as string
 		return fbcWincePlatformGetClangTargetOption( )
 	end select
 
-	function = ""
+	return ""
 end function
 
 function fbcPlatformSupportsSupplementaryLinkerScript( ) as integer
@@ -294,7 +294,7 @@ function fbcPlatformSupportsSupplementaryLinkerScript( ) as integer
 		return fbcWincePlatformSupportsSupplementaryLinkerScript( )
 	end select
 
-	function = TRUE
+	return TRUE
 end function
 
 sub fbcPlatformAdjustParsedCpuType _
@@ -338,7 +338,7 @@ function fbcPlatformAddCCompilerCpuOptions _
 		return fbcWincePlatformAddCCompilerCpuOptions( ccline )
 	end select
 
-	function = FALSE
+	return FALSE
 end function
 
 function fbcPlatformUsesCompilerDriverAssembler( ) as integer
@@ -351,7 +351,7 @@ function fbcPlatformUsesCompilerDriverAssembler( ) as integer
 		return fbcWincePlatformUsesCompilerDriverAssembler( )
 	end select
 
-	function = FALSE
+	return FALSE
 end function
 
 sub fbcPlatformAddAssemblerOptions( byref ascline as string )
@@ -399,7 +399,7 @@ function fbcPlatformMapLibName( byref libname as string ) as string
 		end if
 	end select
 
-	function = libname
+	return libname
 end function
 
 sub fbcPlatformAddLinkerFrameworks( byref ldcline as string )

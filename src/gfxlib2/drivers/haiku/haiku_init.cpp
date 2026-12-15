@@ -164,6 +164,12 @@ static int32 fb_haiku_event_thread_func(void *userdata)
         }
     }
 
+    /* The default 100-pixel inset can push a desktop-sized window's
+       controls off screen. Ask the app_server to account for the tab and
+       borders without resizing the framebuffer or moving fullscreen views. */
+    if (!(fb_haiku.flags & DRIVER_FULLSCREEN))
+        g_win->MoveOnScreen(B_MOVE_IF_PARTIALLY_OFFSCREEN);
+
     g_win->Show();
 
     if (g_win->Lock()) {

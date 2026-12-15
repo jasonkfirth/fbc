@@ -1,4 +1,7 @@
-'' FreeBASIC binding for tre-0.8.0
+'' FreeBASIC binding for TRE 0.9.0
+'' File: tre/tre.bi
+'' Purpose: Declare the prefixed TRE API and its C data layouts.
+'' The legacy POSIX names live in tre/regex.bi.
 ''
 '' based on the C header files:
 ''   This is the license, copyright notice, and disclaimer for TRE, a regex
@@ -54,6 +57,10 @@ const TRE_H = 1
 	const REG_OK = 0
 	type reg_errcode_t as long
 	const REG_LITERAL = &h1000
+	'' The Darwin system regex binding supplies its own REG_BADMAX.
+	#ifndef __FB_DARWIN__
+		const REG_BADMAX = REG_BADBR
+	#endif
 #else
 	type regoff_t as long
 
@@ -83,6 +90,7 @@ const TRE_H = 1
 		REG_ERANGE
 		REG_ESPACE
 		REG_BADRPT
+		REG_BADMAX
 	end enum
 
 	const REG_EXTENDED = 1
@@ -99,6 +107,7 @@ const REG_BASIC = 0
 
 const REG_RIGHT_ASSOC = REG_LITERAL shl 1
 const REG_UNGREEDY = REG_RIGHT_ASSOC shl 1
+const REG_USEBYTES = REG_UNGREEDY shl 1
 
 #ifdef TRE_USE_SYSTEM_REGEX_H
 	const REG_APPROX_MATCHER = &h1000
@@ -132,6 +141,13 @@ declare function tre_regnexec(byval preg as const regex_t ptr, byval string as c
 declare function tre_regwncomp(byval preg as regex_t ptr, byval regex as const wstring ptr, byval len as uinteger, byval cflags as long) as long
 declare function tre_regwnexec(byval preg as const regex_t ptr, byval string as const wstring ptr, byval len as uinteger, byval nmatch as uinteger, byval pmatch as regmatch_t ptr, byval eflags as long) as long
 
+'' The byte APIs bypass locale conversion. The length-based forms accept
+'' embedded NUL bytes and take lengths in bytes.
+declare function tre_regcompb(byval preg as regex_t ptr, byval regex as const zstring ptr, byval cflags as long) as long
+declare function tre_regexecb(byval preg as const regex_t ptr, byval string as const zstring ptr, byval nmatch as uinteger, byval pmatch as regmatch_t ptr, byval eflags as long) as long
+declare function tre_regncompb(byval preg as regex_t ptr, byval regex as const zstring ptr, byval len as uinteger, byval cflags as long) as long
+declare function tre_regnexecb(byval preg as const regex_t ptr, byval string as const zstring ptr, byval len as uinteger, byval nmatch as uinteger, byval pmatch as regmatch_t ptr, byval eflags as long) as long
+
 type regaparams_t
 	cost_ins as long
 	cost_del as long
@@ -154,6 +170,7 @@ end type
 
 declare function tre_regaexec(byval preg as const regex_t ptr, byval string as const zstring ptr, byval match as regamatch_t ptr, byval params as regaparams_t, byval eflags as long) as long
 declare function tre_reganexec(byval preg as const regex_t ptr, byval string as const zstring ptr, byval len as uinteger, byval match as regamatch_t ptr, byval params as regaparams_t, byval eflags as long) as long
+declare function tre_regaexecb(byval preg as const regex_t ptr, byval string as const zstring ptr, byval match as regamatch_t ptr, byval params as regaparams_t, byval eflags as long) as long
 declare function tre_regawexec(byval preg as const regex_t ptr, byval string as const wstring ptr, byval match as regamatch_t ptr, byval params as regaparams_t, byval eflags as long) as long
 declare function tre_regawnexec(byval preg as const regex_t ptr, byval string as const wstring ptr, byval len as uinteger, byval match as regamatch_t ptr, byval params as regaparams_t, byval eflags as long) as long
 declare sub tre_regaparams_default(byval params as regaparams_t ptr)
@@ -182,3 +199,5 @@ declare function tre_have_backrefs(byval preg as const regex_t ptr) as long
 declare function tre_have_approx(byval preg as const regex_t ptr) as long
 
 end extern
+
+'' end of tre/tre.bi

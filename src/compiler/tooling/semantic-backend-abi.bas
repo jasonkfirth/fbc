@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - selected backend ABI signatures
 '' File: tooling/semantic-backend-abi.bas
+'' Module state ownership: The signature list owns the records. The hash only indexes them.
 '' Purpose: Preserve actual selected backend signature components without guessing.
 '' Responsibilities: Signature identities, exact spellings, component order and closure.
 '' This file intentionally does NOT contain: formatting, type lowering or native pointers.
@@ -127,22 +128,22 @@ sub fbSemanticModelBackendAbiParameter( byval signature as longint, byval param 
 	dim as integer valid = TRUE
 	select case kind
 	case "variadic"
-		valid = (param <> NULL) and (part = 0) and (parts = 0) and (spelling = "...") and _
-			(dtype = FB_DATATYPE_INVALID) and (len(attributes) = 0)
+		valid = (param <> NULL) andalso (part = 0) andalso (parts = 0) andalso (spelling = "...") andalso _
+			(dtype = FB_DATATYPE_INVALID) andalso (len(attributes) = 0)
 	case "hidden-result"
-		valid = (param = NULL) and (part = 0) and (parts = 1) and (item->components = 0) and (dtype <> FB_DATATYPE_INVALID)
+		valid = (param = NULL) andalso (part = 0) andalso (parts = 1) andalso (item->components = 0) andalso (dtype <> FB_DATATYPE_INVALID)
 	case "i386-int128-low", "i386-int128-high"
-		valid = (item->stage = "llvm") and (param <> NULL) and (parts = 2) and _
-			(part = abs(kind = "i386-int128-high")) and (spelling = "i64") and _
-			(dtype = FB_DATATYPE_ULONGINT) and (subtype = NULL) and (len(attributes) = 0)
+		valid = (item->stage = "llvm") andalso (param <> NULL) andalso (parts = 2) andalso _
+			(part = abs(kind = "i386-int128-high")) andalso (spelling = "i64") andalso _
+			(dtype = FB_DATATYPE_ULONGINT) andalso (subtype = NULL) andalso (len(attributes) = 0)
 	case "value", "libc-adjusted", "memory-byval", "va-list-decay"
-		valid = (param <> NULL) and (part = 0) and (parts = 1) and (dtype <> FB_DATATYPE_INVALID)
+		valid = (param <> NULL) andalso (part = 0) andalso (parts = 1) andalso (dtype <> FB_DATATYPE_INVALID)
 		if( kind = "libc-adjusted" ) then valid and= (item->stage = "c")
 		if( (kind = "memory-byval") or (kind = "va-list-decay") ) then valid and= (item->stage = "llvm")
 		if( kind <> "memory-byval" ) then valid and= (len(attributes) = 0)
 	case "argv", "libc-callback"
-		valid = (item->stage = "c") and (param <> NULL) and (part = 0) and (parts = 1) and _
-			(dtype = FB_DATATYPE_INVALID) and (len(attributes) = 0)
+		valid = (item->stage = "c") andalso (param <> NULL) andalso (part = 0) andalso (parts = 1) andalso _
+			(dtype = FB_DATATYPE_INVALID) andalso (len(attributes) = 0)
 		if( kind = "argv" ) then valid and= (spelling = "char**")
 	case else
 		valid = FALSE
@@ -151,8 +152,8 @@ sub fbSemanticModelBackendAbiParameter( byval signature as longint, byval param 
 		fbSemanticModelFailAt("selected backend ABI component contradicts its kind")
 		exit sub
 	end if
-	if( (backend_component_count >= BACKEND_ABI_LIMIT) or (part < 0) or (parts < 0) or _
-		(len(spelling) = 0) or (len(spelling) > BACKEND_ABI_TYPE_BYTES) or (len(attributes) > BACKEND_ABI_TYPE_BYTES) ) then
+	if( (backend_component_count >= BACKEND_ABI_LIMIT) orelse (part < 0) orelse (parts < 0) orelse _
+		(len(spelling) = 0) orelse (len(spelling) > BACKEND_ABI_TYPE_BYTES) orelse (len(attributes) > BACKEND_ABI_TYPE_BYTES) ) then
 		fbSemanticModelFailAt("selected backend ABI component exceeds its bound")
 		exit sub
 	end if

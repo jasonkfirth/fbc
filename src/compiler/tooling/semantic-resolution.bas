@@ -84,7 +84,8 @@ end function
 
 private function hSnapshot( byval sym as FBSYMBOL ptr ) as string
 	dim as integer symbol_class = 0, params = -1
-	dim as longint dtype = FB_DATATYPE_INVALID, attrib, pattrib
+	dim as longint dtype = FB_DATATYPE_INVALID
+	dim as longint attrib, pattrib
 	dim as FBSYMBOL ptr owner = NULL
 	if( sym <> NULL ) then
 		symbol_class = sym->class
@@ -104,8 +105,8 @@ end function
 private sub hContext( byval event_id as longint, byval subject as FBSYMBOL ptr, _
 	byval left_type as FBSYMBOL ptr, byval right_type as FBSYMBOL ptr, byval arg as ASTNODE ptr = NULL )
 	if( hEnabled( ) = FALSE ) then exit sub
-	if( (subject = cast(FBSYMBOL ptr, INVALID)) or (left_type = cast(FBSYMBOL ptr, INVALID)) or _
-		(right_type = cast(FBSYMBOL ptr, INVALID)) ) then
+	if( fbSemanticModelInvalidSymbol(subject) orelse fbSemanticModelInvalidSymbol(left_type) orelse _
+		fbSemanticModelInvalidSymbol(right_type) ) then
 		fbSemanticModelFailAt("invalid native resolution type context")
 		exit sub
 	end if
@@ -152,8 +153,8 @@ function fbSemanticModelResolutionBegin( byref kind as const string, _
 	byval head as FBSYMBOL ptr, byval args as integer, byval options as integer, _
 	byval dtype as integer, byval subtype as FBSYMBOL ptr ) as longint
 	if( hEnabled( ) = FALSE ) then return 0
-	if( (resolution_depth >= RESOLUTION_DEPTH_LIMIT) or (args < 0) or _
-		((kind <> "closest") and (kind <> "cast") and (kind <> "cast-precision")) ) then
+	if( (resolution_depth >= RESOLUTION_DEPTH_LIMIT) orelse (args < 0) orelse _
+		((kind <> "closest") andalso (kind <> "cast") andalso (kind <> "cast-precision")) ) then
 		fbSemanticModelFailAt("invalid native resolution entry")
 		return 0
 	end if
@@ -226,7 +227,7 @@ function fbSemanticModelResolutionArgument( byval candidate as longint, _
 	if( candidate = 0 or hEnabled( ) = FALSE ) then return score
 	if( resolution_depth = 0 ) then fbSemanticModelFailAt("resolution argument has no scope"): return score
 	with resolution_stack(resolution_depth - 1)
-		if( (.candidate <> candidate) or (ordinal < 1) or (param = NULL) ) then
+		if( (.candidate <> candidate) orelse (ordinal < 1) orelse (param = NULL) ) then
 			fbSemanticModelFailAt("invalid native resolution argument")
 			return score
 		end if
@@ -244,7 +245,7 @@ function fbSemanticModelResolutionArgument( byval candidate as longint, _
 			return score
 		end select
 		dim as integer trailing = (reason = "trailing-optional") or (reason = "trailing-required")
-		if( (score < -1) or ((score = -1) <> (trailing <> FALSE)) or _
+		if( (score < -1) orelse ((score = -1) <> (trailing <> FALSE)) orelse _
 			((mode <> INVALID) and ((mode < FB_PARAMMODE_BYVAL) or (mode > FB_PARAMMODE_VARARG))) or _
 			(param->param.mode < FB_PARAMMODE_BYVAL) or (param->param.mode > FB_PARAMMODE_VARARG) or _
 			(trailing and ((arg <> NULL) or (mode <> INVALID))) ) then
@@ -258,7 +259,7 @@ function fbSemanticModelResolutionArgument( byval candidate as longint, _
 			raw_class = arg->class
 			dtype = culng(arg->dtype)
 			subtype = arg->subtype
-			if( (raw_class < 0) or (raw_class >= AST_CLASSES) ) then
+			if( (raw_class < 0) orelse (raw_class >= AST_CLASSES) ) then
 				fbSemanticModelFailAt("native resolution argument has another AST class")
 				return score
 			end if
@@ -284,7 +285,7 @@ sub fbSemanticModelResolutionScore( byval candidate as longint, byval score as i
 	if( resolution_depth = 0 ) then fbSemanticModelFailAt("resolution score has no scope"): exit sub
 	with resolution_stack(resolution_depth - 1)
 		if( .candidate <> candidate ) then fbSemanticModelFailAt("native resolution score mismatch"): exit sub
-		if( (score < -1) or (params < -1) or (error_code < 0) or _
+		if( (score < -1) orelse (params < -1) orelse (error_code < 0) orelse _
 			(exact_known and (exact < 0)) or ((exact_known = FALSE) and (exact <> -1)) ) then
 			fbSemanticModelFailAt("invalid native resolution score fields")
 			exit sub
@@ -311,8 +312,8 @@ sub fbSemanticModelResolutionRank( byval scope_id as longint, byval candidate as
 	if( scope_id = 0 or hEnabled( ) = FALSE ) then exit sub
 	if( hCurrent(scope_id) = FALSE ) then exit sub
 	with resolution_stack(resolution_depth - 1)
-		if( (.pending_rank <> candidate) or (.candidate <> 0) or (score < 0) or (ties < 0) or _
-			(chosen < 0) or (chosen > candidate_count) ) then
+		if( (.pending_rank <> candidate) orelse (.candidate <> 0) orelse (score < 0) orelse (ties < 0) orelse _
+			(chosen < 0) orelse (chosen > candidate_count) ) then
 			fbSemanticModelFailAt("invalid native resolution ranking fields")
 			exit sub
 		end if
@@ -344,9 +345,9 @@ function fbSemanticModelResolutionEnd( byval scope_id as longint, byval chosen a
 		return result
 	end if
 	with resolution_stack(resolution_depth - 1)
-		if( (score < 0) or (ties < 0) or (error_code < 0) or (chosen < 0) or (confirmation < 0) or _
-			(confirmation > candidate_count) or ((result <> NULL) and ((chosen = 0) or (chosen <> .chosen))) or _
-			((result = NULL) and (chosen <> 0)) ) then
+		if( (score < 0) orelse (ties < 0) orelse (error_code < 0) orelse (chosen < 0) orelse (confirmation < 0) orelse _
+			(confirmation > candidate_count) orelse ((result <> NULL) andalso ((chosen = 0) orelse (chosen <> .chosen))) orelse _
+			((result = NULL) andalso (chosen <> 0)) ) then
 			fbSemanticModelFailAt("invalid native resolution return fields")
 			return result
 		end if
@@ -399,7 +400,7 @@ end function
 
 sub fbSemanticModelResolutionUse( byval scope_id as longint, byval source as LEX_LOCATION ptr )
 	if( scope_id = 0 or hEnabled( ) = FALSE ) then exit sub
-	if( (scope_id <> last_resolution) or (scope_id > scope_count) ) then
+	if( (scope_id <> last_resolution) orelse (scope_id > scope_count) ) then
 		fbSemanticModelFailAt("native overload source use has no completed search")
 		exit sub
 	end if
@@ -420,15 +421,15 @@ sub fbSemanticModelResolutionUse( byval scope_id as longint, byval source as LEX
 end sub
 
 sub fbSemanticModelResolutionBoundUse( byval scope_id as longint, byval binding as longint )
-	if( scope_id = 0 or binding = 0 or hEnabled( ) = FALSE ) then exit sub
+	if( scope_id = 0 orelse binding = 0 orelse hEnabled( ) = FALSE ) then exit sub
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (scope_id < 1) or (scope_id > scope_count) ) then
+	if( (scope_id < 1) orelse (scope_id > scope_count) ) then
 		fbSemanticModelFailAt("invalid native overload callee binding")
 		exit sub
 	end if
 	bound_use_count += 1
 	if( binding < 0 ) then
-		if( (binding = &h8000000000000000ll) or (fbSemanticModelMacroProvenanceEnabled( ) = FALSE) ) then
+		if( (binding = &h8000000000000000LL) or (fbSemanticModelMacroProvenanceEnabled( ) = FALSE) ) then
 			fbSemanticModelFailAt("invalid native overload macro reference")
 			exit sub
 		end if

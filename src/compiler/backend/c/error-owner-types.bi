@@ -1,5 +1,6 @@
 '' Project: FreeBASIC C error-owner lowering
 '' File: backend/c/error-owner-types.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Define procedure-local capture and handler graph ownership.
 '' Responsibilities: Retain source symbols while cloned statements are emitted.
 '' This file intentionally does NOT change public AST or symbol layouts.

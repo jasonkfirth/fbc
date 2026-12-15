@@ -1,6 +1,7 @@
 /'
 Project: FreeBASIC C backend
 File: backend/c/c-startup-groups.bi
+Private implementation include for ir-hlc.bas.
 Purpose: Share runtime startup registrations without changing source callback identities.
 Responsibilities: Own per-unit groups, preserve priority/order and record wrapper calls.
 This file intentionally does NOT reorder modules or replace NetBSD finalizer entries.
@@ -42,13 +43,13 @@ end sub
 
 private sub hCStartupInit()
 	hCStartupFinish()
-	listInit(@c_startup_groups, 8, sizeof(CSTARTUPGROUP), LIST_FLAGS_CLEAR)
-	listInit(@c_startup_calls, 32, sizeof(CSTARTUPCALL), LIST_FLAGS_CLEAR)
+	listInit(@c_startup_groups, C_SMALL_LIST_NODES, sizeof(CSTARTUPGROUP), LIST_FLAGS_CLEAR)
+	listInit(@c_startup_calls, C_POOL_NODES, sizeof(CSTARTUPCALL), LIST_FLAGS_CLEAR)
 	c_startup_ready = TRUE
 end sub
 
 private function hCStartupGrouped(byval proc as FBSYMBOL ptr) as integer
-	if( c_startup_ready = FALSE or proc = NULL ) then return FALSE
+	if( c_startup_ready = FALSE orelse proc = NULL ) then return FALSE
 	'' MinGW ordering is qualified for GCC and Clang. Other loaders
 	'' keep their original per-callback registrations.
 	if( env.clopt.target <> FB_COMPTARGET_WIN32 ) then return FALSE

@@ -558,11 +558,22 @@ done
 # cannot evaluate nested preprocessor conditions, therefore an explicit
 # GFX2_REFERENCE command-line definition must suppress that inference.
 #
+c_optimization=0
 for ((argument_index = 0; argument_index < ${#fbc_args[@]}; ++argument_index)); do
 	if [ "${fbc_args[$argument_index]}" = "-d" ] &&
 	   [ $((argument_index + 1)) -lt ${#fbc_args[@]} ] &&
 	   [ "${fbc_args[$((argument_index + 1))]}" = "GFX2_REFERENCE" ]; then
 		use_gfx2_reference=1
+	fi
+	# FreeBASIC only emits C in -r mode. Keep the subsequent Clang stage
+	# consistent with the optimization level requested for the BASIC build.
+	if [ "${fbc_args[$argument_index]}" = "-O" ] &&
+	   [ $((argument_index + 1)) -lt ${#fbc_args[@]} ]; then
+		case "${fbc_args[$((argument_index + 1))]}" in
+			0|1|2|3) c_optimization="${fbc_args[$((argument_index + 1))]}" ;;
+			max) c_optimization=3 ;;
+			*) c_optimization=0 ;;
+		esac
 	fi
 done
 
@@ -819,7 +830,8 @@ for ((target_index = 0; target_index < ${#target_keys[@]}; ++target_index)); do
 		-o "$cfile" \
 		"$src"
 
-	"$cc" -fPIC -DANDROID -D__FB_ANDROID__ -I"$incdir" -Wno-unused-variable -Wno-unused-function -c "$cfile" -o "$objfile"
+	"$cc" "-O$c_optimization" -fno-strict-aliasing -fPIC -DANDROID -D__FB_ANDROID__ -I"$incdir" \
+		-Wno-unused-variable -Wno-unused-function -c "$cfile" -o "$objfile"
 
 	#
 	# Multi-module FreeBASIC project
@@ -856,7 +868,7 @@ for ((target_index = 0; target_index < ${#target_keys[@]}; ++target_index)); do
 				-o "$project_cfile" \
 				"$project_source"
 
-			"$cc" -fPIC -DANDROID -D__FB_ANDROID__ -I"$incdir" \
+			"$cc" "-O$c_optimization" -fno-strict-aliasing -fPIC -DANDROID -D__FB_ANDROID__ -I"$incdir" \
 				-Wno-unused-variable -Wno-unused-function \
 				-c "$project_cfile" -o "$project_objfile"
 		) &

@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - constructor lookup observations
 '' File: tooling/semantic-constructor-string-impl.bi
+'' Private implementation include for semantic-expressions.bas.
 '' Purpose: Retain compiler-selected string alternatives for float arguments.
 '' Responsibilities: Unmodified argument tails, access checks and provenance.
 '' This file intentionally does NOT allocate ASTs, literals or replacement calls.
@@ -22,7 +23,7 @@ end sub
 sub fbSemanticModelConstructorString(byval head as FBSYMBOL ptr, byval selected as FBSYMBOL ptr, _
 	byval argument_count as integer, byval arguments as FB_CALL_ARG ptr, byval options as FB_SYMBFINDOPT)
 	if( (fbSemanticModelFullEnabled( ) = FALSE) or lex.ctx->semantic_probe ) then exit sub
-	if( (head = NULL) or (selected = NULL) or (arguments = NULL) or (argument_count < 1) ) then exit sub
+	if( (head = NULL) orelse (selected = NULL) orelse (arguments = NULL) orelse (argument_count < 1) ) then exit sub
 	if( (symbIsConstructor(head) = FALSE) or (symbIsConstructor(selected) = FALSE) ) then exit sub
 	dim as ASTNODE ptr original = arguments->expr
 	if( original = NULL ) then exit sub

@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - C alignment views
 '' File: backend/c/c-alignment-views.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Keep declared member paths when a record pointer may be unaligned.
 '' Responsibilities: Remember forward/completed declaration scopes and emit compatible alignment-one
 ''     typedefs without changing the original record layout or BASIC symbols.

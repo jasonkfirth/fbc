@@ -1,6 +1,99 @@
 Version 1.20.7
 
 [changed]
+- compiler parser: reject string literals as GET destinations in both forms of file input. Release partial GET and PUT expressions on error. Avoid indexing past the CASE table when a nested SELECT CASE AS CONST has no values.
+- Keep the 64th target in full ON GOTO and ON GOSUB tables. Check SELECT CASE AS CONST ranges before the inclusive slot count can overflow.
+- Avoid warning 45 on ascending LONGINT FOR loops with negative end values. Retain the overflow warning at the signed limits.
+- Reject array dimensions spanning the full LONGINT range before the element count wraps to zero. Check UDT field sizes, padding and initializer offsets before adding them.
+- Distinguish an omitted optional argument from an incomplete argument list during overload resolution. Check both parameters of overloaded arithmetic and comparison operators, even when the first is a UDT.
+- Share file-number parsing between file and console statements. Record the replacement zero in the semantic model when a file number is missing.
+- Share numeric branch handling between THEN and ELSE in single-line IF statements. Use one QB name search for calls and assignments while preserving suffix and DEFtype rules.
+- Handle incomplete symbols and unresolved type aliases when looking up members and reporting ambiguous imports.
+- Use one typed routine to update parser flags and one to initialize symbol hash tables. Evaluate the arguments once, including when an enum needs no hash table.
+- Check at build time that implicit CASTs carry the same overload penalty for partial and exact matches. Test the full range of conversion scores.
+- Use the target pointer size for INTEGER, UINTEGER, enums and string descriptors. Evaluate the type expression once per datatype table lookup and keep the WSTRING name when selecting its target representation.
+- Bound C string escape lookahead by the literal payload. Use the same trigraph check for narrow and wide literals and preserve embedded null bytes.
+- Fold literal string operations using the two validated symbols. Share the comparison operators and the test for widening ASCII literals across narrow and wide string expressions.
+- Fix __FB_EVAL__ producing invalid source for strings containing quotes or line breaks. Preserve the characters through nested evaluations without expanding every ordinary byte into a hexadecimal escape.
+- Keep the owning type in mangled method names at the maximum namespace depth.
+- Use the same namespace chain when entering and leaving out-of-line methods. Give enclosing namespaces precedence over USING imports and restore the imports on exit.
+- Avoid decrementing an import count below zero when deleting USING records after leaving a namespace.
+- Classify small record returns by their full unpadded size and follow nested single-field wrappers without assuming the field exists.
+- Check symbol table ownership before allocating a name. Let each lookup traverse the active hash tables independently and use the same enclosing type throughout a member lookup.
+- Match C++ linker names when repeated parameter types need more than one base-36 digit in a substitution.
+- Report excessive nesting in implicit scopes, including SWAP. Allow all 128 levels in the main program when generating C.
+- Apply the QB identifier length limit to the entire dotted name, even when the part before the period already fills the buffer.
+- Clear the VIRTUAL and ABSTRACT flags after rejecting an invalid constructor declaration. Preserve the other procedure attributes during error recovery.
+- Validate the active procedure before teardown. Check the array descriptor before initializing a BYVAL copy and use the checked owner and procedure when generating field and base constructor and destructor calls.
+- Preserve both UTF-16 code units when a supplementary character falls at a lexer buffer boundary in UTF-8 or UTF-32 source.
+- Keep the underlying storage expression before recycling a bitfield assignment node.
+- Check for empty narrow and wide macro arguments before trimming whitespace. Save each active macro with the position at which its caller resumes expansion.
+- Preserve the token after long runs of whitespace in macro arguments. Check the parsed argument count in __FB_ARG_EXTRACT__ and handle a group size of -2147483648 in __FB_ARG_LISTEXPAND__ without overflow.
+- Keep the next source character intact after an incomplete Unicode escape. Ignore partial code units at the end of wide source files and share UTF-8 validation between the lexer, constant folding and source location tracking.
+- Preserve raw bytes and incomplete UTF-8 sequences when folding WSTR() and emit surrogate pairs for supplementary characters on UTF-16 targets.
+- Release discarded array subscripts and incomplete bounds checks during error recovery. Check nested initializers and enclosing scopes before modifying the syntax tree.
+- Check an EXTERN array descriptor before changing linkage. Use the same local or global destructor registration path for static objects with and without explicit initializers.
+- Check for a missing syntax tree node once in astLoad() and pass the node by reference to all 34 loaders. Keep checks for missing operands in the individual loaders.
+- Report an invalid LBOUND or UBOUND dimension at parameter 2. Stop before building a runtime call with discarded arguments. Check the one-based dimension before subtracting one or narrowing it to a host index.
+- Handle missing operands during cast and pointer conversion checks. Check recovered UDT symbols before looking up their base classes and keep CONST conversions when removing redundant casts.
+- Check that each dimension of a dynamic array field has both bounds before passing them to REDIM. Validate the entire base vtable initializer before copying inherited entries.
+- Keep temporary variables for fixed array copies local to each generated LET operator. Preserve the source's CONST qualifier unless an array element needs a non-const LET overload.
+- Validate built-in macro tokens and intrinsic parameter lists before registering them. Release partially built intrinsic declarations on failure.
+- Pass the active macro and its error number by reference through both the narrow and wide preprocessor callbacks.
+- Make fixed intrinsic and built-in macro tables read-only. Leave the TLS signatures writable so the compiler can match the size argument to the target pointer width.
+- Skip address folding when a signed offset would overflow. Preserve side effects in expressions involving zero and check for aliases before concatenating strings in place.
+- compiler x86: keep unlike operations and assignments separated by labels out of the same vector. Check SSE temporary offsets and clear the full local stack area, including partial words.
+- Validate the ECX and EDX argument slots for x86 THISCALL and FASTCALL calls and preserve type qualifiers on deferred arguments. Keep the SSE vectorizer from merging calls inside address expressions.
+- Check required x86 and SSE operands before emitting instructions or changing the register and stack state.
+- Handle missing scope labels and incomplete record and enum types in the x86 and GAS64 STABS debug emitters.
+- Pass the target byte count to the x86 register allocator without changing its signedness. Reject invalid widths before choosing a register to spill.
+- Select x86 load and store conversions from explicit source and destination tables. Share opcode selection for arithmetic and comparisons and check jump table sizes before copying them.
+- compiler GAS64: handle indirect operands without indexing the register table with a missing register. Align both caller and callee copies of indirect Win64 arguments to 16 bytes.
+- Use the checked symbol size for GAS64 array storage and the target pointer size for BYREF locals.
+- Check GAS64 indirect call operands before emitting the call. Share the Win64 and System V register setup for variable-length memory fills.
+- Stop GAS64 Cva_Arg expansion when an aggregate has no usable stack slot. Use the same register and stack slot sizes for passing and reading arguments.
+- Fix incorrect Win64 GAS64 variadic arguments when the caller leaves the register home area uninitialized. Pass small records containing a SINGLE or DOUBLE in integer registers, as required by the Win64 ABI.
+- Round GAS64 data alignment up to a power of two with integer arithmetic, capped at 16 bytes. Use the compiler's shared hexadecimal conversion for SINGLE and DOUBLE constants.
+- Fix a GAS64 crash when compiling a store to address zero. Keep absolute destinations separate from RAX when loading the value and avoid double dereferences in fixed-size UDT copies.
+- Match whole GAS64 register names so small decimal addresses cannot be mistaken for registers. Reuse the procedure buffer across instruction rewrites and emit only the remaining instructions.
+- compiler GAS64: adapt the remaining applicable upstream fixes through freebasic/fbc 7ed59e8d3. Extend narrow integer arguments, grow and bound outgoing call staging, account for padded stack copies and call alignment, validate simple RBP offset rewrites and DIV/MOD register operands, track RBX use, preserve profiler return registers, and use PLT calls for ELF shared libraries. The XMM optimizer, multi-register UDT stores, common-symbol operands, division widths, shift counts, assembly parsing bounds, and GNU stack marker were already handled locally. The calloc fix is present in the relocated gfxlib2 files; the BSD-sed change is superseded by the Python warning runner.
+- x86 GAS, rtlib and gfxlib2: emit an empty .note.GNU-stack on ELF for generated code, CPU detection and all MMX routines so linking one of these objects does not request an executable stack. Adapted freebasic/fbc #539 (fa97497da, 360e92558, merged as e493711eb). GAS64 already uses the target ELF flag, covering 7597738eb.
+- GAS64: preserve negative zero in SINGLE and DOUBLE constant arguments in registers and on the stack. Add the floating-point and snprintf regressions from freebasic/fbc #538 (e0b85ea50, 9d68dd896, merged as f01b50a9f). The existing signed PUSH encoding covers negative System V SINGLE arguments (1dd36a608). Win64 already duplicates variadic floating-point constants in integer registers.
+- GAS64: reset the assembly section for each module, reserve argument registers during memory fills and release registers consumed by indirect jumps and floating-point comparisons. Keep System V CVA_LIST parameters indirect and store two-register results in the temporary's own slot. Adapted e562652a3, f6f196d07 and 018af07b9 from #538. Retain the existing jump-table bounds check and 16-byte Win64 copy alignment.
+- GAS64: use the full integer constant when optimizing multiplication, avoid temporary strings in the optimizer and reuse procedure buffers without modifying STRING descriptors. Adapted f77f3c475, ebc901770, 1620ad6ba and a143a12a6 from #538. Data alignment and GOSUB frame sizing were already handled locally.
+- GAS64 Win64: pass a returned record containing a single floating-point field in the integer argument slot when forwarding it directly to a BYVAL parameter. Found while testing #538.
+- compiler semantic model: report a read of the pointer in p[i] when the indexed element is written, including through a ByRef pointer parameter.
+- GAS64: emit .note.GNU-stack without the execute flag on ELF targets so linkers need not assume an executable stack. Check the main stack permissions on Linux and verify the assembly directive on Linux and FreeBSD and its absence on Win64 and Darwin. Adapted from upstream freebasic/fbc #537 (9e20620fc, merged as eff8f6c6e).
+- Check hidden result parameters before emitting C prototypes. Limit recursive address analysis and retain procedures when the C backend cannot finish its reachability checks.
+- Check allocation sizes when growing the C backend's ON ERROR tables. Limit recursion when examining nested UDT fields for cleanup.
+- Check aggregate sizes before assigning LLVM CVA_ARG register slots. Consume the full argument list of an invalid built-in call so no operands carry over to the enclosing call.
+- Distinguish NaNs from infinity using all 52 fraction bits in the C backend. Use the shared floating-point formatter for hexadecimal LLVM constants.
+- Write LLVM 128-bit integer initializers into a fixed decimal buffer, avoiding a string allocation for each digit.
+- Check LLVM operands before generating calls, jump tables, initializers and return values. Diagnose unexpected float-to-integer conversions even when compiler assertions are disabled.
+- Reuse compiler list nodes, stack blocks and string buffers across resets. Check allocation sizes and add regression tests for pool reuse, hash collisions and growth with live entries.
+- Validate .fbctinf section names, offsets and sizes in COFF, ELF and Mach-O files. Reject truncated objects and oversized archive members. Test Amiga Hunk short relocations with and without padding.
+- Include tool prefixes when deciding whether the linker or archiver needs a response file. Check for errors closing these files and avoid overwriting an existing .clean.def when filtering Windows exports.
+- Check the write as well as the final flush of linker and archiver response files. Leave the command line intact if either step fails.
+- Fail a static library build if the compiler cannot create its metadata object. Keep the existing archive until the metadata and archiver arguments are ready.
+- Check writes and closes for generated XPM and archive metadata source files. Keep file numbers at the LONG width used by FREEFILE and the file I/O routines on 64-bit hosts.
+- Check writes to the DOS executable stack-size field. Detect short reads and output errors when creating macOS application bundles.
+- Stage semantic model records in a 4 MiB memory window and reuse one temporary file for larger modules. Roll back staged records and binary dictionary entries on module failure or restart.
+- Share AST child definitions between semantic export and control flow so argument copybacks and profiling calls keep their evaluation order.
+- Use one lookup path for semantic symbol IDs, including recursive types and table growth. Cap identifier hint storage at the observation limit.
+- Keep capacity and symbol checks available when building individual semantic exporters without the full serializer.
+- Check table limits before doubling semantic expression, control flow, object operation and preprocessor storage. Use one label hash for insertion and resizing and distinguish a missing symbol from the parser's recovery marker.
+- Size the linker callback buffer for a fully escaped symbol and use the same callback names when writing and reading the journal.
+- Share filenames across semantic source locations and store direct writes in a bitmap. Preserve operator locations across includes, #line directives and module changes. Handle CRLF split across source reads.
+- Preserve semantic coverage of macro assignments such as `p->flags Or= 1` when the parser has already recorded the field and needs no separate receiver expression.
+- Count the decimal point and leading zeros when applying the lexer's length limit to numeric literals assembled from macro tokens. Validate each wide text fragment before copying it into the semantic model.
+- Keep the exponent when a long fractional part fills the numeric buffer. Bound exponent signs and digits before writing them, and leave room for significant digits after leading zeroes in binary, octal and hexadecimal literals.
+- Accept folded LBOUND and UBOUND queries on array variables in #IF and #ASSERT when reading semantic models. Require the preprocessor marker on both the query and its dimension expression.
+- Extend the Win64 strict lint runner to use Make's compiler source list and flags, limit memory per job and resume completed units after checking source and header hashes. Count shared findings once and report analysis coverage separately from the strict pass result.
+- Add regression tests for full-width and adjacent bitfields, dotted QB names, Unicode characters at lexer buffer boundaries, implicit scope limits and C++ type substitutions. Check GAS64 stores to absolute addresses in Win64 and Linux assembly without executing them.
+- Match string intrinsics in __FB_EVAL__ to the active evaluation when a macro expands before the first token of a statement. Reject arguments from another evaluation. Check macro literal locations against the include file that defined the macro.
+- FBLint checks the ranges of both operands before warning about a narrowing AND, OR or XOR result. A nonnegative AND mask that fits the destination also bounds the result.
+- Compiler cleanup and FBLint corrections reduced distinct strict lint warnings from 7,449 to 4,878 across all 224 Win64 compiler modules. The count includes fixes in FBLint for IF conditions containing constant array indices and for EXTERN declarations followed by DIM SHARED.
+- Both Win64 bootstrap builds produced identical object files for all 224 modules. All 2,485 fbctests and 659 self-contained examples passed.
 - rtlib console input: print inline INPUT prompts before reading redirected stdin, including when the destination is a WSTRING. Erase complete UTF-8 characters in the Unix terminal editor. Use canonical IUTF8 editing on Linux, restore the previous terminal settings after the read, and update SCREEN() from the echoed input. Add pipe and pseudo-terminal checks to fbctests.
 - fbc-android: add `--universal` for ARMv7, ARM64, and x86_64 APKs, and repeatable `--java-library` options for Java class libraries. Prefer a configured D8 JAR over dx. Check for all three native libraries in Debian and MSYS2 package smoke tests.
 - Android NativeActivity: add helpers to run a compiled BASIC shared library within the activity and return its exit status. Provide a console dialog for line input and output, and set up private paths for a bundled compiler toolchain. Let Android recreate the activity on density changes.
@@ -12,6 +105,11 @@ Version 1.20.7
 - AROS and RISC OS fbctests: pass the cross-target triplet to the test builds. Add a focused RISC OS run for native shell launches and Wimp function-key mappings, and require a complete FBCUnit XML report and guest completion marker before accepting emulator results.
 - gfxlib2/Windows CE: keep the desktop Win32 metrics header out of SCREENCONTROL builds for Windows CE.
 - BSD VM packaging: use a copy-on-write overlay for cached OpenBSD guest disks. Check that NetBSD's compressed package indexes agree on build dependencies before selecting the repository. Handle packages that are already in the FreeBSD, NetBSD, or OpenBSD results directory when archiving the test run.
+- Require both single-threaded and multithreaded SFX archives in Win32, Win64 and Windows ARM64 packages. Add `--package-only` to the installer tests to check extracted payloads without elevation and run Win32 and Win64 SFX programs.
+- Build native Windows launchers so Python can invoke the packaged Emscripten tools directly. Add `--resume-build` to the MSYS2 JS builder and correct FreeType and Expat header detection when cross-compiling.
+- Let MSYS2 Android builds reuse an existing SDK and Java runtime. Pass Windows temporary paths to native tools in JS, Wii and Xbox builds and allow a separate Wii worktree.
+- Quote the entire child command in the desktop Windows SHELL test so cmd /c preserves spaces in paths and arguments.
+- Add the 1.20.6 release overview and Android, JavaScript and Wii FAQs to the manual. Expand the DOS notes on hardware, audio and networking and document the packaged PCRE and TRE bindings.
 
 
 Version 1.20.6
@@ -69,6 +167,11 @@ Version 1.20.6
 - Fedora 44 s390x package: verify that the rebuilt FreeBASIC RPM installs and passes fbctests.
 - MSYS2 cross-target builds: add Android and Wii build setup, including the Android host-compiler wrapper and standalone runtime tools, isolated devkitPro installation, refreshed dependencies, and native Emscripten launcher preservation.
 - Windows package documentation: link the current Windows and sidecar installers, update the 1.20.6 documentation shelf, and describe versioned release checksum manifests.
+- Windows desktop packages: bundle JIT-enabled PCRE 8.45 and TRE 0.9.0 import libraries, static archives, and DLLs for Win32 and Win64. Refresh the PCRE and regex bindings, including TRE's byte-oriented APIs, and verify that both packaged compilers can link and run them.
+- PCRE examples: check the PCRE subject-length limit where a FreeBASIC string can exceed it, keeping CRegex warning-free on Win32.
+- gfxlib2 Haiku: query the desktop before SCREENRES and keep new windowed displays on screen, including the title tab.
+- gfxlib2/gfxlib3 joystick input: add bounded one-second retries for unavailable or disconnected WinMM, Unix/BSD, Linux DRM, and Android devices; reuse stale Android slots, re-enumerate Haiku devices during polling, and remove DOS's permanent missing-device latch.
+- gfxlib2 JS: poll the browser Gamepad API once per GETXPAD or GETJOYSTICK call, track removal and reconnection across 16 slots, and expose up to eight axes and 32 buttons in browser order for nonstandard joysticks. Update the stick-view example and both manual pages.
 - gfxlib2/Win32 and rtlib/Wii: use the supported Win32 DPI lookup API and assign socket timeout seconds using the native timeval field type.
 - package matrix: match Debian Trixie and Sid architecture rows to the architectures supported by their family builder.
 - Debian packaging: allow source archives to omit ignored local WinCE assets before removing legacy binary compatibility files.
@@ -82,6 +185,7 @@ Version 1.20.6
 - RPM cross builds: keep the bootstrap compiler selected explicitly while rebuilding the target compiler so make does not invoke an unavailable in-tree compiler.
 - RPM matrix transitions: use the ownership-aware host-compiler cleanup before rebuilding, so root-owned compiler binaries from a prior package container do not stop the next target.
 - Linux package tests: recognize XDG_RUNTIME_DIR diagnostics as an unavailable headless graphics backend, and copy the runtime ABI header into the SFX test tree.
+- secure-random SDK staging: validate the resolved source root and detect archives that already contain the API objects, checking member uniqueness and recording their hashes instead of adding duplicates.
 - compiler/C backend: use glibc IEEE-128 stdio symbols on PPC64 when GCC selects the IEEE long-double ABI.
 - Haiku i386 VM qualification: detect the guest's launch_daemon boot failure from the serial log and stop the SSH readiness wait promptly while preserving the failure diagnostics.
 - Haiku VM restart handling: stop with captured guest diagnostics when QEMU cannot start the post-first-boot retry, instead of waiting for an SSH timeout with no VM running.
@@ -149,11 +253,15 @@ Version 1.20.6
 - gfxlib2/Emscripten: pass an explicit empty argument to `EM_ASM_INT` blocks so Clang's C23 variadic-macro diagnostics remain clean.
 - rtlib/JavaScript and ARM32: use the standard `isnan()` classification macro for long-double inputs on Emscripten; name the natural file-size/context alignment gaps on wasm32 and Linux ARM32; and fix signed-length, enum-conversion, and unused-parameter warnings in the JavaScript runtime build.
 - rtlib/Linux: consume port-I/O callback arguments in the unsupported non-x86 stubs so arm64 builds remain warning-free.
+- rtlib/Android services: add a bounded JNI callback over a temporary Activity reference, run it outside the lifecycle lock, and convert Java exceptions into service failures.
+- Android APK host: pass the system Back key through to the Activity after IME handling, while keeping gamepad input on the native path.
+- Android APK packager: apply the requested FreeBASIC optimization level when Clang compiles the generated C for the entry point and linked BASIC modules.
 - rtlib/ARM32: name the existing 64-bit alignment gaps in Linux runtime, serialization, graphics, and input records without changing their field offsets.
 - gfxlib2/ARM: pass aligned pixel temporaries to the custom blender so GCC 15 can lower the arm64 call without an internal compiler error.
 - compiler/LLVM: convert debug metadata pointer keys through the target-sized unsigned type on 32-bit builds.
 - compiler/C: check generated global-storage record and leaf allocations before dereferencing them.
 - compiler safety: verify subtype symbols before updating recursive UDT flags, and check semantic flow action lookups before reading their edge or next-action fields.
+- compiler AST: guard call and argument construction against missing symbols, function-pointer subtypes, and required expressions during error recovery; use short-circuit branch checks and an exclusive 2^64 bound for floating-to-integer constants.
 - compiler build flags: forward Debian's CPPFLAGS through the generated-C compiler command so 32-bit compiler binaries receive the package's large-file ABI definitions.
 - Debian metadata: document that upstream does not publish OpenPGP signatures for its SourceForge release archives.
 - Debian source validation: remove an obsolete Lintian override for a tag no longer recognized by current Lintian releases.
@@ -179,6 +287,7 @@ Version 1.20.6
 - Ubuntu Resolute amd64 packages: rebuild the compiler, runtime libraries, JS and Android sidecars, Wii sidecar, and Debian binary packages; strict Lintian reports no errors or warnings in the base package set.
 - compiler/semantic flow: guard optional procedure symbols before classifying no-return and runtime-end calls.
 - gfxlib2/Linux: bound the VGA16 palette indices before packing them into a byte so s390x GCC can verify the narrowing conversion.
+- gfxlib2: handle targets that cannot provide an executable name when deriving the default window title.
 - rtlib/profiling and TLS: check allocation failures before dereferencing profiler records or optional names, eliminating cross-compiler null-dereference diagnostics and preserving safe failure behavior.
 - macOS builds: bootstrap clean checkouts from the portable upstream C sources or a local bootstrap archive. Set up Homebrew and GNU Make for both architecture builds and install MoltenVK for gfxlib3. Match the compiler's deployment target to the cross-built objects and use the receiving Mac's Apple toolchain and SDK for cross-architecture packages.
 - macOS packaging: standardize release output under out/macOS/<arch>/. Build the FreeBASIC 1.20.6-1 Intel installer and portable archive, and verify their x86_64 Mach-O payloads. The Intel packages could not be run on the Apple silicon test host.

@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - collection emptiness observations
 '' File: tooling/semantic-collection-empty-impl.bi
+'' Private implementation include for semantic-expressions.bas.
 '' Purpose: Observe the real lookup and selection of candidate empty accessors.
 '' Responsibilities: Original receiver, access/const checks and coverage counts.
 '' This file intentionally does NOT synthesize replacement calls or API effects.
@@ -7,6 +8,8 @@
 dim shared as longint collection_empty_count
 dim shared as longint collection_empty_comparison_count
 const SEMANTIC_COLLECTION_EMPTY_LIMIT = 1000000
+'' Bound the search through implicit conversions and dereferences.
+const COLLECTION_RECEIVER_MAX_DEPTH = 64
 
 private sub hResetCollectionEmpty( )
 	collection_empty_count = 0
@@ -36,7 +39,7 @@ end sub
 sub fbSemanticModelCollectionEmptyBegin(byref observation as FB_SEMANTIC_COLLECTION_EMPTY, _
 	byval callee as FBSYMBOL ptr, byval receiver as ASTNODE ptr, byval source_type as FBSYMBOL ptr, byval comparison as integer)
 	if( (fbSemanticModelFullEnabled( ) = FALSE) or lex.ctx->semantic_probe ) then exit sub
-	if( (callee = NULL) or (receiver = NULL) or (source_type = NULL) ) then exit sub
+	if( (callee = NULL) orelse (receiver = NULL) orelse (source_type = NULL) ) then exit sub
 	if( comparison ) then
 		if( (symbIsOperator(callee) = FALSE) or (symbGetProcParams(callee) <> 2) ) then exit sub
 		if( (symbGetProcOpOvl(callee) <> AST_OP_EQ) and (symbGetProcOpOvl(callee) <> AST_OP_NE) ) then exit sub
@@ -54,7 +57,7 @@ sub fbSemanticModelCollectionEmptyBegin(byref observation as FB_SEMANTIC_COLLECT
 	'' Recover only the implicit owner conversion. An explicit source cast has
 	'' already changed source_type and must retain that selected receiver type.
 	dim as ASTNODE ptr original = receiver
-	for depth as integer = 0 to 64
+	for depth as integer = 0 to COLLECTION_RECEIVER_MAX_DEPTH
 		if( astGetSubtype(original) = source_type ) then exit for
 		if( (original->class <> AST_NODECLASS_CONV) or (original->l = NULL) ) then exit sub
 		original = original->l
@@ -65,11 +68,13 @@ sub fbSemanticModelCollectionEmptyBegin(byref observation as FB_SEMANTIC_COLLECT
 		fbSemanticModelFailAt("collection receiver source expression is unavailable"): exit sub
 	end if
 	observation.receiver_id = original->semantic_expression
-	for ordinal as integer = 0 to 2
-		dim as string getter_name = hCollectionEmptyName(ordinal), status = "no-member"
+	for ordinal as integer = 0 to ubound(observation.payload)
+		dim as string getter_name = hCollectionEmptyName(ordinal)
+		dim as string status = "no-member"
 		dim as FBSYMBOL ptr getter = NULL
 		dim as FB_ERRMSG error_number = FB_ERRMSG_OK
-		dim as integer compatible = FALSE, saved_probe = lex.ctx->semantic_probe
+		dim as integer compatible = FALSE
+		dim as integer saved_probe = lex.ctx->semantic_probe
 		lex.ctx->semantic_probe = TRUE
 		'' This qualified lookup includes the compiler's actual inherited-name
 		'' hiding rules. Query before THIS is lowered; no AST clone is needed.
@@ -77,9 +82,7 @@ sub fbSemanticModelCollectionEmptyBegin(byref observation as FB_SEMANTIC_COLLECT
 		if( member_chain <> NULL ) then
 			if( member_chain->next <> NULL ) then
 				status = "lookup-ambiguous"
-			elseif( member_chain->sym = NULL ) then
-				status = "not-callable"
-			elseif( member_chain->sym->class <> FB_SYMBCLASS_PROC ) then
+			elseif( (member_chain->sym = NULL) orelse (member_chain->sym->class <> FB_SYMBCLASS_PROC) ) then
 				status = "not-callable"
 			else
 				dim as FB_SYMBFINDOPT find_options = FB_SYMBFINDOPT_NO_ERROR
@@ -139,7 +142,7 @@ function fbSemanticModelCollectionEmptyUnaryCall(byval callee as FBSYMBOL ptr, b
 	dim as ASTNODE ptr result = astBuildCall(callee, receiver)
 	if( (result = NULL) or (observation.receiver_id <= 0) ) then return result
 	dim as ASTNODE ptr call_node = result
-	for depth as integer = 0 to 64
+	for depth as integer = 0 to COLLECTION_RECEIVER_MAX_DEPTH
 		if( call_node->class = AST_NODECLASS_CALL ) then exit for
 		if( (call_node->class <> AST_NODECLASS_CONV) and (call_node->class <> AST_NODECLASS_DEREF) ) then exit for
 		if( call_node->l = NULL ) then exit for
@@ -168,7 +171,7 @@ function fbSemanticModelCollectionEmptyComparisonCall(byval callee as FBSYMBOL p
 	if( result = NULL ) then return result
 	if( (observations(0).receiver_id <= 0) and (observations(1).receiver_id <= 0) ) then return result
 	dim as ASTNODE ptr call_node = result
-	for depth as integer = 0 to 64
+	for depth as integer = 0 to COLLECTION_RECEIVER_MAX_DEPTH
 		if( call_node->class = AST_NODECLASS_CALL ) then exit for
 		if( (call_node->class <> AST_NODECLASS_CONV) and (call_node->class <> AST_NODECLASS_DEREF) ) then exit for
 		if( call_node->l = NULL ) then exit for
@@ -187,9 +190,9 @@ function fbSemanticModelCollectionEmptyComparisonCall(byval callee as FBSYMBOL p
 end function
 
 sub fbSemanticModelCollectionEmptyFinish(byref observation as FB_SEMANTIC_COLLECTION_EMPTY, byval binding as longint)
-	if( (observation.receiver_id <= 0) or (binding <= 0) ) then exit sub
-	if( (collection_empty_count > SEMANTIC_COLLECTION_EMPTY_LIMIT - 3) or _
-	    (collection_empty_comparison_count > SEMANTIC_COLLECTION_EMPTY_LIMIT - 3) ) then
+	if( (observation.receiver_id <= 0) orelse (binding <= 0) ) then exit sub
+	if( (collection_empty_count > SEMANTIC_COLLECTION_EMPTY_LIMIT - FB_COLLECTION_EMPTY_GETTERS) orelse _
+	    (collection_empty_comparison_count > SEMANTIC_COLLECTION_EMPTY_LIMIT - FB_COLLECTION_EMPTY_GETTERS) ) then
 		fbSemanticModelFailAt("collection empty query budget exceeded"): exit sub
 	end if
 	dim as string property_prefix = "collection-empty-method:" + fbSemanticModelNumber(binding) + ":"
@@ -199,7 +202,7 @@ sub fbSemanticModelCollectionEmptyFinish(byref observation as FB_SEMANTIC_COLLEC
 			fbSemanticModelNumber(observation.comparison_side - 1) + ":"
 		role_text = iif(observation.comparison_side = 1, "collection-comparison-left", "collection-comparison-right")
 	end if
-	for ordinal as integer = 0 to 2
+	for ordinal as integer = 0 to ubound(observation.payload)
 		if( len(observation.payload(ordinal)) = 0 ) then
 			fbSemanticModelFailAt("collection empty query set is incomplete"): exit sub
 		end if

@@ -36,36 +36,27 @@ private function hCompileStage2DirectlyToObj( ) as integer
 
 	select case( fbGetOption( FB_COMPOPT_TARGET ) )
 	case FB_COMPTARGET_JS, FB_COMPTARGET_XBOX
-		function = TRUE
+		return TRUE
 	case FB_COMPTARGET_WIN32
-		if( ((fbGetOption( FB_COMPOPT_BACKEND ) = FB_BACKEND_CLANG) or _
-		     (fbGetOption( FB_COMPOPT_BACKEND ) = FB_BACKEND_LLVM)) and _
-		    (fbGetCpuFamily( ) = FB_CPUFAMILY_X86_64) ) then
-			'' Keep Win64 object emission with the Clang/LLVM toolchain. GNU as
-			'' may reject its Windows unwind directives or assembly syntax.
-			function = TRUE
-		elseif( (fbGetOption( FB_COMPOPT_BACKEND ) = FB_BACKEND_CLANG) and _
-		        (fbGetCpuFamily( ) = FB_CPUFAMILY_X86) and _
-		        (fbGetOption( FB_COMPOPT_ASMSYNTAX ) = FB_ASMSYNTAX_INTEL) and _
-		        (fbc.emitfinalasmonly = FALSE) and (fbc.keepfinalasm = FALSE) ) then
-			'' Clang's Win32 Intel assembly can contain symbol-immediate pushes
-			'' rejected by its own assembler. Normal object builds keep code
-			'' generation in one invocation; explicit assembly requests retain
-			'' the assembly-output path.
-			function = TRUE
-		elseif( ((fbGetOption( FB_COMPOPT_BACKEND ) = FB_BACKEND_CLANG) or _
-		         (fbGetOption( FB_COMPOPT_BACKEND ) = FB_BACKEND_GCC)) and _
-		        (fbGetCpuFamily( ) = FB_CPUFAMILY_AARCH64) ) then
-			''
-			'' The Windows ARM64 toolchain is clang/LLVM based.  Let the C
-			'' compiler produce COFF objects directly instead of sending C
-			'' backend assembly through a GNU as style stage.
-			''
-			function = TRUE
-		end if
-	case else
-		function = FALSE
+		var backend = fbGetOption( FB_COMPOPT_BACKEND )
+		select case fbGetCpuFamily( )
+		case FB_CPUFAMILY_X86_64
+			'' GNU as can reject LLVM's Windows unwind directives.
+			return (backend = FB_BACKEND_CLANG) orelse (backend = FB_BACKEND_LLVM)
+
+		case FB_CPUFAMILY_X86
+			'' Clang's Intel syntax can contain symbol-immediate pushes
+			'' its assembler rejects. Preserve explicit assembly requests.
+			return (backend = FB_BACKEND_CLANG) andalso _
+			       (fbGetOption( FB_COMPOPT_ASMSYNTAX ) = FB_ASMSYNTAX_INTEL) andalso _
+			       (fbc.emitfinalasmonly = FALSE) andalso (fbc.keepfinalasm = FALSE)
+
+		case FB_CPUFAMILY_AARCH64
+			'' Let the Windows ARM64 C toolchain produce COFF directly.
+			return (backend = FB_BACKEND_CLANG) orelse (backend = FB_BACKEND_GCC)
+		end select
 	end select
+	return FALSE
 end function
 
 '' Build the intermediate file name for the given module and step
@@ -369,7 +360,7 @@ private function hParseXpm _
 	code += "fb_program_icon_data"
 	code += !"(0 to ...) = _\n{ _\n"
 
-	dim as integer f = freefile( )
+	var f = freefile( )
 	if( open( xpmfile, for input, as #f ) ) then
 		errReportEx( FB_ERRMSG_FILEACCESSERROR, xpmfile, -1 )
 		exit function
@@ -443,7 +434,6 @@ end function
 '' then compiles that using the normal FB compilation process.
 function fbcDriverCompileXpm( ) as integer
 	dim as string xpmfile, code
-	dim as integer fo = any
 
 	if( len( fbc.xpm.srcfile ) = 0 ) then
 		return TRUE
@@ -466,24 +456,13 @@ function fbcDriverCompileXpm( ) as integer
 	end if
 
 	if( hParseXpm( xpmfile, code ) = FALSE ) then
-		exit function
+		return FALSE
 	end if
 
-	fo = freefile( )
-	if( open( fbc.xpm.srcfile, for output, as #fo ) ) then
-		errReportEx( FB_ERRMSG_FILEACCESSERROR, fbc.xpm.srcfile, -1 )
-		exit function
-	end if
-	print #fo, code;
-	close #fo
-
-	'' Clean up the temp .bas if -R wasn't given
-	if( fbc.keepasm = FALSE ) then
-		fbcAddTemp( fbc.xpm.srcfile )
-	end if
+	if( fbcDriverWriteTemp( fbc.xpm.srcfile, code ) = FALSE ) then return FALSE
 
 	hCompileBas( @fbc.xpm, FALSE, FALSE, -1 )
-	function = TRUE
+	return TRUE
 end function
 
 '' A module's stage-two lifecycle is kept in one cleanup-controlled routine.
@@ -662,7 +641,7 @@ private function hCompileStage2Module( byval module as FBCIOFILE ptr ) as intege
 			'' this option for 32-bit ARM and LoongArch64 targets.
 			if( fbGetOption( FB_COMPOPT_TARGET ) <> FB_COMPTARGET_JS andalso _
 			    fbGetOption( FB_COMPOPT_TARGET ) <> FB_COMPTARGET_ANDROID ) then
-				if( fbGetOption( FB_COMPOPT_BACKEND ) <> FB_BACKEND_CLANG or _
+				if( fbGetOption( FB_COMPOPT_BACKEND ) <> FB_BACKEND_CLANG orelse _
 				    (fbGetCpuFamily( ) <> FB_CPUFAMILY_ARM andalso _
 				     fbGetCpuFamily( ) <> FB_CPUFAMILY_LOONGARCH64) ) then
 					ln += "-frounding-math "
@@ -843,8 +822,7 @@ private function hAssembleModule( byval module as FBCIOFILE ptr ) as integer
 	dim as FBCTOOL assembler = FBCTOOL_NONE
 
 	if( hCompileStage2DirectlyToObj( ) ) then
-		function = TRUE
-		exit function
+		return TRUE
 	end if
 
 #ifdef ENABLE_STANDALONE
@@ -888,8 +866,7 @@ private function hAssembleModule( byval module as FBCIOFILE ptr ) as integer
 	'' Still no assembler selected? Then we are skipping the assembly
 	'' and letting the ccompiler generate the object file directly
 	if( assembler = FBCTOOL_NONE ) then
-		function = TRUE
-		exit function
+		return TRUE
 	end if
 
 	select case assembler
@@ -953,7 +930,7 @@ private function hAssembleModule( byval module as FBCIOFILE ptr ) as integer
 	ln += fbc.extopt.gas
 
 	if( fbcRunBin( "assembling", assembler, ln ) = FALSE ) then
-		exit function
+		return FALSE
 	end if
 
 	'' Clean up the .o if -C wasn't given
@@ -961,7 +938,7 @@ private function hAssembleModule( byval module as FBCIOFILE ptr ) as integer
 		fbcAddTemp( *module->objfile )
 	end if
 
-	function = TRUE
+	return TRUE
 end function
 
 sub fbcDriverAssembleModules( )
@@ -1079,14 +1056,13 @@ end function
 
 private function hCompileFbctinf( byref archiveobjfile as string ) as integer
 	dim as FBCIOFILE fbctinf
-	dim as string objfile
-	dim as integer fo = any
+	dim as string objfile, code
 
 	'' Compile an empty .bas into the fbctinf object file
 	'' (it will contain only objinfo)
 	if( (fbc.keepasm = FALSE) and (fbc.keepfinalasm = FALSE) ) then
 		if( fbcDriverCreateFbctinfDirectory( ) = FALSE ) then
-			exit function
+			return FALSE
 		end if
 		fbctinf.srcfile = fbc.fbctinfdir + FB_HOST_PATHDIV + FB_INFOSEC_BASNAME
 		objfile = fbc.fbctinfdir + FB_HOST_PATHDIV + FB_INFOSEC_OBJNAME
@@ -1096,45 +1072,31 @@ private function hCompileFbctinf( byref archiveobjfile as string ) as integer
 		objfile = FB_INFOSEC_OBJNAME
 	end if
 	fbctinf.objfile = @objfile
-	archiveobjfile = objfile
 
 	if( fbc.verbose ) then
 		print "creating: ", fbctinf.srcfile
 	end if
 
-	'' Create the empty .bas file
-	fo = freefile( )
-	if( open( fbctinf.srcfile, for output, as #fo ) ) then
-		exit function
-	end if
 	if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_DARWIN ) then
 		''
 		'' Apple ar/ranlib warns about archive members with no symbols.
 		'' The objinfo member is intentionally metadata-only, so add a
 		'' unique, unreferenced symbol to keep Darwin archives quiet.
 		''
-		print #fo, "sub " + hGetFbctinfAnchorName( ) + "()"
-		print #fo, "end sub"
+		code = "sub " + hGetFbctinfAnchorName( ) + "()" + NEWLINE + "end sub" + NEWLINE
 	end if
-	close #fo
+	if( fbcDriverWriteTemp( fbctinf.srcfile, code ) = FALSE ) then return FALSE
 
-	'' Clean up the temp .bas if -R wasn't given
-	if( fbc.keepasm = FALSE ) then
-		fbcAddTemp( fbctinf.srcfile )
-	end if
-
+	archiveobjfile = objfile
 	hCompileBas( @fbctinf, FALSE, TRUE, -1 )
 	if( fbGetOption( FB_COMPOPT_BACKEND ) <> FB_BACKEND_GAS ) then
 		hCompileStage2Module( @fbctinf )
 	end if
-	function = hAssembleModule( @fbctinf )
+	return hAssembleModule( @fbctinf )
 end function
 
 function fbcDriverArchiveFiles( ) as integer
 	fbcDriverSetOutName( )
-
-	'' Remove lib*.a if it already exists, because ar doesn't overwrite
-	safeKill( fbc.outname )
 
 	dim as string ln = "-rsc " + QUOTE + fbc.outname + (QUOTE + " ")
 
@@ -1147,12 +1109,10 @@ function fbcDriverArchiveFiles( ) as integer
 			'' Also remove a partial object left by a failed assembler.
 			fbcAddTemp( archiveobjfile )
 		end if
-		if( compiled ) then
-			'' The objinfo reader expects the fbctinf object to be
-			'' the first object file in libraries, so it must be
-			'' specified first on the archiver command line:
-			ln += QUOTE + archiveobjfile + QUOTE + " "
-		end if
+		if( compiled = FALSE ) then return FALSE
+
+		'' The objinfo reader expects the metadata member first.
+		ln += QUOTE + archiveobjfile + QUOTE + " "
 	end if
 
 	dim as DZSTRING objects
@@ -1174,22 +1134,19 @@ function fbcDriverArchiveFiles( ) as integer
 
 '' See comment in fbcDriverLinkFiles about command line lengths
 #if defined( __FB_WIN32__ ) or defined( __FB_DOS__ )
-	dim targetprefixlen as ulong
-	#ifndef ENABLE_STANDALONE
-		targetprefixlen = len( fbc.targetprefix )
-	#endif
-	dim toolnamelen as integer = len( fbctoolTB( ar ).name + ".exe" ) + _
-		iif( targetprefixlen > len( fbc.buildprefix ), targetprefixlen, len( fbc.buildprefix ) )
-	if( (fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_DOS) or _
-		(len( ln ) > (2047 - toolnamelen)) ) then
+	dim as integer toolnamelen = len( fbctoolTB( ar ).name ) + len( ".exe" )
+	if( (fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_DOS) orelse _
+	    fbcDriverExceedsCommandLimit( toolnamelen, ln ) ) then
 		if( fbcDriverPutLdArgsIntoFile( ln ) = FALSE ) then
-			exit function
+			return FALSE
 		end if
 	end if
 #endif
 
-	'' invoke ar
-	function = fbcRunBin( "archiving", ar, ln )
+	'' ar updates individual members. Remove stale members only after
+	'' metadata compilation and response-file creation have succeeded.
+	safeKill( fbc.outname )
+	return fbcRunBin( "archiving", ar, ln )
 end function
 
 '' end of driver/fbc-compile.bas

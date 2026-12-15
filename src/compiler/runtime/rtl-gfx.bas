@@ -43,7 +43,7 @@ declare function hPorts_cb _
 		byval sym as FBSYMBOL ptr _
 	) as integer
 
-	dim shared as FB_RTL_PROCDEF funcdata( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata( 0 to ... ) = _
 	{ _
 		/' sub fb_GfxPset _
 			( _
@@ -2031,7 +2031,7 @@ function rtlGfxDrawString _
 		byval paramexpr as ASTNODE ptr _
 	) as integer
 
-	dim as ASTNODE ptr proc = any, putter = any
+	dim as ASTNODE ptr proc = any
 
 	function = FALSE
 

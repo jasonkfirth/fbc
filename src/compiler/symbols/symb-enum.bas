@@ -81,7 +81,7 @@ function symbAddEnum _
 		symbCheckFwdRef( e )
 	end if
 
-	function = e
+	return e
 
 end function
 
@@ -126,7 +126,7 @@ function symbGetEnumFirstElm _
 		sym = sym->next
 	loop
 
-	function = NULL
+	return NULL
 
 end function
 
@@ -145,7 +145,7 @@ function symbGetEnumNextElm _
 		sym = sym->next
 	loop
 
-	function = NULL
+	return NULL
 
 end function
 

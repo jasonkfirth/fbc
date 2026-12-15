@@ -52,7 +52,7 @@ end type
 
 private function hPathSeparator( byval ch as ubyte ) as integer
 #if defined(__FB_WIN32__) or defined(__FB_DOS__)
-	return (ch = asc("/")) or (ch = asc("\"))
+	return (ch = asc("/")) orelse (ch = asc("\"))
 #else
 	return ch = asc("/")
 #endif
@@ -298,7 +298,7 @@ end function
 function fbSemanticOutputJournal _
 	( byval handle as any ptr, byval filename as zstring ptr, byval capacity as uinteger ) as any ptr
 	dim as SEMANTIC_OUTPUT ptr writer = handle
-	if( (writer = NULL) or (filename = NULL) or (capacity = 0) ) then return NULL
+	if( (writer = NULL) orelse (filename = NULL) orelse (capacity = 0) ) then return NULL
 	filename[0] = 0
 	if( writer->failed or (len(writer->journal) <> 0) ) then return NULL
 	'' The exclusively created directory belongs to this writer. This is a
@@ -331,7 +331,7 @@ function fbSemanticOutputFinish( byval handle as any ptr, byval publish as long 
 		if( hOrdinaryDestination(strptr(writer->destination)) = FALSE ) then writer->failed = TRUE
 		if( fb_FileQueryInfo(strptr(writer->destination), TRUE, @destination) = 0 ) then writer->failed = TRUE
 		dim as SEMANTIC_OUTPUT_PROTECTED ptr item = writer->protected_files
-		while( (writer->failed = FALSE) and (item <> NULL) )
+		while( (writer->failed = FALSE) andalso (item <> NULL) )
 			if( (fb_FileQueryInfo(strptr(item->filename), TRUE, @current) = 0) or _
 			    hSamePath(item->filename, writer->destination) or _
 			    hSameIdentity(item->identity, destination) or hSameIdentity(current, destination) ) then

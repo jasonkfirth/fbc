@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler semantic observations
 '' File: tooling/semantic-iif-compare.bi
+'' Private implementation include for parser-quirk-iif.bas.
 '' Purpose: Compare mutually exclusive IIf arm structures before lowering.
 '' Responsibilities: Selected types, bindings, node payloads and bounded traversal.
 '' This file intentionally does NOT eliminate effects or authorize AST rewrites.
@@ -25,8 +26,8 @@ private function hSemanticIifArmCompare _
 	( byval lhs as ASTNODE ptr, byval rhs as ASTNODE ptr, _
 	  byref work_left as integer, byval depth as integer = 0 ) as integer
 	work_left -= 1
-	if( (work_left < 0) or (depth > FB_SEMANTIC_ARM_DEPTH_LIMIT) ) then return FB_SEMANTIC_ARMS_UNKNOWN
-	if( (lhs = NULL) or (rhs = NULL) ) then
+	if( (work_left < 0) orelse (depth > FB_SEMANTIC_ARM_DEPTH_LIMIT) ) then return FB_SEMANTIC_ARMS_UNKNOWN
+	if( (lhs = NULL) orelse (rhs = NULL) ) then
 		if( lhs = rhs ) then return FB_SEMANTIC_ARMS_SAME
 		return FB_SEMANTIC_ARMS_DIFFERENT
 	end if

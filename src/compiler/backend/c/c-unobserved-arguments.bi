@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-unobserved-arguments.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Omit literal pointer values that a direct callee never observes.
 	Responsibilities: Inspect complete bodies, retain durable parameter identities,
 	and recognize pure literal addresses before their argument casts are emitted.
@@ -30,8 +31,8 @@ end sub
 
 private sub hCUnobservedInit()
 	hCUnobservedFinish()
-	listInit(@c_unobserved_params, 16, sizeof(CUNOBSERVEDPARAM), LIST_FLAGS_CLEAR)
-	listInit(@c_unobserved_procs, 16, sizeof(CUNOBSERVEDPROC), LIST_FLAGS_CLEAR)
+	listInit(@c_unobserved_params, C_LOCAL_LIST_NODES, sizeof(CUNOBSERVEDPARAM), LIST_FLAGS_CLEAR)
+	listInit(@c_unobserved_procs, C_LOCAL_LIST_NODES, sizeof(CUNOBSERVEDPROC), LIST_FLAGS_CLEAR)
 	c_unobserved_ready = TRUE
 end sub
 
@@ -108,7 +109,7 @@ private function hCUnobservedLiteralAddress(byval actual as EXPRNODE ptr) as int
 end function
 
 private function hCUnobservedLiteral(byval param as FBSYMBOL ptr, byval actual as EXPRNODE ptr) as integer
-	if( param = NULL or c_unobserved_ready = FALSE or c_local_refs_complete = FALSE ) then return FALSE
+	if( param = NULL orelse c_unobserved_ready = FALSE orelse c_local_refs_complete = FALSE ) then return FALSE
 	if( env.clopt.pic or env.clopt.debuginfo or c_leaf_opaque ) then return FALSE
 	if( symbGetParamMode(param) <> FB_PARAMMODE_BYVAL ) then return FALSE
 	if( typeIsPtr(symbGetFullType(param)) = FALSE ) then return FALSE

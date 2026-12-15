@@ -21,6 +21,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from semantic_binary import MAGIC, decode, read_rows
 from sidecar import Model
@@ -58,7 +59,7 @@ class BinaryTransportTests(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
 
-    def compile(self, mode="full", text=False, bundle=False) -> Path:
+    def compile(self, mode="full", text=False, bundle=False, stable_types=False) -> Path:
         path = self.work / (mode + ("-text" if text else "-binary"))
         option = {"full": "-semantic-model", "bindings": "-semantic-model-bindings",
                   "expressions": "-semantic-model-expressions"}[mode]
@@ -68,6 +69,10 @@ class BinaryTransportTests(unittest.TestCase):
                    "-r", "-gen", "gcc", "-o", str(self.work / "module.c"), option, str(path)]
         if text:
             command += ["-semantic-model-text"]
+        if stable_types:
+            # Match the linter's compiler query. Native dtype IDs differ for
+            # this compiler fork, notably in aggregate pointer analysis.
+            command += ["-semantic-type-abi", "stable-v1"]
         self.invoke(command + [str(self.source)])
         return path.with_suffix(".fbcsem") if bundle else path
 
@@ -269,6 +274,396 @@ class BinaryTransportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             receipts.model_sources(damaged)
 
+    def test_bundle_source_inventory(self):
+        # The native reader supplies the same path bytes as the independent
+        # decoder. A literal percent must not trigger a second unescape.
+        self.source = self.source.rename(self.work / "space %25.bas")
+        binary = self.compile(bundle=True)
+        script = self.root / "build_scripts/lint-compiler-sources.py"
+        spec = importlib.util.spec_from_file_location("compiler_lint", script)
+        controller = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(controller)
+        result = self.invoke([str(self.linter), "--no-config", "--require-semantic",
+                              "--compiler", str(self.compiler), "--compiler-prefix", str(self.root),
+                              "--semantic-root", str(self.source), "--semantic-bundle", str(binary.with_suffix("")),
+                              "--select", "FBL-NUM-027", "--format", "jsonl", "--show-semantic-sources",
+                              "--no-semantic-cache", "--jobs", "1", str(self.source)])
+        output = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+        files = [row for row in output if row["type"] == "semantic-source"]
+        count, = [row["count"] for row in output if row["type"] == "semantic-source-count"]
+        sources = controller.reported_sources(files, count, self.source)
+        self.assertEqual(sources, controller.model_sources(binary))
+        self.assertTrue(controller.fresh(sources))
+        self.source.write_text("print 42\n", encoding="ascii")
+        self.assertFalse(controller.fresh(sources))
+        for damaged in (files[:-1], files + [files[0]], [dict(files[0], sha256="bad")] + files[1:]):
+            with self.assertRaises(ValueError):
+                controller.reported_sources(damaged, count, self.source)
+        with self.assertRaises(ValueError):
+            controller.reported_sources(files + [files[0]], count + 1, self.source)
+        with self.assertRaises(ValueError):
+            controller.reported_sources(files, count, self.work / "missing.bas")
+
+    def bundle_findings(self, rules):
+        binary = self.compile(bundle=True, stable_types=True)
+        result = self.invoke([str(self.linter), "--no-config", "--require-semantic",
+                              "--compiler", str(self.compiler), "--compiler-prefix", str(self.root),
+                              "--semantic-root", str(self.source), "--semantic-bundle", str(binary.with_suffix("")),
+                              "--select", rules, "--format", "jsonl", str(self.source)])
+        rows = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+        summary, = [row for row in rows if row["type"] == "summary"]
+        self.assertEqual(summary["semantic_accepted"], 1)
+        self.assertEqual(summary["operational_errors"], 0)
+        return [(r["rule"], r["line"]) for r in rows if r["type"] == "finding"]
+
+    def test_bundle_temporary_string_evaluations(self):
+        from driver_inputs import text_rows
+
+        self.source.write_text('''\
+' FreeBASIC semantic tests. File: sample.bas
+' Expand the first token before a statement owns the call.
+#macro show_text( value )
+    print value
+#endmacro
+show_text( __FB_EVAL__( wstr("a""b") ) )
+show_text( __FB_EVAL__( wstr("next") ) )
+' end of sample.bas
+''', encoding="ascii")
+        prefix = self.work / "evaluation"
+        self.invoke([str(self.compiler), "-prefix", str(self.root), "-i", str(self.root / "inc"),
+                     "-r", "-gen", "gcc", "-o", str(self.work / "module.c"),
+                     "-semantic-bundle", str(prefix), "-semantic-extra-facts",
+                     "hints,initializers,literal-groups,numeric-conversions",
+                     str(self.source)])
+        options = ("--semantic-bundle", str(prefix), "--semantic-root", str(self.source), "--no-semantic-cache")
+        path = prefix.with_suffix(".fbcsem")
+        model = Model.read(path)
+        self.lint([self.source], extra=options, default_profile=True)
+        path.write_bytes(text_rows(model.rows).encode("utf-8"))
+        self.lint([self.source], extra=options, default_profile=True)
+
+        for damaged in ("operand", "buffer", "count"):
+            with self.subTest(damaged=damaged):
+                rows = [row.copy() for row in model.rows]
+                if damaged == "operand":
+                    first, second = [row for row in rows if row[0] == "K" and row[3] == "string-intrinsic-argument-1"]
+                    second[4] = first[4]
+                else:
+                    key = "native-evaluation:2" if damaged == "buffer" else "native-evaluation-counts"
+                    event, = [row for row in rows if row[0] == "K" and row[3] == key]
+                    fields = event[4].split("\t")
+                    if damaged == "buffer":
+                        fields[1] = "2"
+                    else:
+                        fields[2] = "1"
+                    event[4] = "\t".join(fields)
+                path.write_bytes(text_rows(rows).encode("utf-8"))
+                with self.assertRaises(ValueError):
+                    Model.read(path)
+                values, output = self.lint([self.source], extra=options, expected=2)
+                self.assertEqual(values.get("semantic_accepted"), 0, output)
+
+    def test_bundle_directive_array_bounds(self):
+        from driver_inputs import text_rows
+
+        self.source.write_text("""\
+' FreeBASIC semantic tests. File: sample.bas
+' Compare directive bounds with a query owned by PRINT.
+dim values(3 to 7, -2 to 5) as long
+#assert ubound(values) = 7
+#if lbound(values, 2) = -2
+    print ubound(values, 2)
+#endif
+' end of sample.bas
+""", encoding="ascii")
+        path = self.compile(bundle=True, stable_types=True)
+        options = ("--semantic-bundle", str(path.with_suffix("")), "--semantic-root", str(self.source),
+                   "--no-semantic-cache")
+        self.lint([self.source], extra=options)
+        model = Model.read(path)
+        queries = {identity: facts for (domain, identity), facts in model.properties.items()
+                   if domain == "expression" and "array-bound-kind" in facts}
+        self.assertEqual(len(queries), 3)
+        directives = [(identity, facts) for identity, facts in queries.items()
+                      if ("expression", identity) not in model.statement_owners]
+        self.assertCountEqual([(facts["array-bound-kind"], facts["array-bound-dimension-explicit"])
+                               for _, facts in directives], [("upper", "0"), ("lower", "1")])
+
+        # Recount the unmodified rows first. Each damaged model must fail
+        # on its missing context, independently of the transport checks.
+        path.write_bytes(text_rows(model.rows).encode("utf-8"))
+        self.lint([self.source], extra=options)
+        for identity, facts in directives:
+            for subject in {identity, int(facts["array-bound-selected-dimension"]),
+                            int(facts["array-bound-dimension"])} - {0}:
+                with self.subTest(query=identity, subject=subject):
+                    marker = ["K", "expression", str(subject), "preprocessor-expression", "1"]
+                    self.assertIn(marker, model.rows)
+                    path.write_bytes(text_rows([row for row in model.rows if row != marker]).encode("utf-8"))
+                    with self.assertRaises(ValueError):
+                        Model.read(path)
+                    values, output = self.lint([self.source], extra=options, expected=2)
+                    self.assertEqual(values.get("semantic_accepted"), 0, output)
+
+    def test_bundle_pointer_field_guard(self):
+        # The receiver itself remains unguarded. Only the separate
+        # allocation is known to be non-null after the early return.
+        self.source.write_text("""\
+' FreeBASIC semantic tests. File: sample.bas
+' Guard an allocated buffer with two field reads.
+type plan
+    flags as integer ptr
+end type
+sub check(byval owner as plan ptr)
+    dim as plan proof
+    var known = cptr(ubyte ptr,callocate(32))
+    proof.flags = callocate(32)
+    if owner->flags = 0 or known = 0 or proof.flags = 0 then
+        deallocate known
+        deallocate proof.flags
+        return
+    end if
+    known[2] = 1
+    deallocate known
+    deallocate proof.flags
+end sub
+' end of sample.bas
+""", encoding="ascii")
+        sites = self.bundle_findings("FBL-PTR-001,FBL-PTR-002,FBL-PTR-003")
+        self.assertEqual(sites, [("FBL-PTR-001", 10)])
+
+    def test_bundle_deep_call_arguments(self):
+        # Each string concatenation lowers to a CALL and an ARG. Together
+        # they cross the depth limit even though the expression itself fits.
+        values = " + ".join(["convert(*x)"] * 66)
+        self.source.write_text(
+            "' FreeBASIC semantic tests. File: sample.bas\n"
+            "' Inspect the deep call tree without executing it.\n"
+            "declare function convert(byval i as integer) as string\n"
+            "sub process(byval x as integer ptr)\n"
+            f"    dim as string result = {values}\n"
+            "end sub\n"
+            "' end of sample.bas\n", encoding="ascii")
+        sites = self.bundle_findings("FBL-PTR-001,FBL-PTR-035")
+        self.assertEqual(sites, [("FBL-PTR-001", 5)])
+
+    def test_bundle_handle_state(self):
+        # Over 262144 logical flags, still well below the byte budget when
+        # packed. Clearing one field must preserve its neighbors at the join.
+        locals_ = "".join(f"    dim as holder saved{k}\n" for k in range(200))
+        copies = "".join(f"    saved{k % 200} = a\n" for k in range(1400))
+        source = f"""\
+' FreeBASIC semantic tests. File: sample.bas
+' Exercise aggregate pointer lifetimes without linking or executing the code.
+type holder
+    p as long ptr
+end type
+dim shared escaped as holder
+sub copy_handles(byval choose as integer)
+    dim as long x
+    dim as holder a, b, c, d, e, f, g, h, i, j
+{locals_}    a.p = @x
+    b = a
+    c = b
+    d = c
+    e = d
+    f = e
+    g = f
+    h = g
+    i = h
+    j = i
+{copies}    if choose then
+        h.p = 0
+    else
+        h.p = 0
+        i.p = 0
+    end if
+    escaped = h
+    escaped = i
+    escaped = j
+end sub
+' end of sample.bas
+"""
+        self.source.write_text(source, encoding="ascii")
+        sites = self.bundle_findings("FBL-PTR-011,FBL-PTR-012")
+        expected = [("FBL-PTR-011", source.splitlines().index("    escaped = " + name) + 1)
+                    for name in ("i", "j")]
+        self.assertEqual(sites, expected)
+
+    def test_bundle_runtime_for_step(self):
+        self.source.write_text("""\
+' FreeBASIC tests. File: sample.bas
+' Exercise explicit and implicit FOR steps in branch comparisons.
+sub scan(byval n as integer, byval count as integer)
+    dim as integer i,j
+    if count < 0 then
+        for i = 0 to n step -count
+            for j = i to n
+                print j
+            next
+        next
+    else
+        for i = 0 to n step count
+            for j = i to n
+                print i
+            next
+        next
+    end if
+end sub
+' end of sample.bas
+""", encoding="ascii")
+        self.assertEqual(self.bundle_findings("FBL-BOOL-009"), [])
+
+    def test_bundle_with_body_local(self):
+        # The scope is opened for the receiver. Its local snapshot precedes
+        # the string declaration even though both variables share the scope.
+        self.source.write_text("""\
+' FreeBASIC semantic tests. File: sample.bas
+' Check a WITH receiver whose array subscript needs a temporary.
+type item
+    value as integer
+end type
+type collection
+    members(0 to 7) as item
+end type
+dim shared ctx as collection
+sub choose(byval first as integer)
+    for i as integer = 0 to 1
+        with ctx.members(first+i)
+            dim as string kind = "first"
+            if .value = 2 then kind = "second"
+            if .value = 3 then kind = "third"
+        end with
+    next
+end sub
+' end of sample.bas
+""", encoding="ascii")
+        self.assertEqual(self.bundle_findings("FBL-BOOL-009"), [])
+
+    def test_bundle_expression_owners(self):
+        # A directive has no statement owner. In contrast the optional
+        # string retains its declaration owner inside the caller's copy.
+        # Both are legitimate, and the two calls still differ by value.
+        for formal in ('const string = ""', 'string = "0"'):
+            with self.subTest(formal=formal):
+                self.check_default_string_owner(formal)
+
+    def check_default_string_owner(self, formal):
+        self.source.write_text(
+            "' FreeBASIC semantic tests. File: sample.bas\n"
+            "' Exercise two expression owners without linking or running the calls.\n"
+            "#assert sizeof(long) = sizeof(ulong)\n"
+            f'declare sub record_event(byref tag_ as const string, byref role as {formal})\n'
+            "sub choose_event(byval test as integer)\n"
+            "    if test then\n"
+            '        record_event("first")\n'
+            "    else\n"
+            '        record_event("second")\n'
+            "    end if\n"
+            "end sub\n"
+            "' end of sample.bas\n", encoding="ascii")
+        sites = self.bundle_findings("FBL-BOOL-009,FBL428,FBL-NUM-021")
+        self.assertEqual(sites, [])
+
+    def test_compiler_lint_shared_headers_and_memory_pressure(self):
+        script = self.root / "build_scripts/lint-compiler-sources.py"
+        spec = importlib.util.spec_from_file_location("compiler_lint", script)
+        controller = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(controller)
+        self.assertEqual(controller.datatype_arguments(b"-semantic-bundle <prefix>"), [])
+        self.assertEqual(controller.datatype_arguments(b"  -semantic-type-abi <name>"),
+                         ["-semantic-type-abi", "stable-v1"])
+        log = controller.unit_log(self.work, "ast/test.bas")
+        log.write_bytes(b'{"type":"summary"}\n')
+        logged = {"ast/test.bas": {"analysis_complete": True, "passed": False,
+                                   "log_sha256": controller.digest(log)}}
+        controller.verify_logs(self.work, logged, {"ast/test.bas": self.source})
+        self.assertIn("ast/test.bas", logged)
+        log.write_bytes(b'{"type"')
+        controller.verify_logs(self.work, logged, {"ast/test.bas": self.source})
+        self.assertEqual(logged, {})
+        roots = ["ast/test.bas", "ast/second.bas"]
+        limits = controller.worker_limits(roots, 1536, ["ast/second.bas=4096"])
+        self.assertEqual(list(limits.values()), [1536 * 1024**2, 4096 * 1024**2])
+        for invalid in (["outside.bas=4096"], ["ast/test.bas=0"], ["ast/test.bas=1"] * 2):
+            with self.assertRaises(ValueError):
+                controller.worker_limits(roots, 1536, invalid)
+        warning = dict(type="finding", path=str(self.source), line=1, column=2,
+                       severity="warning", rule="FBL-NUM-003", message="conversion")
+        for name in roots:
+            controller.unit_log(self.work, name).write_text(
+                (json.dumps(warning) + "\n") * 2, encoding="utf-8")
+        findings = controller.collect_findings(self.work, roots)
+        self.assertEqual(findings["warnings_by_rule"], {"FBL-NUM-003": 1})
+        self.assertEqual(findings["findings"], [dict(warning, units=roots)])
+        self.assertEqual(controller.collect_findings(self.work, roots[:1])["findings"][0]["units"], roots[:1])
+        shared = {str(self.source): controller.digest(self.source)}
+        names = {"first": self.source, "second": self.source}
+        summary = dict(errors=0, warnings=1, operational_errors=0, semantic_accepted=1,
+                       semantic_unavailable=0, semantic_skipped=0)
+        self.assertTrue(controller.analysis_complete(summary, 1))
+        self.assertFalse(controller.analysis_complete(summary, 0))
+        self.assertFalse(controller.analysis_complete(dict(summary, operational_errors=1), 1))
+        self.assertFalse(controller.analysis_complete(dict(summary, semantic_skipped=1), 1))
+        self.assertTrue(controller.analysis_complete(dict(summary, warnings=0), 0))
+        records = {name: {"analysis_complete": True, "passed": True, "sources": shared} for name in names}
+        receipt = {}
+        records["first"]["passed"] = False
+        controller.update_coverage(receipt, records, names, list(names))
+        self.assertTrue(receipt["complete"])
+        self.assertFalse(receipt["strict_passed"])
+        self.assertEqual(receipt["coverage"]["with_diagnostics"], ["first"])
+        records["first"]["passed"] = True
+        with patch.object(controller, "digest", wraps=controller.digest) as digest:
+            controller.update_coverage(receipt, records, names, list(names))
+            self.assertTrue(receipt["complete"])
+            self.assertTrue(receipt["strict_passed"])
+            self.assertEqual(digest.call_count, 1)
+            self.source.write_text("print 42\n", encoding="ascii")
+            controller.update_coverage(receipt, records, names, list(names))
+            self.assertFalse(receipt["complete"])
+            self.assertEqual(receipt["coverage"]["accepted"], [])
+            self.assertEqual(digest.call_count, 2)
+
+        floor = controller.MIN_RAM_BYTES
+        status = {"available_ram_bytes": floor, "commit_available_bytes": floor}
+        with patch.object(controller, "memory_status", return_value=status):
+            controller.check_memory(floor)
+            for key in status:
+                status[key] -= 1
+                with self.assertRaises(controller.MemoryPressure):
+                    controller.check_memory(floor)
+                status[key] += 1
+
+        # Drop commit headroom after mapping starts, before the footer.
+        low = dict(status, commit_available_bytes=floor - 1)
+        with patch.object(controller, "memory_status", side_effect=[status, low]), \
+                patch.object(controller, "read_rows", return_value=[b"M"] * 8192):
+            with self.assertRaises(controller.MemoryPressure):
+                controller.model_sources(self.source, monitor_pressure=True)
+
+    @unittest.skipUnless(sys.platform == "win32" and struct.calcsize("P") == 8, "Win64 worker")
+    def test_compiler_lint_worker_timeout(self):
+        script = self.root / "build_scripts/lint-compiler-sources.py"
+        spec = importlib.util.spec_from_file_location("compiler_lint", script)
+        controller = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(controller)
+        # An inherited pipe stays open until the child also exits. If the
+        # controller only kills the parent, communicate waits for the sleep.
+        child = "import time; time.sleep(20)"
+        parent = ("import subprocess, sys; "
+                  f"subprocess.run([sys.executable, '-c', {child!r}])")
+        job = controller.WorkerJob(256 * 1024**2)
+        started = time.monotonic()
+        try:
+            with patch.object(controller, "check_memory"), self.assertRaises(subprocess.TimeoutExpired):
+                controller.run([sys.executable, "-c", parent], root=self.work, timeout=1,
+                               temp_dir=self.work, required_headroom=0, job=job,
+                               cancelled=controller.Event())
+            self.assertLess(time.monotonic() - started, 10)
+        finally:
+            job.close()
+
     def build_native_reader(self) -> Path:
         production = (self.linter_root / "src/fb_linter_semantic.bi").read_text(encoding="utf-8")
         pairs = [
@@ -415,10 +810,12 @@ class BinaryTransportTests(unittest.TestCase):
         self.receipts.append({"test": "incremental-results" if result_cache else "incremental-models", "phases": results})
 
     def test_larger_module_analysis_reuse(self):
+        # The include must arrive after identity 5000 to exercise sparse
+        # file lookups. Each simple procedure consumes eight identities.
         functions = [
             f"function Quotient{index}(byval number as long) as long\n"
             "    return number \\ 2\nend function\n"
-            for index in range(128)
+            for index in range(640)
         ]
         self.source.write_text("\n".join(functions) + '#include once "crt/string.bi"\nprint Quotient0(9)\n', encoding="ascii")
         binary = self.compile()
@@ -435,6 +832,47 @@ class BinaryTransportTests(unittest.TestCase):
                          [line for line in warm_output.splitlines() if ": warning " in line])
         self.receipts.append({"test": "larger-module", "binary_bytes": binary.stat().st_size,
                               "text_bytes": text.stat().st_size, "cold": cold, "warm": warm})
+
+    def test_macro_field_store_uses_original_inputs(self):
+        # The member hook sees a store target outside cExpression. Its
+        # optional receiver must not invalidate the macro's real operands.
+        self.source.write_text(
+            "' Project: FreeBASIC semantic tests\n"
+            "' File: sample.bas\n"
+            "' Purpose: Check member assignment completeness.\n"
+            "' Responsibilities: Exercise a macro, a chain and a field read.\n"
+            "' This file intentionally does NOT execute the stores.\n"
+            "type State\n"
+            "    flags as long\n"
+            "    link as State ptr\n"
+            "end type\n"
+            "#define Mark(p) p->flags or= 1\n"
+            "sub SetFlags(byval p as State ptr)\n"
+            "    Mark(p)\n"
+            "    p->link->flags = p->flags\n"
+            "end sub\n"
+            "' end of sample.bas\n", encoding="ascii")
+        lines = self.source.read_text().splitlines()
+        stores = {"Mark(p)", "p->link->flags = p->flags"}
+        targets, coverage = {}, {}
+        for row in read_rows(self.compile()):
+            if row.startswith(b"ST\t"):
+                # A macro can have a zero-width range. ST still identifies
+                # its invocation line in the first coordinate after the path.
+                fields = row.split(b"\t")
+                line = int(fields[13])
+                if 1 <= line <= len(lines) and lines[line - 1].strip() in stores:
+                    targets[fields[1]] = lines[line - 1].strip()
+            elif row.startswith(b"K\tsymbol\t"):
+                _, _, _, key, status = row.split(b"\t")
+                if key.startswith(b"parsed-expression-inputs:"):
+                    coverage[key.split(b":")[1]] = status
+        self.assertEqual(set(targets.values()), stores)
+        for statement, source in targets.items():
+            self.assertEqual(coverage[statement], b"available", source)
+        cold, output = self.lint([self.source], extra=("--no-semantic-cache",), default_profile=True)
+        self.assertEqual(cold.get("semantic_compiler_runs"), 1, output)
+        self.assertEqual(cold.get("semantic_token_models"), 1, output)
 
     def test_default_profile_cached_findings_match(self):
         options = ("--semantic-cache", str(self.work / "cache"))

@@ -2,6 +2,8 @@
 '' File: tooling/semantic-preprocessor.bas
 '' Purpose: Preserve actual conditional decisions and scanned inactive regions.
 '' Responsibilities: Own observation identities, nesting, and source associations.
+'' Module state ownership: The exporter releases its condition stack at module reset.
+''            The preprocessor maintains the actual conditional compilation state.
 '' This file intentionally does NOT contain: directive evaluation or name lookup.
 
 #include once "tooling/semantic-private.bi"
@@ -47,7 +49,8 @@ private function hGrowConditions( ) as integer
 		fbSemanticModelFailAt("semantic-preprocessor.bas:47")
 		return FALSE
 	end if
-	dim as integer capacity = iif(semantic_pp_capacity = 0, 64, semantic_pp_capacity * 2)
+	dim as integer capacity = fbSemanticModelNextCapacity( semantic_pp_capacity, _
+		SEMANTIC_PP_MAX_CONDITIONAL_DEPTH, FB_SEM_SMALL_TABLE_INITIAL )
 	dim as SEMANTIC_PP_CONDITIONAL ptr storage = reallocate(semantic_pp_conditions, capacity * sizeof(SEMANTIC_PP_CONDITIONAL))
 	if( storage = NULL ) then
 		fbSemanticModelFailAt("semantic-preprocessor.bas:53")
@@ -127,7 +130,7 @@ sub fbSemanticModelPPDecision _
 end sub
 
 sub fbSemanticModelPPEnd( byref source as LEX_LOCATION )
-	if( (fbSemanticModelEnabled( ) = FALSE) or (semantic_pp_depth = 0) ) then exit sub
+	if( (fbSemanticModelEnabled( ) = FALSE) orelse (semantic_pp_depth = 0) ) then exit sub
 	fbSemanticModelAppendProvenance("PPE" + TABCHAR + _
 		fbSemanticModelNumber(semantic_pp_conditions[semantic_pp_depth - 1].groupid) + TABCHAR + _
 		fbSemanticModelNumber(fbSemanticModelCurrentSource( )) + TABCHAR + hLocation(source))

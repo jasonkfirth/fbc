@@ -61,7 +61,7 @@ declare function hCheckBranch _
 
 declare sub hDelLocals _
 	( _
-		byval n as ASTNODE ptr, _
+		byref n as ASTNODE, _
 		byval check_backward as integer _
 	)
 
@@ -69,7 +69,10 @@ function astScopeBegin( ) as ASTNODE ptr
 	dim as ASTNODE ptr n = any
 	dim as FBSYMBOL ptr s = any
 
+	'' Each statement that opens a scope must obey the same nesting
+	'' limit, including the implicit scopes used for temporaries.
 	if( parser.scope >= FB_MAXSCOPEDEPTH ) then
+		errReport( FB_ERRMSG_RECLEVELTOODEEP )
 		return NULL
 	end if
 
@@ -94,7 +97,7 @@ function astScopeBegin( ) as ASTNODE ptr
 	parser.stmt.cnt += 1
 
 	''
-	parser.scope += 1
+	parser.scope += 1u
 	parser.currblock = s
 	ast.currblock = n
 
@@ -106,24 +109,24 @@ function astScopeBegin( ) as ASTNODE ptr
 	''
 	astAdd( astNewDBG( AST_OP_DBG_SCOPEINI, cint( s ) ) )
 
-	function = n
+	return n
 end function
 
 private sub hAddToBreakList _
 	( _
-		byval list as AST_BREAKLIST ptr, _
-		byval node as ASTNODE ptr _
+		byref list as AST_BREAKLIST, _
+		byref node as ASTNODE _
 	)
 
-	if( list->tail <> NULL ) then
-		list->tail->next = node
+	if( list.tail <> NULL ) then
+		list.tail->next = @node
 	else
-		list->head = node
+		list.head = @node
 	end if
 
-	node->prev = list->tail
-	node->next = NULL
-	list->tail = node
+	node.prev = list.tail
+	node.next = NULL
+	list.tail = @node
 
 end sub
 
@@ -134,7 +137,7 @@ sub astScopeBreak( byval target as FBSYMBOL ptr )
 
 	n->sym = target
 	n->break.parent = ast.currblock
-	n->break.scope = parser.scope
+	n->break.scope = cint( parser.scope )
 	n->break.linenum = lexLineNum( )
 	n->break.stmtnum = parser.stmt.cnt
 	n->break.semantic_cleanup_count = 0
@@ -154,12 +157,14 @@ sub astScopeBreak( byval target as FBSYMBOL ptr )
 	n->l->op.semantic_scope_exit = n->break.semantic_identity
 	astAdd( n->l )
 
-	hAddToBreakList( @ast.proc.curr->block.breaklist, n )
+	hAddToBreakList( ast.proc.curr->block.breaklist, *n )
 end sub
 
 sub astScopeEnd( byval n as ASTNODE ptr )
 	dim as FBSYMBOL ptr s = any
 
+	'' A rejected scope has no symbol table to unwind.
+	if( n = NULL ) then exit sub
 	assert( n->class = AST_NODECLASS_SCOPEBEGIN )
 
 	s = n->sym
@@ -184,7 +189,7 @@ sub astScopeEnd( byval n as ASTNODE ptr )
 
 	ast.currblock = n->block.parent
 	parser.currblock = ast.currblock->sym
-	parser.scope -= 1
+	parser.scope -= 1u
 
 	astAdd( astNewDBG( AST_OP_DBG_SCOPEEND, cint( s ) ) )
 
@@ -199,7 +204,10 @@ end sub
 function astScopeUpdBreakList( byval proc as ASTNODE ptr ) as integer
 	dim as ASTNODE ptr n = any
 
-	function = FALSE
+	if( (proc = NULL) orelse (proc->sym = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return FALSE
+	end if
 	dim as integer recovery_edges = FALSE
 	if( env.clopt.backend = FB_BACKEND_GCC or env.clopt.backend = FB_BACKEND_CLANG ) then
 		recovery_edges = irhlcErrorNeedsCleanupBoundary(proc->l)
@@ -208,6 +216,13 @@ function astScopeUpdBreakList( byval proc as ASTNODE ptr ) as integer
 	'' for each break in this proc..
 	n = proc->block.breaklist.head
 	do while( n <> NULL )
+
+		'' Detached branches can survive error recovery. Neither the cleanup
+		'' walk nor a recovery boundary can be built without these links.
+		if( (n->break.parent = NULL) orelse (n->sym = NULL) orelse (n->l = NULL) ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			return FALSE
+		end if
 
 		if( recovery_edges ) then
 			'' Both explicit exits and ordinary GOTOs can destroy source locals.
@@ -226,11 +241,11 @@ function astScopeUpdBreakList( byval proc as ASTNODE ptr ) as integer
 			if( proc->sym->proc.ext->stats and FB_PROCSTATS_NATIVEERROROWNER ) then
 				astAddAfter( rtlErrorNativeOwnerCleanup(), astGetPrev(n->l) )
 			end if
-			hDelLocals( n, FALSE )
+			hDelLocals( *n, FALSE )
 
 		else
 			if( hCheckBranch( proc, n ) = FALSE ) then
-				exit function
+				return FALSE
 			end if
 		end if
 
@@ -240,16 +255,16 @@ function astScopeUpdBreakList( byval proc as ASTNODE ptr ) as integer
 		n = n->next
 	loop
 
-	function = TRUE
+	return TRUE
 end function
 
 '':::::
 private sub hBranchError _
 	( _
 		byval errnum as integer, _
-		byval n as ASTNODE ptr, _
+		byref n as ASTNODE, _
 		byval s as FBSYMBOL ptr = NULL _
-	) static
+	)
 
 	dim as integer showerror
 	dim as string msg
@@ -257,8 +272,8 @@ private sub hBranchError _
 	showerror = env.clopt.showerror
 	env.clopt.showerror = FALSE
 
-	if( symbGetName( n->sym ) <> NULL ) then
-		msg = "to label: " + *symbGetName( n->sym )
+	if( symbGetName( n.sym ) <> NULL ) then
+		msg = "to label: " + *symbGetName( n.sym )
 		if( s <> NULL ) then
 			msg += ", "
 		end if
@@ -277,7 +292,7 @@ private sub hBranchError _
 		msg += *symbGetName( s )
 	end if
 
-	errReportEx( errnum, msg, n->break.linenum )
+	errReportEx( errnum, msg, n.break.linenum )
 
 	env.clopt.showerror = showerror
 end sub
@@ -286,9 +301,9 @@ end sub
 private sub hBranchWarning _
 	( _
 		byval errnum as integer, _
-		byval n as ASTNODE ptr, _
+		byref n as ASTNODE, _
 		byval s as FBSYMBOL ptr = NULL _
-	) static
+	)
 
 	dim as integer showerror
 	dim as string msg
@@ -296,8 +311,8 @@ private sub hBranchWarning _
 	showerror = env.clopt.showerror
 	env.clopt.showerror = FALSE
 
-	if( symbGetName( n->sym ) <> NULL ) then
-		msg = "to label: " + *symbGetName( n->sym )
+	if( symbGetName( n.sym ) <> NULL ) then
+		msg = "to label: " + *symbGetName( n.sym )
 		if( s <> NULL ) then
 			msg += ", "
 		end if
@@ -308,7 +323,7 @@ private sub hBranchWarning _
 		msg += *symbGetName( s )
 	end if
 
-	errReportWarnEx( errnum, msg, n->break.linenum )
+	errReportWarnEx( errnum, msg, n.break.linenum )
 
 	env.clopt.showerror = showerror
 
@@ -321,36 +336,39 @@ private function hFindCommonParent _
 		byval label_parent_sym as FBSYMBOL ptr _
 	) as FBSYMBOL ptr
 
+	if( (branch_parent = NULL) orelse (label_parent_sym = NULL) ) then return NULL
 	dim as ASTNODE ptr label_parent = label_parent_sym->scp.backnode
+	if( label_parent = NULL ) then return NULL
 
 	dim as integer branch_scope = symbGetScope( branch_parent->sym )
 	dim as integer label_scope = symbGetScope( label_parent_sym )
 
-	if( branch_scope > label_scope ) then
-		do
-			branch_parent = branch_parent->block.parent
-			branch_scope = symbGetScope( branch_parent->sym )
-		loop until( branch_scope = label_scope )
-
-	elseif( branch_scope < label_scope ) then
-		do
-			label_parent = label_parent->block.parent
-			label_scope = symbGetScope( label_parent->sym )
-		loop until( label_scope = branch_scope )
-	end if
-
+	'' First bring both blocks to the same depth, then walk in step.
+	'' Recovery can leave a scope detached.  Let hCheckBranch report it
+	'' instead of treating a missing ancestor as the enclosing procedure.
+	do while( branch_scope > label_scope )
+		branch_parent = branch_parent->block.parent
+		if( branch_parent = NULL ) then return NULL
+		branch_scope = symbGetScope( branch_parent->sym )
+	loop
+	do while( label_scope > branch_scope )
+		label_parent = label_parent->block.parent
+		if( label_parent = NULL ) then return NULL
+		label_scope = symbGetScope( label_parent->sym )
+	loop
 	do until( branch_parent = label_parent )
 		branch_parent = branch_parent->block.parent
 		label_parent = label_parent->block.parent
+		if( (branch_parent = NULL) orelse (label_parent = NULL) ) then return NULL
 	loop
 
-	function = branch_parent->sym
+	return branch_parent->sym
 
 end function
 
 private sub hCheckCrossing _
 	( _
-		byval n as ASTNODE ptr, _
+		byref n as ASTNODE, _
 		byval blk as FBSYMBOL ptr, _
 		byval top_stmt as integer, _
 		byval bot_stmt as integer _
@@ -363,6 +381,11 @@ private sub hCheckCrossing _
 	''      goto label
 	''      redim array(...) as type | dim obj as object() | dim str as string
 	''      label:
+
+	if( blk = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	if( symbIsScope( blk ) ) then
 		s = symbGetScopeSymbtb( blk ).head
@@ -399,7 +422,7 @@ end sub
 
 private sub hCheckScopeLocals _
 	( _
-		byval n as ASTNODE ptr, _
+		byref n as ASTNODE, _
 		byval top_parent as FBSYMBOL ptr = NULL _
 	)
 
@@ -407,12 +430,12 @@ private sub hCheckScopeLocals _
 	dim as integer label_stmt = any, branch_stmt = any
 
 	if( top_parent = NULL ) then
-		top_parent = n->break.parent->sym
+		top_parent = n.break.parent->sym
 	end if
 
-	branch_stmt = n->break.stmtnum
+	branch_stmt = n.break.stmtnum
 
-	label = n->sym
+	label = n.sym
 	label_stmt = symbGetLabelStmt( label )
 
 	blk = symbGetLabelParent( label )
@@ -426,6 +449,7 @@ private sub hCheckScopeLocals _
 		end if
 
 		blk = symbGetParent( blk )
+		if( blk = NULL ) then exit do
 
 		'' same parent?
 		if( blk = top_parent ) then
@@ -454,6 +478,11 @@ private sub hDestroyBlockLocals _
 	dim as integer stmt = any
 
 	'' for each now (in reverse order)
+	if( blk = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+
 	if( symbIsScope( blk ) ) then
 		s = symbGetScopeSymbTb( blk ).tail
 	else
@@ -503,16 +532,16 @@ end sub
 '':::::
 private sub hDelBackwardLocals _
 	( _
-		byval n as ASTNODE ptr _
+		byref n as ASTNODE _
 	)
 
 	'' free any dyn var allocated between the block's
 	'' beginning and the branch
-	hDestroyBlockLocals( n->break.parent->sym, _
-	                     symbGetLabelStmt( n->sym ), _
-	                     n->break.stmtnum, _
-	                     astGetPrev( n->l ), _
-	                     n )
+	hDestroyBlockLocals( n.break.parent->sym, _
+	                     symbGetLabelStmt( n.sym ), _
+	                     n.break.stmtnum, _
+	                     astGetPrev( n.l ), _
+	                     @n )
 
 end sub
 
@@ -524,26 +553,26 @@ end sub
 '':::::
 private sub hDelLocals _
 	( _
-		byval n as ASTNODE ptr, _
+		byref n as ASTNODE, _
 		byval check_backward as integer _
 	)
 
 	dim as integer label_stmt = any, branch_stmt = any
 	dim as ASTNODE ptr blk = any
 
-	label_stmt = symbGetLabelStmt( n->sym )
-	branch_stmt = n->break.stmtnum
+	label_stmt = symbGetLabelStmt( n.sym )
+	branch_stmt = n.break.stmtnum
 
 	'' for each parent (starting from the branch ones)
-	blk = n->break.parent
+	blk = n.break.parent
 	do
 		'' destroy any var created between the beginning of
 		'' the block and the branch
 		hDestroyBlockLocals( blk->sym, _
 		                     0, _
 		                     branch_stmt, _
-		                     astGetPrev( n->l ), _
-		                     n ) '' prev node will change
+		                     astGetPrev( n.l ), _
+		                     @n ) '' prev node will change
 
 		blk = blk->block.parent
 		if( blk = NULL ) then
@@ -559,8 +588,8 @@ private sub hDelLocals _
 					hDestroyBlockLocals( blk->sym, _
 					                     label_stmt, _
 					                     branch_stmt, _
-					                     astGetPrev( n->l ), _
-					                     n )
+					                     astGetPrev( n.l ), _
+					                     @n )
 				end if
 			end if
 
@@ -577,15 +606,16 @@ private function hIsTargetOutside _
 		byval label as FBSYMBOL ptr _
 	) as integer
 
-	'' main?
+	'' A detached label has no enclosing procedure to branch to.
+	if( (proc = NULL) orelse (label = NULL) ) then return TRUE
+	if( symbGetSymbtb( label ) = NULL ) then return TRUE
+
 	if( (proc->stats and (FB_SYMBSTATS_MAINPROC or _
 						  FB_SYMBSTATS_MODLEVELPROC)) <> 0 ) then
 
-		function = symbGetParent( label ) <> @symbGetGlobalNamespc( )
-
-	else
-		function = symbGetParent( label ) <> proc
+		return symbGetParent( label ) <> @symbGetGlobalNamespc( )
 	end if
+	return symbGetParent( label ) <> proc
 
 end function
 
@@ -601,20 +631,19 @@ private function hCheckBranch _
 	dim as integer branch_scope = any, label_scope = any
 	dim as integer branch_stmt = any, label_stmt = any, isparent = any
 
-	function = FALSE
-
+	if( (proc = NULL) orelse (n = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return FALSE
+	end if
 	label = n->sym
 
-	'' not declared?
-	if( symbGetLabelIsDeclared( label ) = FALSE ) then
-		hBranchError( FB_ERRMSG_BRANCHTARGETOUTSIDECURRPROC, n )
-		exit function
+	if( label = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return FALSE
 	end if
-
-	'' branching to other procs or mod-level?
-	if( hIsTargetOutside( proc->sym, label ) ) then
-		hBranchError( FB_ERRMSG_BRANCHTARGETOUTSIDECURRPROC, n )
-		exit function
+	if( (symbGetLabelIsDeclared( label ) = FALSE) orelse hIsTargetOutside( proc->sym, label ) ) then
+		hBranchError( FB_ERRMSG_BRANCHTARGETOUTSIDECURRPROC, *n )
+		return FALSE
 	end if
 
 	''
@@ -625,29 +654,33 @@ private function hCheckBranch _
 	branch_scope = n->break.scope
 	branch_parent = n->break.parent
 	branch_stmt = n->break.stmtnum
+	if( (branch_parent = NULL) orelse (label_parent = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return FALSE
+	end if
 
 	'' inside parent?
 	if( hIsInside( branch_parent, label_stmt ) ) then
 		'' jumping to a child block?
 		if( label_scope > branch_scope ) then
 			'' any locals?
-			hCheckScopeLocals( n )
+			hCheckScopeLocals( *n )
 
 			'' backward?
 			if( label_stmt <= branch_stmt ) then
-				hDelBackwardLocals( n )
+				hDelBackwardLocals( *n )
 			end if
 
 		'' same level..
 		else
 			'' backward?
 			if( label_stmt <= branch_stmt ) then
-				hDelBackwardLocals( n )
+				hDelBackwardLocals( *n )
 
 			'' forward..
 			else
 				'' crossing any declaration?
-				hCheckCrossing( n, label_parent, branch_stmt, label_stmt )
+				hCheckCrossing( *n, label_parent, branch_stmt, label_stmt )
 			end if
 		end if
 
@@ -658,6 +691,10 @@ private function hCheckBranch _
 
 	'' jumping to a scope block?
 	if( symbIsScope( label_parent ) ) then
+		if( label_parent->scp.backnode = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			return FALSE
+		end if
 		isparent = (label_parent->scp.backnode->block.inistmt <= _
 		           branch_parent->block.inistmt) and _
 		           (label_parent->scp.backnode->block.endstmt >= _
@@ -666,7 +703,12 @@ private function hCheckBranch _
 		'' not a parent block?
 		if( isparent = FALSE ) then
 			'' any locals?
-			hCheckScopeLocals( n, hFindCommonParent( branch_parent, label_parent ) )
+			var common_parent = hFindCommonParent( branch_parent, label_parent )
+			if( common_parent = NULL ) then
+				errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+				return FALSE
+			end if
+			hCheckScopeLocals( *n, common_parent )
 		end if
 
 	'' proc level..
@@ -678,15 +720,15 @@ private function hCheckBranch _
 		'' forward?
 		if( label_stmt > branch_stmt ) then
 			'' crossing any declaration?
-				hCheckCrossing( n, label_parent, branch_stmt, label_stmt )
+				hCheckCrossing( *n, label_parent, branch_stmt, label_stmt )
 		end if
 	end if
 
 	'' jumping out, free any dyn var already allocated
 	'' until the target block if reached
-	hDelLocals( n, TRUE )
+	hDelLocals( *n, TRUE )
 
-	function = TRUE
+	return TRUE
 
 end function
 
@@ -771,10 +813,10 @@ sub astScopeAllocLocals( byval symtbhead as FBSYMBOL ptr )
 	end select
 end sub
 
-function astLoadSCOPEBEGIN( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadSCOPEBEGIN( byref n as ASTNODE ) as IRVREG ptr
 	dim as FBSYMBOL ptr s = any
 
-	s = n->sym
+	s = n.sym
 
 	s->scp.emit.baseofs = symbGetProcLocalOfs( parser.currproc )
 
@@ -786,10 +828,10 @@ function astLoadSCOPEBEGIN( byval n as ASTNODE ptr ) as IRVREG ptr
 	function = NULL
 end function
 
-function astLoadSCOPEEND( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadSCOPEEND( byref n as ASTNODE ) as IRVREG ptr
 	dim as FBSYMBOL ptr s = any
 
-	s = n->sym
+	s = n.sym
 
 	if( ast.doemit ) then
 		irEmitSCOPEEND( s )
@@ -817,7 +859,7 @@ function astTempScopeBegin _
 
 	lastscp = parser.currblock
 
-	parser.scope += 1
+	parser.scope += 1u
 	parser.currblock = scp
 
 	symbSetCurrentSymTb( @scp->scp.symtb )
@@ -848,7 +890,7 @@ sub astTempScopeEnd _
 	symbFreeSymbol_UnlinkOnly( scp )
 
 	parser.currblock = lastscp
-	parser.scope -= 1
+	parser.scope -= 1u
 
 	'' Unregister any temp var dtor calls
 	'' (astTempScopeClone() will re-add them in the new context)

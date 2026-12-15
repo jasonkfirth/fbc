@@ -1,6 +1,8 @@
 /'
 	Project: FreeBASIC source diagnostics
 	File: ast/nodes/source-unused-warnings.bi
+	Private implementation include for ast-node-proc.bas.
+	Module state ownership: Each procedure frame owns its variable records until reporting or reset.
 	Purpose: Report named source values which have no surviving read or escape.
 	Responsibilities: Own declaration locations until procedure completion, inspect
 	reads independently of the selected backend, and exclude compiler temporaries.
@@ -45,7 +47,7 @@ end function
 
 sub astWarnDeclareVariable(byval sym as FBSYMBOL ptr)
 	if( source_warning_proc = NULL ) then exit sub
-	if( symbGetIsImplicit(source_warning_proc->proc) and _
+	if( symbGetIsImplicit(source_warning_proc->proc) andalso _
 	    symbGetIsMainProc(source_warning_proc->proc) = FALSE ) then exit sub
 	if( env.clopt.warninglevel <> FB_WARNINGMSGS_LOWEST_LEVEL ) then exit sub
 	if( sym = NULL orelse symbIsVar(sym) = FALSE ) then exit sub
@@ -59,7 +61,7 @@ sub astWarnDeclareVariable(byval sym as FBSYMBOL ptr)
 	'' Owned objects and strings can be observed by implicit lifetime code.
 	'' Parameters of any type are safe to inspect: their declaration is explicit.
 	if( symbIsParamVar(sym) = FALSE ) then
-		if( symbGetArrayDimensions(sym) <> 0 or symbIsRef(sym) ) then exit sub
+		if( symbGetArrayDimensions(sym) <> 0 orelse symbIsRef(sym) ) then exit sub
 		if( symbHasCtor(sym) or symbHasDtor(sym) ) then exit sub
 		select case as const typeGetClass(symbGetFullType(sym))
 		case FB_DATACLASS_INTEGER, FB_DATACLASS_FPOINT
@@ -118,7 +120,7 @@ private sub hSourceWarningsEnd(byval body as ASTNODE ptr)
 	var frame = source_warning_proc
 	assert(frame <> NULL andalso frame->proc = body->sym)
 	var report = (errGetCount() = 0)
-	if( frame->vars <> NULL and report ) then
+	if( frame->vars <> NULL andalso report ) then
 		var statement = body->l
 		while( statement <> NULL )
 			hSourceWarningsRead(statement)

@@ -19,6 +19,28 @@
 
 const COMMA   = ", "
 
+'' Operand sizes belong to the 32-bit target, even on a 64-bit host.
+const X86_WORD_BYTES = 2
+const X86_DWORD_BYTES = 4
+const X86_QWORD_BYTES = 8
+
+'' The dispatch table also serves operations with implicit operands.
+'' Check only the registers the selected callback needs, before it can
+'' emit instructions or change the register and stack bookkeeping.
+#macro EMIT_REQUIRE_OPERAND( v )
+	if( (v) = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+#endmacro
+
+#macro EMIT_REQUIRE_OPERANDS( dst, src )
+	if( ((dst) = NULL) orelse ((src) = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+#endmacro
+
 type EMITDATATYPE
 	rnametb         as integer
 	mname           as zstring * 11+1

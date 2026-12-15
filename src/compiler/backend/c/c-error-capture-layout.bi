@@ -1,6 +1,7 @@
 /'
 Project: FreeBASIC C error-owner lowering
 File: backend/c/c-error-capture-layout.bi
+Private implementation include for ir-hlc.bas.
 Purpose: Group private capture fields without changing logical capture order.
 Responsibilities: Preserve the runtime prefix and emit naturally aligned fields.
 This file intentionally does NOT reorder initialization, cleanup or public records.

@@ -63,6 +63,8 @@ sub astGosubAddInit( byval proc as FBSYMBOL ptr )
 	dim as ASTNODE ptr var_decl = any
 	dim as integer dtype = any
 
+	if( proc = NULL ) then exit sub
+
 	symbProcAllocExt( proc )
 
 	if( symbGetProcStatGosub( proc ) ) then
@@ -105,6 +107,8 @@ sub astGosubAddJmp _
 	)
 
 	dim as FBSYMBOL ptr label = any
+
+	if( proc = NULL ) then exit sub
 
 	'' make sure gosub-ctx var is declared
 	astGosubAddInit( proc )
@@ -156,6 +160,8 @@ sub astGosubAddJumpPtr _
 	)
 
 	dim as FBSYMBOL ptr label = any
+
+	if( proc = NULL ) then exit sub
 
 	'' make sure gosub-ctx var is declared
 	astGosubAddInit( proc )
@@ -216,10 +222,15 @@ function astGosubAddReturn _
 
 	dim as FBSYMBOL ptr label = any
 
+	if( proc = NULL ) then
+		function = FALSE
+		exit function
+	end if
+
 	'' make sure gosub-ctx var is declared
 	astGosubAddInit( proc )
 
-	if( AsmBackend() or (CBackend() and l = NULL) ) then
+	if( AsmBackend() orelse (CBackend() andalso (l = NULL)) ) then
 
 		'' if( ctx <> 0 ) then
 		label = symbAddLabel( NULL )
@@ -315,6 +326,8 @@ function astGosubAddReturn _
 end function
 
 sub astGosubAddExit(byval proc as FBSYMBOL ptr)
+	if( proc = NULL ) then exit sub
+
 	if( symbGetProcStatGosub( proc ) ) then
 		if( AsmBackend() = FALSE ) then
 			astAdd( rtlGosubExit( astNewADDROF( astNewVAR( symbGetProcGosubSym( proc ) ) ) ) )

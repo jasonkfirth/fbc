@@ -47,7 +47,10 @@ def main():
     assert all(row['actual_exit'] == 0 for row in q['steps'])
     steps = {row['label']: row for row in q['steps']}
     compile_common = steps['compile-common']['command']
-    source_root = Path(compile_common[compile_common.index('-c') + 1]).parents[2]
+    source_file = Path(compile_common[compile_common.index('-c') + 1]).resolve(strict=True)
+    source_root = source_file.parents[3]
+    assert source_file.is_relative_to(source_root / 'src' / 'rtlib' / 'services')
+    assert (source_root / 'inc' / 'fbrandom.bi').is_file()
     source_pins = {name.replace('\\', '/'): wanted for name, wanted in q['inputs'].items()}
     for name, wanted in source_pins.items():
         assert digest(source_root / name) == wanted, name
@@ -107,7 +110,13 @@ def main():
     old_names = run('base-members', [ar, 't', sdk_library]).decode().splitlines()
     assert old_names and len(old_names) < 4096
     new_names = ['sys_secure_random.o', 'sys_hsecure_random.o']
-    assert not set(old_names).intersection(new_names)
+    existing_api_members = set(old_names).intersection(new_names)
+    assert existing_api_members in (set(), set(new_names))
+    api_members_already_present = existing_api_members == set(new_names)
+    if api_members_already_present:
+        assert all(old_names.count(name) == 1 for name in new_names)
+    archive_api_member_sha256 = {}
+    compiled_api_member_matches_archive = {}
     old_contents = run('base-member-bytes', [ar, 'p', sdk_library], binary=True)
     objects = []
     for label, filename in zip(('common', 'provider'), new_names):
@@ -124,25 +133,43 @@ def main():
         # program below qualifies that variant through the same public API.
         if not pic:
             assert digest(path) == digest(previous), label
+        if api_members_already_present:
+            # The runtime archive may use different C flags than this probe.
+            # Record its exact member bytes and exercise the archive through
+            # the public API below instead of requiring identical codegen.
+            archived = run('base-api-member-' + label, [ar, 'p', sdk_library, filename], binary=True)
+            raw = path.read_bytes()
+            assert archived and raw
+            archive_api_member_sha256[filename] = hashlib.sha256(archived).hexdigest()
+            compiled_api_member_matches_archive[filename] = (
+                archived == raw or (os.name == 'nt' and archived == raw.replace(b'\n', b'\r\n')))
         objects.append(path)
     library = output / 'lib' / sdk_library.name
     shutil.copyfile(sdk_library, library)
-    run('add-api-members', [ar, 'rcs', library, *objects])
-    assert run('overlay-members', [ar, 't', library]).decode().splitlines() == old_names + new_names
+    if api_members_already_present:
+        assert run('reuse-api-members', [ar, 't', library]).decode().splitlines() == old_names
+        expected_names = old_names
+    else:
+        run('add-api-members', [ar, 'rcs', library, *objects])
+        expected_names = old_names + new_names
+    assert run('overlay-members', [ar, 't', library]).decode().splitlines() == expected_names
     contents = run('overlay-member-bytes', [ar, 'p', library], binary=True)
-    printed = run('object-print-mode', [ar, 'p', library, objects[0].name], binary=True)
-    raw = objects[0].read_bytes()
     expanded = False
-    if printed != raw:
-        # Some native Windows ar builds print through CRT text-mode stdout.
-        # Its LF expansion is injective: compare the identical representation
-        # for the base prefix and the new raw objects. No file is normalized.
-        assert os.name == 'nt' and printed == raw.replace(b'\n', b'\r\n')
-        expanded = True
-    added = b''.join(path.read_bytes() for path in objects)
-    if expanded:
-        added = added.replace(b'\n', b'\r\n')
-    assert contents == old_contents + added
+    if api_members_already_present:
+        assert contents == old_contents
+    else:
+        printed = run('object-print-mode', [ar, 'p', library, objects[0].name], binary=True)
+        raw = objects[0].read_bytes()
+        if printed != raw:
+            # Some native Windows ar builds print through CRT text-mode stdout.
+            # Its LF expansion is injective: compare the identical representation
+            # for the base prefix and the new raw objects. No file is normalized.
+            assert os.name == 'nt' and printed == raw.replace(b'\n', b'\r\n')
+            expanded = True
+        added = b''.join(path.read_bytes() for path in objects)
+        if expanded:
+            added = added.replace(b'\n', b'\r\n')
+        assert contents == old_contents + added
     link = list(steps['link-live' if dos else 'build-live']['command'])
     old_source = next(value for value in link if value.endswith('live.bas'))
     for label in ('common', 'provider'):
@@ -169,6 +196,9 @@ def main():
                'controller': str(controller), 'controller_sha256': controller_sha256,
                'base_library': str(sdk_library), 'base_library_sha256': pins[str(sdk_library)],
                'base_member_count': len(old_names), 'base_member_bytes_preserved': True,
+               'api_members_already_present': api_members_already_present,
+               'archive_api_member_sha256': archive_api_member_sha256,
+               'compiled_api_member_matches_archive': compiled_api_member_matches_archive,
                'ar_stdout_LF_expansion_checked': expanded,
                'qualified_source_receipt': str(qpath), 'qualified_source_receipt_sha256': pins[str(qpath)],
                'inputs': source_pins, 'tools': pins, 'steps': records, 'output_bytes': size,

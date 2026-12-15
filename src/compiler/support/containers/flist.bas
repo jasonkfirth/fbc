@@ -25,6 +25,15 @@
 
 #include once "support/containers/flist.bi"
 
+'' A block remains allocated across resets. Only items appended since
+'' the last reset belong to the current chain.
+private sub hStartBlock( byref arena as TFLIST, byref block as TLISTTB )
+	arena.listtb = @block
+	arena.itemtb = block.nodetb
+	arena.items = block.nodes
+	arena.index = 0
+end sub
+
 sub flistInit _
 	( _
 		byval flist as TFLIST ptr, _
@@ -32,125 +41,69 @@ sub flistInit _
 		byval itemlen as integer _
 	)
 
+	if( flist = NULL ) then exit sub
+	listInit( @flist->list, items, xcheckedAdd( itemlen, sizeof( TFLISTITEM ) ), LIST_FLAGS_NONE )
 	flist->totitems = items
-	flist->items    = items
-
-	listInit( @flist->list, items, xcheckedAdd(itemlen, len(TFLISTITEM)), LIST_FLAGS_NONE )
-
-	flist->listtb   = flist->list.tbtail
-	flist->index    = 0
-	flist->itemtb   = flist->listtb->nodetb
-	flist->lastitem = NULL
-
+	flistReset( flist )
 end sub
 
-sub flistEnd(byval flist as TFLIST ptr)
-	flist->totitems = 0
-	flist->items    = 0
-	flist->index    = 0
-	flist->lastitem = NULL
+sub flistEnd( byval flist as TFLIST ptr )
+	if( flist = NULL ) then exit sub
 	listEnd( @flist->list )
-end sub
-
-'':::::
-function flistNewItem _
-	( _
-		byval flist as TFLIST ptr _
-	) as any ptr static
-
-	dim as TFLISTITEM ptr item
-
-	'' alloc new item flist if there are no free items
-	if( flist->items <= 0 ) Then
-
-		flist->listtb = flist->listtb->next
-
-		if( flist->listtb = NULL ) then
-			flist->items = xgrowthCount(flist->totitems, 2)
-			flist->totitems = xcheckedAdd(flist->totitems, flist->items)
-			listAllocTB( @flist->list, flist->items )
-			flist->listtb = flist->list.tbtail
-		else
-			flist->items = flist->listtb->nodes
-		end if
-
-		flist->itemtb = flist->listtb->nodetb
-		flist->index = 0
-	end if
-
-	''
-	item = cast( TFLISTITEM ptr, _
-				 cast( byte ptr, flist->itemtb ) + (flist->index * flist->list.nodelen) )
-	flist->index += 1
-	flist->items -= 1
-
-	''
-	if( flist->lastitem <> NULL ) then
-		flist->lastitem->next = item
-	end if
-
-	flist->lastitem = item
-	item->next = NULL
-
-	''
-	function = cast( byte ptr, item ) + len( TFLISTITEM )
-
-end function
-
-'':::::
-sub flistReset _
-	( _
-		byval flist as TFLIST ptr _
-	) static
-
-	flist->listtb   = flist->list.tbhead
-	flist->items    = flist->listtb->nodes
-	flist->itemtb   = flist->listtb->nodetb
-	flist->index    = 0
+	flist->listtb = NULL
+	flist->itemtb = NULL
+	flist->totitems = 0
+	flist->items = 0
+	flist->index = 0
 	flist->lastitem = NULL
-
 end sub
 
-'':::::
-function flistGetHead _
-	( _
-		byval flist as TFLIST ptr _
-	) as any ptr static
-
-	dim as TFLISTITEM ptr item
-
-	item = flist->list.tbhead->nodetb
-	if( item = NULL ) then
-		function = NULL
-	else
-		function = cast( byte ptr, item ) + len( TFLISTITEM )
+function flistNewItem( byval flist as TFLIST ptr ) as any ptr
+	if( (flist = NULL) orelse (flist->listtb = NULL) ) then return NULL
+	dim byref arena as TFLIST = *flist
+	if( arena.items = 0 ) then
+		'' Reuse the next block after a reset. Grow only at the end of
+		'' the chain, by half the capacity already owned by the arena.
+		var block = arena.listtb->next
+		if( block = NULL ) then
+			const GROWTH_DIVISOR = 2
+			listAllocTB( @arena.list, xgrowthCount( arena.totitems, GROWTH_DIVISOR ) )
+			arena.totitems = arena.list.nodes
+			block = arena.list.tbtail
+		end if
+		hStartBlock( arena, *block )
 	end if
 
+	dim byref item as TFLISTITEM = *cast( TFLISTITEM ptr, _
+		cast( ubyte ptr, arena.itemtb ) + arena.index * arena.list.nodelen )
+	arena.index += 1
+	arena.items -= 1
+	if( arena.lastitem <> NULL ) then
+		arena.lastitem->next = @item
+	end if
+	arena.lastitem = @item
+	item.next = NULL
+	return @item + 1
 end function
 
-'':::::
-function flistGetNext _
-	( _
-		byval node as any ptr _
-	) as any ptr static
+sub flistReset( byval flist as TFLIST ptr )
+	if( (flist = NULL) orelse (flist->list.tbhead = NULL) ) then exit sub
+	hStartBlock( *flist, *flist->list.tbhead )
+	flist->lastitem = NULL
+end sub
 
-	dim as TFLISTITEM ptr nxt
+function flistGetHead( byval flist as TFLIST ptr ) as any ptr
+	if( (flist = NULL) orelse (flist->lastitem = NULL) ) then return NULL
+	dim as TFLISTITEM ptr item = flist->list.tbhead->nodetb
+	if( item = NULL ) then return NULL
+	return item + 1
+end function
 
-#ifdef DEBUG
-	if( node = NULL ) then
-		return NULL
-	end if
-#endif
-
-	nxt = cast( TFLISTITEM ptr, _
-				cast( byte ptr, node ) - len( TFLISTITEM ) )->next
-
-	if( nxt = NULL ) then
-		function = NULL
-	else
-		function = cast( byte ptr, nxt ) + len( TFLISTITEM )
-	end if
-
+function flistGetNext( byval node as any ptr ) as any ptr
+	if( node = NULL ) then return NULL
+	dim byref item as TFLISTITEM = cast( TFLISTITEM ptr, node )[-1]
+	if( item.next = NULL ) then return NULL
+	return item.next + 1
 end function
 
 '' end of support/containers/flist.bas

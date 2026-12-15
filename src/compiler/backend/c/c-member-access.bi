@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - typed C member access
 '' File: backend/c/c-member-access.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Recover declared C member paths from typed constant IR offsets.
 '' Responsibilities: Match field representation, nested records and fixed array
 ''     elements without consuming the base expression on an unsuccessful search.
@@ -21,7 +22,7 @@ private function hCMemberTypeMatches _
 
 	if( (typeGetDtAndPtrOnly(dtype) = typeGetDtAndPtrOnly(wanted)) andalso _
 	    (subtype = wantedsubtype) ) then return TRUE
-	if( typeIsPtr(dtype) or typeIsPtr(wanted) ) then
+	if( typeIsPtr(dtype) orelse typeIsPtr(wanted) ) then
 		'' Optimization can carry pointer-field bytes in a native integer word.
 		'' Only the byte-copy path may recover that field's address: this does
 		'' not load a pointer through integer storage or convert its value.
@@ -41,16 +42,16 @@ private function hCMemberTypeMatches _
 			'' C gives void* and character pointers the same representation.
 			'' Load the declared slot before converting its value; this does not
 			'' make pointer-to-pointer storage interchangeable (C11 6.2.5p28).
-			if( subtype <> NULL or wantedsubtype <> NULL ) then return FALSE
-			if( typeHasMangleDt(dtype) or typeHasMangleDt(wanted) ) then return FALSE
+			if( subtype <> NULL orelse wantedsubtype <> NULL ) then return FALSE
+			if( typeHasMangleDt(dtype) orelse typeHasMangleDt(wanted) ) then return FALSE
 			if( typeIsConstAt(dtype, 1) andalso (typeIsConstAt(wanted, 1) = FALSE) ) then return FALSE
 			select case actualbase
 			case FB_DATATYPE_BYTE, FB_DATATYPE_UBYTE, FB_DATATYPE_CHAR
 				return TRUE
 			end select
 		end if
-		return ((actualbase = FB_DATATYPE_CHAR) or (actualbase = FB_DATATYPE_UBYTE)) andalso _
-		       ((wantedbase = FB_DATATYPE_CHAR) or (wantedbase = FB_DATATYPE_UBYTE))
+		return ((actualbase = FB_DATATYPE_CHAR) orelse (actualbase = FB_DATATYPE_UBYTE)) andalso _
+		       ((wantedbase = FB_DATATYPE_CHAR) orelse (wantedbase = FB_DATATYPE_UBYTE))
 	end if
 	'' Integer aliases can share representation. Floating/integer bit casts cannot.
 	if( typeGetClass(dtype) <> FB_DATACLASS_INTEGER ) then return FALSE
@@ -69,7 +70,7 @@ private function hFindCMemberPath _
 
 	'' The type model rejects recursive by-value records. Keep an independent
 	'' limit here so malformed internal metadata cannot recurse indefinitely.
-	if( offset < 0 or depth >= 64 ) then return FALSE
+	if( offset < 0 orelse depth >= C_ADDRESS_DEPTH ) then return FALSE
 	if( offset = 0 andalso hCMemberTypeMatches(dtype, subtype, wanted, wantedsubtype, address_only, read_value, exact_type) ) then
 		actualdtype = dtype
 		actualsubtype = subtype
@@ -124,7 +125,7 @@ private function hFindCMemberPath _
 					fielddtype = typeUnsetIsConst(fielddtype)
 					var fieldsubtype = symbGetSubtype(fld)
 					var elementsize = symbGetSizeOf(fld)
-					var element = 0ll
+					var element = 0LL
 					var tail = "." + hGetCFieldId(fld)
 					if( symbGetArrayDimensions(fld) > 0 ) then
 						if( elementsize <= 0 ) then return FALSE
@@ -178,32 +179,38 @@ private function exprTryCMember _
 	'' integer address arithmetic or an incompatible field representation.
 	var origin = base_expr
 	do
+		if( origin = NULL ) then return NULL
 		'' Value formation uses native address bits. A byte copy can still
 		'' name a proved constant member slot without reading that slot
 		'' through another pointer type. Recover only this generated shape.
 		if( address_only andalso origin->class = EXPRCLASS_CAST andalso typeIsPtr(origin->dtype) ) then
 			var native_address = origin->l
+			if( native_address = NULL ) then return NULL
 			if( native_address->class = EXPRCLASS_BOP andalso typeIsPtr(native_address->dtype) = FALSE andalso _
 			    typeGetClass(native_address->dtype) = FB_DATACLASS_INTEGER andalso typeIsSigned(native_address->dtype) = FALSE andalso _
 			    typeGetSize(native_address->dtype) = env.pointersize ) then
 				var displacement = native_address->r
+				if( displacement = NULL ) then return NULL
 				if( displacement->class = EXPRCLASS_CAST andalso displacement->dtype = FB_DATATYPE_UINT ) then
+					if( displacement->l = NULL ) then return NULL
 					if( displacement->l->class = EXPRCLASS_IMM andalso _
 					    typeGetClass(displacement->l->dtype) = FB_DATACLASS_INTEGER andalso _
 					    typeIsPtr(displacement->l->dtype) = FALSE ) then displacement = displacement->l
 				end if
 				if( (native_address->op = AST_OP_ADD or native_address->op = AST_OP_SUB) andalso _
+				    (native_address->l <> NULL) andalso _
 				    native_address->l->class = EXPRCLASS_CAST andalso native_address->l->dtype = FB_DATATYPE_UINT andalso _
+				    (native_address->l->l <> NULL) andalso _
 				    hCByteOffsetPointer(native_address->l->l->dtype) andalso displacement->class = EXPRCLASS_IMM andalso _
 				    typeGetClass(displacement->dtype) = FB_DATACLASS_INTEGER andalso typeIsPtr(displacement->dtype) = FALSE andalso _
 				    displacement->val.i >= 0 ) then
 					var delta = displacement->val.i
-					if( env.pointersize = 4 andalso delta > 2147483647ll ) then return NULL
+					if( env.pointersize = 4 andalso delta > C_INT32_MAX ) then return NULL
 					if( native_address->op = AST_OP_SUB ) then delta = -delta
 					if( delta > 0 ) then
-						if( offset > 9223372036854775807ll - delta ) then return NULL
+						if( offset > C_INT64_MAX - delta ) then return NULL
 					elseif( delta < 0 ) then
-						if( offset < (-9223372036854775807ll - 1ll) - delta ) then return NULL
+						if( offset < C_INT64_MIN - delta ) then return NULL
 					end if
 					offset += delta
 					origin = native_address->l->l
@@ -236,13 +243,13 @@ private function exprTryCMember _
 			'' displacement, not a count of record elements.
 			var delta = origin->r->val.i
 			if( origin->op = AST_OP_SUB ) then
-				if( delta = (-9223372036854775807ll - 1ll) ) then return NULL
+				if( delta = C_INT64_MIN ) then return NULL
 				delta = -delta
 			end if
 			if( delta > 0 ) then
-				if( offset > 9223372036854775807ll - delta ) then return NULL
+				if( offset > C_INT64_MAX - delta ) then return NULL
 			elseif( delta < 0 ) then
-				if( offset < (-9223372036854775807ll - 1ll) - delta ) then return NULL
+				if( offset < C_INT64_MIN - delta ) then return NULL
 			end if
 			offset += delta
 		case else: exit do
@@ -278,11 +285,11 @@ private function exprTryCMember _
 	dim as FBSYMBOL ptr actualsubtype
 	if( hFindCMemberPath(dtype, subtype, offset, wanted, wantedsubtype, _
 	    path, actualdtype, actualsubtype, 0, address_only, read_declared_value, @virtual_origin) = FALSE ) then return NULL
-	if( len(path) = 0 and is_pointer = FALSE ) then return NULL
+	if( len(path) = 0 andalso is_pointer = FALSE ) then return NULL
 	if( is_pointer ) then
 		if( len(hCAlignmentViewName(dtype, subtype)) = 0 ) then return NULL
 	end if
-	if( is_pointer and len(path) > 0 ) then path = "->" + mid(path, 2)
+	if( is_pointer andalso len(path) > 0 ) then path = "->" + mid(path, 2)
 	var result = exprNew(EXPRCLASS_MEMBER, actualdtype, actualsubtype)
 	'' Only reading DATA produces a virtual pointer value; its slot address
 	'' and ordinary pointer fields retain their existing C address contract.

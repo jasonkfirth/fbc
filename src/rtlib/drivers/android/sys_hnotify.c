@@ -89,6 +89,63 @@ static void detach(JavaVM *vm, int attached)
 		(*vm)->DetachCurrentThread(vm);
 }
 
+/* ------------------------------------------------------------------------- */
+/* Bounded callback over the current activity                                */
+/* ------------------------------------------------------------------------- */
+int fb_hAndroidWithActivity(FB_ANDROID_ACTIVITY_CALLBACK callback,
+	void *context)
+{
+	JavaVM *vm = NULL;
+	JNIEnv *environment = NULL;
+	jobject activity = NULL;
+	int attached = FALSE;
+	int result = FB_SERVICE_UNAVAILABLE;
+
+	if (callback == NULL)
+		return FB_SERVICE_INVALID;
+
+	/* Copy the activity while the lifecycle owner cannot replace its global
+	   reference. The callback runs without this lock, so certificate checks do
+	   not block activity creation, resize or teardown. */
+	pthread_mutex_lock(&activity_mutex);
+	vm = activity_vm;
+	if (vm != NULL && activity_object != NULL) {
+		environment = attach(vm, &attached);
+		if (environment != NULL) {
+			activity = (*environment)->NewGlobalRef(environment,
+				activity_object);
+			if ((*environment)->ExceptionCheck(environment)) {
+				(*environment)->ExceptionClear(environment);
+				activity = NULL;
+			}
+		}
+	}
+	pthread_mutex_unlock(&activity_mutex);
+
+	if (environment == NULL || activity == NULL) {
+		if (environment != NULL)
+			detach(vm, attached);
+		return FB_SERVICE_UNAVAILABLE;
+	}
+	if ((*environment)->PushLocalFrame(environment, 64) != JNI_OK) {
+		if ((*environment)->ExceptionCheck(environment))
+			(*environment)->ExceptionClear(environment);
+		(*environment)->DeleteGlobalRef(environment, activity);
+		detach(vm, attached);
+		return FB_SERVICE_FAILED;
+	}
+
+	result = callback((void *)environment, (void *)activity, context);
+	if ((*environment)->ExceptionCheck(environment)) {
+		(*environment)->ExceptionClear(environment);
+		result = FB_SERVICE_FAILED;
+	}
+	(*environment)->PopLocalFrame(environment, NULL);
+	(*environment)->DeleteGlobalRef(environment, activity);
+	detach(vm, attached);
+	return result;
+}
+
 static jstring utf8_string(JNIEnv *environment, const char *text)
 {
 	jchar units[FB_NOTIFY_BODY_MAX + 1u];

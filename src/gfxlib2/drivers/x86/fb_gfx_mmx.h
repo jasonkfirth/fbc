@@ -12,6 +12,14 @@
 
 #include "../../../rtlib/fb_config.h"
 
+/* All MMX assembly units include this header. Declare their stack usage
+   once and restore the caller's section. The C pixel routines also include
+   this file, but their compiler emits its own stack declaration. */
+#if defined(__ASSEMBLER__) && defined(__ELF__)
+.pushsection .note.GNU-stack,"",@progbits
+.popsection
+#endif
+
 #if defined(HOST_WIN32) || defined(HOST_DOS) || defined(HOST_XBOX) || defined(HOST_DARWIN)
 #define GLOBL(name)		_##name
 #else

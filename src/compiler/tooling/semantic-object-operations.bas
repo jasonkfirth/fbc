@@ -2,6 +2,8 @@
 '' File: tooling/semantic-object-operations.bas
 '' Purpose: Preserve actual object builder choices before native trees are consumed.
 '' Responsibilities: Copied identities, construction nesting and retained root closure.
+'' Ownership: The module owns the operation and link arrays. Reset releases
+''            both without freeing any of the AST nodes under observation.
 '' This file intentionally does NOT contain: another resolver or an execution-order model.
 
 #include once "tooling/semantic-private.bi"
@@ -84,7 +86,7 @@ private function hSymbol( byval sym as FBSYMBOL ptr ) as longint
 end function
 
 private function hActive( byval identity as longint ) as integer
-	if( (identity < 1) or (identity > operation_count) or (operation_depth < 1) ) then
+	if( (identity < 1) orelse (identity > operation_count) orelse (operation_depth < 1) ) then
 		fbSemanticModelFailAt("object operation lacks its active construction frame")
 		return FALSE
 	end if
@@ -120,13 +122,12 @@ function fbSemanticModelObjectOperationBegin( byref kind as const string, _
 		fbSemanticModelFailAt("object operation selected another symbol class")
 		return 0
 	end if
-	if( (operation_count >= OBJECT_OPERATION_LIMIT) or (operation_depth >= OBJECT_OPERATION_DEPTH) ) then
+	if( (operation_count >= OBJECT_OPERATION_LIMIT) orelse (operation_depth >= OBJECT_OPERATION_DEPTH) ) then
 		fbSemanticModelFailAt("object operation count or depth exceeds its bound")
 		return 0
 	end if
 	if( operation_count = operation_capacity ) then
-		dim as integer capacity = iif(operation_capacity = 0, 128, operation_capacity * 2)
-		if( capacity > OBJECT_OPERATION_LIMIT ) then capacity = OBJECT_OPERATION_LIMIT
+		dim as integer capacity = fbSemanticModelNextCapacity( operation_capacity, OBJECT_OPERATION_LIMIT )
 		dim as SEMANTIC_OBJECT_OPERATION ptr storage = reallocate(operations, capacity * sizeof(SEMANTIC_OBJECT_OPERATION))
 		if( storage = NULL ) then
 			fbSemanticModelFailAt("object operation allocation failed")
@@ -140,7 +141,9 @@ function fbSemanticModelObjectOperationBegin( byref kind as const string, _
 	if( ast.proc.curr <> NULL ) then
 		if( ast.proc.curr->sym <> NULL ) then procedure = hSymbol(ast.proc.curr->sym)
 	end if
-	dim as longint owner_id = hSymbol(owner), target_id = hSymbol(target), selected_id = hSymbol(selected)
+	dim as longint owner_id = hSymbol(owner)
+	dim as longint target_id = hSymbol(target)
+	dim as longint selected_id = hSymbol(selected)
 	operation_count += 1
 	dim as longint identity = operation_count
 	with operations[identity - 1]
@@ -178,12 +181,12 @@ sub fbSemanticModelObjectOperationChoice( byref kind as const string, byref valu
 end sub
 
 sub fbSemanticModelObjectOperationNumberChoice( byref kind as const string, byval value as longint )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (operation_depth = 0) ) then exit sub
+	if( (fbSemanticModelFullEnabled( ) = FALSE) orelse (operation_depth = 0) ) then exit sub
 	fbSemanticModelObjectOperationChoice(kind, fbSemanticModelNumber(value))
 end sub
 
 sub fbSemanticModelObjectOperationSymbolChoice( byref kind as const string, byval sym as FBSYMBOL ptr )
-	if( (fbSemanticModelFullEnabled( ) = FALSE) or (operation_depth = 0) ) then exit sub
+	if( (fbSemanticModelFullEnabled( ) = FALSE) orelse (operation_depth = 0) ) then exit sub
 	if( lex.ctx <> NULL ) then
 		if( lex.ctx->semantic_probe ) then exit sub
 	end if
@@ -198,7 +201,7 @@ private sub hAttach( byval identity as longint, byval root as ASTNODE ptr )
 	if( root = NULL ) then exit sub
 	dim as longint previous = root->semantic_object_operation
 	while( previous <> 0 )
-		if( (previous < 1) or (previous > link_count) ) then
+		if( (previous < 1) orelse (previous > link_count) ) then
 			fbSemanticModelFailAt("object operation root has another observation chain")
 			exit sub
 		end if
@@ -210,8 +213,7 @@ private sub hAttach( byval identity as longint, byval root as ASTNODE ptr )
 		exit sub
 	end if
 	if( link_count = link_capacity ) then
-		dim as integer capacity = iif(link_capacity = 0, 128, link_capacity * 2)
-		if( capacity > OBJECT_OPERATION_LIMIT ) then capacity = OBJECT_OPERATION_LIMIT
+		dim as integer capacity = fbSemanticModelNextCapacity( link_capacity, OBJECT_OPERATION_LIMIT )
 		dim as SEMANTIC_OBJECT_OPERATION_LINK ptr storage = reallocate(links, capacity * sizeof(SEMANTIC_OBJECT_OPERATION_LINK))
 		if( storage = NULL ) then
 			fbSemanticModelFailAt("object operation root link allocation failed")
@@ -268,18 +270,18 @@ end sub
 
 sub fbSemanticModelObjectOperationNode( byval node as ASTNODE ptr, byval node_id as longint )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (node = NULL) or (node_id <= 0) ) then
+	if( (node = NULL) orelse (node_id <= 0) ) then
 		fbSemanticModelFailAt("object operation projection lacks its retained node")
 		exit sub
 	end if
 	dim as longint link_id = node->semantic_object_operation
 	while( link_id <> 0 )
-		if( (link_id < 1) or (link_id > link_count) or (node_count >= OBJECT_OPERATION_LIMIT) ) then
+		if( (link_id < 1) orelse (link_id > link_count) orelse (node_count >= OBJECT_OPERATION_LIMIT) ) then
 			fbSemanticModelFailAt("object operation projection exceeds its bound")
 			exit sub
 		end if
 		dim as longint identity = links[link_id - 1].identity
-		if( (identity < 1) or (identity > operation_count) ) then
+		if( (identity < 1) orelse (identity > operation_count) ) then
 			fbSemanticModelFailAt("object operation projection has another event")
 			exit sub
 		end if

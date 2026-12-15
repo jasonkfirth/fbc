@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - semantic DATA streams
 '' File: tooling/semantic-data.bas
+'' Module state tracks DATA groups, values and descriptors while the compiler
+'' builds the current module.
 '' Purpose: Preserve DATA source order before descriptor initialization consumes it.
 '' Responsibilities: Original values, native descriptors, READ targets and RESTORE selections.
 '' This file intentionally does NOT contain: name resolution or runtime cursor inference.
@@ -51,7 +53,7 @@ end sub
 private function hSource( ) as string
 	dim as longint statement = fbSemanticModelCurrentStatement( )
 	dim as longint source_id = fbSemanticModelCurrentSource( )
-	if( (statement = 0) or (source_id = 0) ) then
+	if( (statement = 0) orelse (source_id = 0) ) then
 		fbSemanticModelFailAt("source DATA observation has no parser context")
 	end if
 	return fbSemanticModelNumber(statement) + TABCHAR + fbSemanticModelNumber(source_id)
@@ -60,7 +62,8 @@ end function
 private sub hRange( byref role as const string, byref first as LEX_LOCATION, _
 	byref last as LEX_LOCATION, byval first_nonphysical as longint, byval last_nonphysical as longint )
 	'' Interior expansions cannot become an editable contiguous physical range.
-	dim as LEX_LOCATION observed_first = first, observed_last = last
+	dim as LEX_LOCATION observed_first = first
+	dim as LEX_LOCATION observed_last = last
 	if( first_nonphysical <> last_nonphysical ) then observed_first.is_physical = FALSE
 	fbSemanticModelExportCoordinates("source-context", fbSemanticModelCurrentSource( ), role, observed_first, observed_last)
 	dim as longint expansion = first.macro_identity
@@ -78,15 +81,20 @@ sub fbSemanticModelDataItem _
 	  byval raw_text as integer, byref first as LEX_LOCATION, byref last as LEX_LOCATION, _
 	  byval first_nonphysical as longint, byval last_nonphysical as longint )
 	if( group_id = 0 ) then exit sub
-	if( (group_id <> data_groups) or (ordinal < 0) or (item = NULL) ) then
+	if( item = NULL ) then
+		fbSemanticModelFailAt("missing source DATA item")
+		exit sub
+	end if
+	if( (group_id <> data_groups) orelse (ordinal < 0) ) then
 		fbSemanticModelFailAt("invalid source DATA item")
 		exit sub
 	end if
 	dim as ASTNODE ptr expr = item->l
-	if( (expr = NULL) or (hNext(data_items) = 0) ) then
+	if( expr = NULL ) then
 		fbSemanticModelFailAt("source DATA item is unavailable")
 		exit sub
 	end if
+	if( hNext(data_items) = 0 ) then exit sub
 	dim as string kind, value_kind, value_text
 	dim as longint expression_id = 0, address_id = 0, address_offset = 0
 	select case item->data.id
@@ -94,6 +102,10 @@ sub fbSemanticModelDataItem _
 		kind = iif(raw_text, "qb-raw", iif(item->data.id = FB_DATASTMT_ID_ZSTR, "string", "wide-string"))
 		dim as FBVALUE literal_value
 		literal_value.s = astGetStrLitSymbol(expr)
+		if( literal_value.s = NULL ) then
+			fbSemanticModelFailAt("string DATA item lacks its literal")
+			exit sub
+		end if
 		fbSemanticModelFormatValue(expr->dtype, @literal_value, value_kind, value_text)
 	case FB_DATASTMT_ID_CONST
 		kind = "number"
@@ -104,6 +116,10 @@ sub fbSemanticModelDataItem _
 		fbSemanticModelFormatValue(expr->dtype, @expr->val.value, value_kind, value_text)
 	case FB_DATASTMT_ID_OFFSET
 		kind = "address"
+		if( astIsOFFSET(expr) = FALSE ) then
+			fbSemanticModelFailAt("address DATA item lacks its offset")
+			exit sub
+		end if
 		address_id = fbSemanticModelSymbolId(expr->sym)
 		address_offset = expr->ofs.ofs
 	case else
@@ -136,7 +152,7 @@ sub fbSemanticModelDataDescriptor _
 	( byval group_id as longint, byval array as FBSYMBOL ptr, byval previous as FBSYMBOL ptr, _
 	  byval label as FBSYMBOL ptr, byval cells as integer )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (array = NULL) or (cells < 1) or (hNext(data_descriptors) = 0) ) then
+	if( (array = NULL) orelse (cells < 1) orelse (hNext(data_descriptors) = 0) ) then
 		fbSemanticModelFailAt("invalid lowered DATA descriptor")
 		exit sub
 	end if
@@ -168,7 +184,7 @@ function fbSemanticModelDataRead _
 	  byref last as LEX_LOCATION, byval first_nonphysical as longint, _
 	  byval last_nonphysical as longint ) as longint
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then return 0
-	if( (expr = NULL) or (ordinal < 0) ) then
+	if( (expr = NULL) orelse (ordinal < 0) ) then
 		fbSemanticModelFailAt("invalid source READ destination")
 		return 0
 	end if
@@ -188,7 +204,7 @@ end function
 
 sub fbSemanticModelDataReadRuntime( byval identity as longint, byval proc as FBSYMBOL ptr )
 	if( identity = 0 ) then exit sub
-	if( (identity <> data_reads) or (proc = NULL) ) then
+	if( (identity <> data_reads) orelse (proc = NULL) ) then
 		fbSemanticModelFailAt("source READ has no selected runtime procedure")
 		exit sub
 	end if
@@ -204,7 +220,7 @@ sub fbSemanticModelDataRestore _
 	if( (statement = 0) or (fbSemanticModelFullEnabled( ) = FALSE) ) then exit sub
 	dim as longint identity = hNext(data_restores)
 	if( identity = 0 ) then exit sub
-	if( (statement <> fbSemanticModelCurrentStatement( )) or (array = NULL) ) then
+	if( (statement <> fbSemanticModelCurrentStatement( )) orelse (array = NULL) ) then
 		fbSemanticModelFailAt("invalid source RESTORE selection")
 		exit sub
 	end if

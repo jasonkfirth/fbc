@@ -290,7 +290,7 @@ function astDataStmtAdd _
 	'' (set by astDataStmtEnd())
 	sym->var_.data.prev = NULL
 
-	function = sym
+	return sym
 end function
 
 private sub hCreateDataDesc( )

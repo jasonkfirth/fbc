@@ -161,7 +161,7 @@ function cCompoundStmt as integer
 		return FALSE
 	end select
 
-	function = TRUE
+	return TRUE
 end function
 
 '' EndStatement  =  END Expression? .
@@ -197,7 +197,7 @@ private function hCheckForCtorResult( ) as integer
 	'' EXIT FUNCTION used; mark the function as if FUNCTION= was used,
 	'' to ensure the result will be constructed at the top if needed.
 	symbSetProcStatAssignUsed( parser.currproc )
-	function = FB_ERRMSG_OK
+	return FB_ERRMSG_OK
 end function
 
 '':::::
@@ -613,7 +613,7 @@ function cCompStmtCheck( ) as integer
 	errReport( errmsg )
 	fbSemanticDiagnosticsContext("")
 
-	function = FALSE
+	return FALSE
 
 end function
 
@@ -627,6 +627,13 @@ function cCompStmtPush _
 	dim as FB_CMPSTMTSTK ptr stk
 
 	stk = stackPush( @parser.stmt.stk )
+	if( stk = NULL ) then
+		'' The compound statement stack is required for all subsequent
+		'' scope and branch resolution. Report allocation failure before
+		'' changing the active statement or publishing its semantic id.
+		error( 4 )  '' Out of memory
+		return NULL
+	end if
 	stk->id = id
 	stk->allowmask = allowmask
 	stk->scopenode = NULL
@@ -661,7 +668,7 @@ function cCompStmtPush _
 
 	parser.stmt.id = id
 
-	function = stk
+	return stk
 
 end function
 
@@ -805,7 +812,7 @@ function cCompStmtIsAllowed( byval allowmask as FB_CMPSTMT_MASK ) as integer
 
 	errReportEx( errmsg, "" )
 
-	function = FALSE
+	return FALSE
 end function
 
 '' end of parser/statements/parser-compound.bas

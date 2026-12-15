@@ -71,19 +71,17 @@
 /* ------------------------------------------------------------------------- */
 
 /*
-    Each entry stores detection state and an active BJoystick instance.
-
-    detected
-        prevents repeated hardware enumeration
-
-    available
-        indicates whether the device successfully opened
+    Each public slot tracks the device name currently occupying that index.
+    Haiku can change the device list while a program is running, so the name
+    is checked on every poll and an old BJoystick handle is closed if its slot
+    disappears or is taken by a different device.
 */
 
 typedef struct
 {
-    int detected;
+    int seen;
     int available;
+    char device_name[B_OS_NAME_LENGTH];
     BJoystick js;
 
 } JOYDATA;
@@ -163,9 +161,21 @@ static void ensure_joystick_table(void)
     inited = TRUE;
 }
 
+static void close_joystick(JOYDATA *j)
+{
+    if (j->available)
+        j->js.Close();
+
+    j->available = FALSE;
+    j->device_name[0] = '\0';
+}
+
 static int get_joystick(int id, JOYDATA **out)
 {
     JOYDATA *j;
+    BJoystick devices;
+    char device_name[B_OS_NAME_LENGTH];
+    int count;
 
     if (out)
         *out = NULL;
@@ -177,33 +187,34 @@ static int get_joystick(int id, JOYDATA **out)
 
     j = &joy[id];
 
-    if (!j->detected)
+    count = devices.CountDevices();
+    if (id >= count || devices.GetDeviceName(id,device_name) != B_OK)
     {
-        j->detected = TRUE;
+        close_joystick(j);
+        return j->seen ? XPAD_STATUS_DISCONNECTED : XPAD_STATUS_MISSING;
+    }
 
-        BJoystick tmp;
-
-        int count = tmp.CountDevices();
-
-        if (id < count)
-        {
-            char name[B_OS_NAME_LENGTH];
-
-            if (tmp.GetDeviceName(id,name) == B_OK)
-            {
-                if (j->js.Open(name) == B_OK)
-                    j->available = TRUE;
-            }
-        }
+    if (j->available && strcmp(j->device_name,device_name) != 0)
+    {
+        close_joystick(j);
+        return XPAD_STATUS_DISCONNECTED;
     }
 
     if (!j->available)
-        return FALSE;
+    {
+        if (j->js.Open(device_name) != B_OK)
+            return j->seen ? XPAD_STATUS_DISCONNECTED : XPAD_STATUS_MISSING;
+
+        strncpy(j->device_name,device_name,sizeof(j->device_name) - 1);
+        j->device_name[sizeof(j->device_name) - 1] = '\0';
+        j->available = TRUE;
+        j->seen = TRUE;
+    }
 
     if (out)
         *out = j;
 
-    return TRUE;
+    return XPAD_STATUS_CONNECTED;
 }
 
 static void read_axes(BJoystick *js, int32_t *axis_values, int max_axes)
@@ -255,12 +266,14 @@ extern "C" FBCALL int fb_GfxGetJoystick(
 )
 {
     JOYDATA *j;
+    int status;
 
     FB_GRAPHICS_LOCK();
 
     clear_joystick_outputs(buttons,a1,a2,a3,a4,a5,a6,a7,a8);
 
-    if (!get_joystick(id,&j))
+    status = get_joystick(id,&j);
+    if (status != XPAD_STATUS_CONNECTED)
     {
         FB_GRAPHICS_UNLOCK();
         return fb_ErrorSetNum(FB_RTERROR_ILLEGALFUNCTIONCALL);
@@ -271,7 +284,12 @@ extern "C" FBCALL int fb_GfxGetJoystick(
     /* Update device state                                                   */
     /* --------------------------------------------------------------------- */
 
-    j->js.Update();
+    if (j->js.Update() != B_OK)
+    {
+        close_joystick(j);
+        FB_GRAPHICS_UNLOCK();
+        return fb_ErrorSetNum(FB_RTERROR_ILLEGALFUNCTIONCALL);
+    }
 
 
     /* --------------------------------------------------------------------- */
@@ -381,16 +399,22 @@ extern "C" int fb_hGfxHaikuGetXPad(
 )
 {
     JOYDATA *j;
+    int status;
     int axes;
     int32_t axis_values[8];
     float left_trigger;
     float right_trigger;
     uint32 mask;
 
-    if (!get_joystick(id,&j))
-        return XPAD_STATUS_MISSING;
+    status = get_joystick(id,&j);
+    if (status != XPAD_STATUS_CONNECTED)
+        return status;
 
-    j->js.Update();
+    if (j->js.Update() != B_OK)
+    {
+        close_joystick(j);
+        return XPAD_STATUS_DISCONNECTED;
+    }
 
     axes = j->js.CountAxes();
     read_axes(&j->js,axis_values,8);

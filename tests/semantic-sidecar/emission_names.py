@@ -60,9 +60,12 @@ def check_names(test):
     source = source_fixture(test)
     for backend in test.backends:
         with test.subTest(backend=backend):
-            test.invoke([source], mode="off", backend=backend)
+            # This fixture includes an external TLS reference. GAS64 has
+            # an ELF lowering for it, while Win64 rejects the declaration.
+            extra = ("-target", "linux-x86_64") if backend == "gas64" else ()
+            test.invoke([source], mode="off", backend=backend, extra=extra)
             baseline = test.emission_path(source.stem, backend).read_bytes()
-            model = test.compile(source, backend=backend)
+            model = test.compile(source, backend=backend, extra=extra)
             test.assertEqual(model.capabilities[1][FEATURE], "available")
             test.assertEqual(names_for(model, "BOUNDC")["object"], ("selected", object_name(model, "BoundC"), ""))
             test.assertEqual(names_for(model, "ALIASEDBASIC")["object"], ("selected", object_name(model, "c_style_name"), ""))
@@ -86,7 +89,7 @@ def check_names(test):
                     test.assertIn(spelling.encode("utf-8", "surrogateescape"), baseline, model.symbols[owner][2])
             test.assertEqual(test.emission_path(source.stem, backend).read_bytes(), baseline)
             for mode in ("bindings", "expressions"):
-                reduced = test.compile(source, mode=mode, backend=backend)
+                reduced = test.compile(source, mode=mode, backend=backend, extra=extra)
                 test.assertEqual(reduced.capabilities[1][FEATURE], "unavailable")
                 test.assertFalse(reduced.emission_names)
                 test.assertFalse(any(row[3].startswith("emission-name") for row in reduced.records["K"]))

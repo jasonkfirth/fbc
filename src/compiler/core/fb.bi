@@ -332,7 +332,7 @@ end enum
 enum FB_LANG
 	FB_LANG_INVALID = -1
 
-	FB_LANG_FB = 0
+	FB_LANG_FB
 	FB_LANG_FB_DEPRECATED
 	FB_LANG_FB_FBLITE
 	FB_LANG_QB
@@ -673,7 +673,7 @@ const FB_INFOSEC_OBJNAME = "__fb_ct.inf"
 #include once "diagnostics/error.bi"
 
 enum FB_RESTART_FLAGS
-	FB_RESTART_NONE               '' no restart required
+	FB_RESTART_NONE               = 0 '' no restart required
 	FB_RESTART_PARSER_LANG    = 1 '' parser restart needed due to #lang directive
 	FB_RESTART_PARSER_CMDLINE = 2 '' parser restart needed due to #cmdline directive
 	FB_RESTART_PARSER_MT      = 4 '' parser restart needed due to threading functions (mt)
@@ -708,8 +708,8 @@ declare function fbCAsmNeedsNoRedZone() as integer
 declare function fbShouldRestart() as integer
 declare function fbShouldContinue() as integer
 declare sub fbRestartBeginRequest( byval flags as FB_RESTART_FLAGS )
-declare sub fbRestartAcceptRequest( byval flags as FB_RESTART_FLAGS )
-declare sub fbRestartEndRequest( byval flags as FB_RESTART_FLAGS )
+declare sub fbRestartAcceptRequest( byval filter as FB_RESTART_FLAGS )
+declare sub fbRestartEndRequest( byval filter as FB_RESTART_FLAGS )
 declare function fbRestartGetCount() as integer
 
 #macro fbRestartableStaticVariable( datatype, varname, defaultvalue )

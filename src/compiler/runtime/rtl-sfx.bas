@@ -56,7 +56,7 @@ declare function hSfxlib_cb _
 '' Public intrinsic procedures
 '' ----------------------------------------------------------------------------
 
-	dim shared as FB_RTL_PROCDEF funcdata( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata( 0 to ... ) = _
 	{ _
 		/' sub beep overload( byval duration as const single, byval pitch as const single ) '/ _
 		( _
@@ -422,7 +422,7 @@ declare function hSfxlib_cb _
 '' Hidden command helpers
 '' ----------------------------------------------------------------------------
 
-	dim shared as FB_RTL_PROCDEF cmddata( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF cmddata( 0 to ... ) = _
 	{ _
 		/' function fb_sfxMusicLoad( byref filename as const string ) as long '/ _
 		( _

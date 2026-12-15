@@ -56,22 +56,22 @@ declare function hUdtCallOpOvl _
 declare sub hFlushBOP _
 	( _
 		byval op as integer, _
-		byval lhs as FB_CMPSTMT_FORELM ptr, _
-		byval rhs as FB_CMPSTMT_FORELM ptr, _
+		byref lhs as FB_CMPSTMT_FORELM, _
+		byref rhs as FB_CMPSTMT_FORELM, _
 		byval ex as FBSYMBOL ptr _
 	)
 
 declare sub hFlushSelfBOP _
 	( _
 		byval op as integer, _
-		byval lhs as FB_CMPSTMT_FORELM ptr, _
-		byval rhs as FB_CMPSTMT_FORELM ptr _
+		byref lhs as FB_CMPSTMT_FORELM, _
+		byref rhs as FB_CMPSTMT_FORELM _
 	)
 
 ''::::
 private function hElmToExpr _
 	( _
-		byval v as FB_CMPSTMT_FORELM ptr _
+		byref v as FB_CMPSTMT_FORELM _
 	) as ASTNODE ptr
 
 	'' This function creates an AST node using the value
@@ -82,12 +82,12 @@ private function hElmToExpr _
 	'' The AST node is returned.
 
 	'' if there's an embedded symbol, use it
-	if( v->sym <> NULL ) then
-		function = astNewVAR( v->sym )
+	if( v.sym <> NULL ) then
+		function = astNewVAR( v.sym )
 
 	'' make a constant...
 	else
-		function = astNewCONST( @v->value, v->dtype )
+		function = astNewCONST( @v.value, v.dtype )
 	end if
 
 end function
@@ -95,23 +95,23 @@ end function
 '':::::
 private sub hUdtFor _
 	( _
-		byval stk as FB_CMPSTMTSTK ptr _
+		byref stk as FB_CMPSTMTSTK _
 	)
 
 	dim as ASTNODE ptr proc = any, step_expr = NULL
 
 	'' only pass the step arg if it's an explicit step
-	if( stk->for.explicit_step ) then
-		step_expr = hElmToExpr( @stk->for.stp )
+	if( stk.for.explicit_step ) then
+		step_expr = hElmToExpr( stk.for.stp )
 	end if
 
-	proc = hUdtCallOpOvl( symbGetSubtype( stk->for.cnt.sym ), _
+	proc = hUdtCallOpOvl( symbGetSubtype( stk.for.cnt.sym ), _
 	                      AST_OP_FOR, _
-	                      hElmToExpr( @stk->for.cnt ), _
+	                      hElmToExpr( stk.for.cnt ), _
 	                      step_expr )
 
 	if( proc <> NULL ) then
-		fbSemanticModelExportOperation(proc, AST_OP_FOR, stk->for.semantic_for_site)
+		fbSemanticModelExportOperation(proc, AST_OP_FOR, stk.for.semantic_for_site)
 		astAdd( proc )
 	end if
 
@@ -120,24 +120,24 @@ end sub
 '':::::
 private sub hUdtStep _
 	( _
-		byval stk as FB_CMPSTMTSTK ptr _
+		byref stk as FB_CMPSTMTSTK _
 	)
 
 	dim as ASTNODE ptr proc = any, step_expr = NULL
 
 	'' only pass the step arg if it's an explicit step
-	if( stk->for.explicit_step ) then
-		step_expr = hElmToExpr( @stk->for.stp )
+	if( stk.for.explicit_step ) then
+		step_expr = hElmToExpr( stk.for.stp )
 	end if
 
-	proc = hUdtCallOpOvl( symbGetSubtype( stk->for.cnt.sym ), _
+	proc = hUdtCallOpOvl( symbGetSubtype( stk.for.cnt.sym ), _
 	                      AST_OP_STEP, _
-	                      hElmToExpr( @stk->for.cnt ), _
+	                      hElmToExpr( stk.for.cnt ), _
 	                      step_expr )
 
 	if( proc <> NULL ) then
-		if( stk->for.explicit_step ) then
-			fbSemanticModelExportOperation(proc, AST_OP_STEP, stk->for.semantic_step_site)
+		if( stk.for.explicit_step ) then
+			fbSemanticModelExportOperation(proc, AST_OP_STEP, stk.for.semantic_step_site)
 		end if
 		astAdd( proc )
 	end if
@@ -147,29 +147,29 @@ end sub
 '':::::
 private sub hUdtNext _
 	( _
-		byval stk as FB_CMPSTMTSTK ptr _
+		byref stk as FB_CMPSTMTSTK _
 	)
 
 	dim as ASTNODE ptr proc = any, step_expr = NULL
 
 	'' only pass the step arg if it's an explicit step
-	if( stk->for.explicit_step ) then
-		step_expr = hElmToExpr( @stk->for.stp )
+	if( stk.for.explicit_step ) then
+		step_expr = hElmToExpr( stk.for.stp )
 	end if
 
-	proc = hUdtCallOpOvl( symbGetSubtype( stk->for.cnt.sym ), _
+	proc = hUdtCallOpOvl( symbGetSubtype( stk.for.cnt.sym ), _
 	                      AST_OP_NEXT, _
-	                      hElmToExpr( @stk->for.cnt ), _
-	                      hElmToExpr( @stk->for.end ), _
+	                      hElmToExpr( stk.for.cnt ), _
+	                      hElmToExpr( stk.for.end ), _
 	                      step_expr )
 
 	if( proc <> NULL ) then
-		fbSemanticModelExportOperation(proc, AST_OP_NEXT, stk->for.semantic_next_site)
+		fbSemanticModelExportOperation(proc, AST_OP_NEXT, stk.for.semantic_next_site)
 		'' if proc(...) <> 0 then goto init
 		astAdd( astNewBOP( AST_OP_NE, _
 		                   proc, _
 		                   astNewCONSTi( 0 ), _
-		                   stk->for.inilabel, _
+		                   stk.for.inilabel, _
 		                   AST_OPOPT_NONE ) )
 	end if
 
@@ -178,25 +178,25 @@ end sub
 '':::::
 private sub hScalarStep _
 	( _
-		byval stk as FB_CMPSTMTSTK ptr _
+		byref stk as FB_CMPSTMTSTK _
 	)
 
 	'' counter += step
-	hFlushSelfBOP( AST_OP_ADD_SELF, @stk->for.cnt, @stk->for.stp )
+	hFlushSelfBOP( AST_OP_ADD_SELF, stk.for.cnt, stk.for.stp )
 
 end sub
 
 '':::::
 private sub hScalarNext _
 	( _
-		byval stk as FB_CMPSTMTSTK ptr _
+		byref stk as FB_CMPSTMTSTK _
 	)
 
 	'' is STEP known? (ie: an constant expression)
-	if( stk->for.ispos.sym = NULL ) then
+	if( stk.for.ispos.sym = NULL ) then
 		'' counter <= or >= end cond?
-		hFlushBOP( iif( stk->for.ispos.value.i, AST_OP_LE, AST_OP_GE ), _
-		           @stk->for.cnt, @stk->for.end, stk->for.inilabel )
+		hFlushBOP( iif( stk.for.ispos.value.i, AST_OP_LE, AST_OP_GE ), _
+		           stk.for.cnt, stk.for.end, stk.for.inilabel )
 
 	'' STEP unknown, check sign and branch
 	else
@@ -204,18 +204,18 @@ private sub hScalarNext _
 
 		'' if ispositive = FALSE then
 				astAdd( astNewBOP( AST_OP_NE, _
-				        hElmToExpr( @stk->for.ispos ), _
+				        hElmToExpr( stk.for.ispos ), _
 				        astNewCONSTi( 0 ), _
 				        cl, _
 				        AST_OPOPT_NONE ) )
 
 			'' if counter >= end_condition then
 				'' goto top_of_FOR
-				hFlushBOP( AST_OP_GE, @stk->for.cnt, @stk->for.end, stk->for.inilabel )
+				hFlushBOP( AST_OP_GE, stk.for.cnt, stk.for.end, stk.for.inilabel )
 
 			'' else
 				'' goto skip_positive_check
-				astAdd( astNewBRANCH( AST_OP_JMP, stk->for.endlabel ) )
+				astAdd( astNewBRANCH( AST_OP_JMP, stk.for.endlabel ) )
 
 			'' end if
 
@@ -223,7 +223,7 @@ private sub hScalarNext _
 		astAdd( astNewLABEL( cl, FALSE ) )
 
 			'' if cnt <= end then goto for_ini
-			hFlushBOP( AST_OP_LE,  @stk->for.cnt, @stk->for.end, stk->for.inilabel )
+			hFlushBOP( AST_OP_LE,  stk.for.cnt, stk.for.end, stk.for.inilabel )
 
 		'' end if
 
@@ -312,8 +312,8 @@ end function
 private sub hFlushBOP _
 	( _
 		byval op as integer, _
-		byval lhs as FB_CMPSTMT_FORELM ptr, _
-		byval rhs as FB_CMPSTMT_FORELM ptr, _
+		byref lhs as FB_CMPSTMT_FORELM, _
+		byref rhs as FB_CMPSTMT_FORELM, _
 		byval ex as FBSYMBOL ptr _
 	)
 
@@ -338,7 +338,7 @@ private sub hFlushBOP _
 	end if
 
 	'' UDT?
-	if( lhs->dtype = FB_DATATYPE_STRUCT ) then
+	if( lhs.dtype = FB_DATATYPE_STRUCT ) then
 		'' handle dtors, etc
 		expr = astBuildBranch( expr, ex, TRUE )
 
@@ -360,7 +360,7 @@ private function hStepExpression _
 	( _
 		byval lhs_dtype as integer, _
 		byval lhs_subtype as FBSYMBOL ptr, _
-		byval rhs as FB_CMPSTMT_FORELM ptr _
+		byref rhs as FB_CMPSTMT_FORELM _
 	) as ASTNODE ptr
 
 	dim as longint length = any
@@ -378,14 +378,14 @@ private function hStepExpression _
 		end if
 
 		'' is STEP a complex expression?
-		if( rhs->sym <> NULL ) then
+		if( rhs.sym <> NULL ) then
 			'' Creates an AST node with a binary expression.
 			'' The left hand side of the expression is the
 			'' STEP variable in a FOR block, the right-hand-side
 			'' is an unsigned integer constant derived from the
 			'' width of the counter variable.
 			function = astNewBOP( AST_OP_MUL, _
-			                      astNewVAR( rhs->sym, 0, FB_DATATYPE_INTEGER ), _
+			                      astNewVAR( rhs.sym, 0, FB_DATATYPE_INTEGER ), _
 			                      astNewCONSTi( length ) )
 		'' constant STEP
 		else
@@ -394,7 +394,7 @@ private function hStepExpression _
 			'' The value of the constant is calculated by
 			'' taking the STEP value, and multiplying it by
 			'' the width of the counter type.
-			function = astNewCONSTi( rhs->value.i * length )
+			function = astNewCONSTi( rhs.value.i * length )
 		end if
 	'' regular variable counter
 	else
@@ -408,16 +408,16 @@ end function
 private sub hFlushSelfBOP _
 	( _
 		byval op as integer, _
-		byval lhs as FB_CMPSTMT_FORELM ptr, _
-		byval rhs as FB_CMPSTMT_FORELM ptr _
+		byref lhs as FB_CMPSTMT_FORELM, _
+		byref rhs as FB_CMPSTMT_FORELM _
 	)
 
 	'' This sub handles the creation of the '+=' expression.
 
 	dim as ASTNODE ptr lhs_expr = any, rhs_expr = any, expr = any
 
-	lhs_expr = astNewVAR( lhs->sym )
-	rhs_expr = hStepExpression( lhs->dtype, symbGetSubtype( lhs->sym ), rhs )
+	lhs_expr = astNewVAR( lhs.sym )
+	rhs_expr = hStepExpression( lhs.dtype, symbGetSubtype( lhs.sym ), rhs )
 
 	'' attept to create the '+=' expression
 	expr = astNewSelfBOP( op, lhs_expr, rhs_expr )
@@ -437,22 +437,22 @@ end sub
 private function hCallCtor( byval sym as FBSYMBOL ptr ) as integer
 	dim as ASTNODE ptr expr = cInitializer( sym, FB_INIOPT_ISINI )
 	if( expr = NULL ) then
-		exit function
+		return FALSE
 	end if
 
 	expr = astTypeIniFlush( sym, expr, FALSE, AST_OPOPT_ISINI )
 	if( expr = NULL ) then
-		exit function
+		return FALSE
 	end if
 
 	astAdd( expr )
-	function = TRUE
+	return TRUE
 end function
 
 private sub hForAssign _
 	( _
-		byval stk as FB_CMPSTMTSTK ptr, _
-		byref isconst as integer, _
+		byref stk as FB_CMPSTMTSTK, _
+		byref constant_count as integer, _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr, _
 		byval flags as FOR_FLAGS, _
@@ -468,7 +468,7 @@ private sub hForAssign _
 	end if
 
 	'' Not a local UDT with a constructor?
-	if( ((flags and FOR_HASCTOR) = 0) or ((flags and FOR_ISLOCAL) = 0) ) then
+	if( ((flags and FOR_HASCTOR) = 0) orelse ((flags and FOR_ISLOCAL) = 0) ) then
 		dim as ASTNODE ptr expr = cExpression( )
 		if( expr = NULL ) then
 			errReport( FB_ERRMSG_EXPECTEDEXPRESSION )
@@ -479,8 +479,8 @@ private sub hForAssign _
 		end if
 
 		'' initial condition is a non-UDT constant?
-		fbSemanticModelScalarForBound( stk->for.cnt.sym, expr, "start" )
-		if( astIsCONST( expr ) and ((flags and FOR_ISUDT) = 0) and _
+		fbSemanticModelScalarForBound( stk.for.cnt.sym, expr, "start" )
+		if( astIsCONST( expr ) andalso ((flags and FOR_ISUDT) = 0) andalso _
 		    (typeIsInteger128Scalar( dtype ) = FALSE) ) then
 			'' convert the constant to counter's type
 			expr = astNewCONV( dtype, subtype, expr )
@@ -493,9 +493,9 @@ private sub hForAssign _
 			end if
 
 			'' take the constant value
-			stk->for.cnt.value = *astConstGetVal( expr )
+			stk.for.cnt.value = expr->val.value
 
-			isconst += 1
+			constant_count += 1
 		end if
 
 		'' save initial condition into counter
@@ -517,7 +517,7 @@ private sub hForAssign _
 
 	'' UDT has a constructor and is local..
 	else
-		if( hCallCtor( stk->for.cnt.sym ) = FALSE ) then
+		if( hCallCtor( stk.for.cnt.sym ) = FALSE ) then
 			errReport( FB_ERRMSG_EXPECTEDEXPRESSION )
 		end if
 	end if
@@ -526,8 +526,8 @@ end sub
 '':::::
 private sub hForTo _
 	( _
-		byval stk as FB_CMPSTMTSTK ptr, _
-		byref isconst as integer, _
+		byref stk as FB_CMPSTMTSTK, _
+		byref constant_count as integer, _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr, _
 		byval flags as FOR_FLAGS _
@@ -557,8 +557,8 @@ private sub hForTo _
 		end if
 
 		'' EndCondition is a non-UDT constant?
-		fbSemanticModelScalarForBound( stk->for.cnt.sym, expr, "limit" )
-		if( astIsCONST( expr ) and ((flags and FOR_ISUDT) = 0) and _
+		fbSemanticModelScalarForBound( stk.for.cnt.sym, expr, "limit" )
+		if( astIsCONST( expr ) andalso ((flags and FOR_ISUDT) = 0) andalso _
 		    (typeIsInteger128Scalar( dtype ) = FALSE) ) then
 			expr = astNewCONV( dtype, subtype, expr )
 			if( expr = NULL ) then
@@ -570,32 +570,32 @@ private sub hForTo _
 			end if
 
 			'' remove any symbol, and
-			stk->for.end.sym = NULL
-			stk->for.end.dtype = dtype
+			stk.for.end.sym = NULL
+			stk.for.end.dtype = dtype
 
 			'' insert constant value instead, deleting
 			'' source expression
-			stk->for.end.value = *astConstGetVal( expr )
+			stk.for.end.value = expr->val.value
 			astDelNode( expr )
 
-			isconst += 1
+			constant_count += 1
 
 		'' store end condition into a temp var
 		else
 			'' generate a symbol using the expression's type
-			stk->for.end.sym = hStoreTemp( dtype, subtype, expr )
-			stk->for.end.dtype = symbGetType( stk->for.end.sym )
+			stk.for.end.sym = hStoreTemp( dtype, subtype, expr )
+			stk.for.end.dtype = symbGetType( stk.for.end.sym )
 		end if
 
 	'' UDT has a constructor..
 	else
 
 		'' generate a symbol using the expression's type
-		stk->for.end.sym = hAddImplicitVar( dtype, subtype )
-		stk->for.end.dtype = symbGetType( stk->for.end.sym )
+		stk.for.end.sym = hAddImplicitVar( dtype, subtype )
+		stk.for.end.dtype = symbGetType( stk.for.end.sym )
 
 		'' build constructor call
-		if( hCallCtor( stk->for.end.sym ) = FALSE ) then
+		if( hCallCtor( stk.for.end.sym ) = FALSE ) then
 			errReport( FB_ERRMSG_INVALIDDATATYPES )
 		end if
 	end if
@@ -605,31 +605,31 @@ end sub
 '':::::
 private sub hForStep _
 	( _
-		byval stk as FB_CMPSTMTSTK ptr, _
-		byref isconst as integer, _
+		byref stk as FB_CMPSTMTSTK, _
+		byref constant_count as integer, _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr, _
 		byval flags as FOR_FLAGS _
 	)
 
 	'' STEP
-	stk->for.explicit_step = FALSE
+	stk.for.explicit_step = FALSE
 	if( lexGetToken( ) = FB_TK_STEP ) then
 		dim as LEX_LOCATION semantic_step_site = lexGetCurrentLocation( )
-		stk->for.semantic_step_site = semantic_step_site
+		stk.for.semantic_step_site = semantic_step_site
 		fbSemanticModelForStepSource( semantic_step_site )
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
-		stk->for.explicit_step = TRUE
+		stk.for.explicit_step = TRUE
 	end if
 
-	fbSemanticModelForStepStyle(stk->for.cnt.sym, stk->for.explicit_step)
+	fbSemanticModelForStepStyle(stk.for.cnt.sym, stk.for.explicit_step)
 
 	dim as integer iscomplex = FALSE
 
 	if( (flags and FOR_HASCTOR) = 0 ) then
 		dim as ASTNODE ptr expr = any
 
-		if( stk->for.explicit_step ) then
+		if( stk.for.explicit_step ) then
 			expr = cExpression( )
 			if( expr = NULL ) then
 				errReport( FB_ERRMSG_EXPECTEDEXPRESSION )
@@ -646,7 +646,7 @@ private sub hForStep _
 
 		'' Preserve the accepted step before its signedness and width are
 		'' adapted to the counter. The original AST can be deleted below.
-		fbSemanticModelScalarForStep( stk->for.cnt.sym, expr, stk->for.explicit_step )
+		fbSemanticModelScalarForStep( stk.for.cnt.sym, expr, stk.for.explicit_step )
 
 		if( (flags and FOR_ISUDT) = 0) then
 			'' keep signed-ness of expr type, so negative steps will work properly
@@ -660,7 +660,7 @@ private sub hForStep _
 		'' store step into a temp var
 
 		'' non-UDT constant?
-		if( astIsCONST( expr ) and ((flags and FOR_ISUDT) = 0) and _
+		if( astIsCONST( expr ) andalso ((flags and FOR_ISUDT) = 0) andalso _
 		    (typeIsInteger128Scalar( dtype ) = FALSE) ) then
 			expr = astNewCONV( dtype, subtype, expr )
 			if( expr = NULL ) then
@@ -672,25 +672,25 @@ private sub hForStep _
 			end if
 
 			'' get step's positivity: >= 0?
-			fbSemanticModelScalarForStepSelection( stk->for.cnt.sym, expr, dtype )
-			stk->for.ispos.value.i = astConstGeZero( expr )
+			fbSemanticModelScalarForStepSelection( stk.for.cnt.sym, expr, dtype )
+			stk.for.ispos.value.i = astConstGeZero( expr )
 
 			'' get constant step
-			stk->for.stp.sym = NULL
+			stk.for.stp.sym = NULL
 			if( typeIsPtr( dtype ) ) then
-				stk->for.stp.dtype = FB_DATATYPE_LONG
+				stk.for.stp.dtype = FB_DATATYPE_LONG
 			else
-				stk->for.stp.dtype = dtype
+				stk.for.stp.dtype = dtype
 			end if
 
 			'' store expr into value, and del temp expression
-			stk->for.stp.value = *astConstGetVal( expr )
+			stk.for.stp.value = expr->val.value
 			astDelNode( expr )
 
-			isconst += 1
+			constant_count += 1
 		else
 			iscomplex = TRUE
-			fbSemanticModelScalarForStepSelection( stk->for.cnt.sym, NULL, dtype )
+			fbSemanticModelScalarForStepSelection( stk.for.cnt.sym, NULL, dtype )
 
 			'' Keep a local copy so pointer counters can use an integer step type.
 			'' Non-pointer counters retain their original expression type.
@@ -704,45 +704,45 @@ private sub hForStep _
 			end if
 
 			'' generate a symbol using the expression's type
-			stk->for.stp.sym = hStoreTemp( tmp_dtype, tmp_subtype, expr )
-			stk->for.stp.dtype = symbGetType( stk->for.stp.sym )
+			stk.for.stp.sym = hStoreTemp( tmp_dtype, tmp_subtype, expr )
+			stk.for.stp.dtype = symbGetType( stk.for.stp.sym )
 		end if
 
 	'' UDT has a constructor..
 	else
 		iscomplex = TRUE
 
-		if( stk->for.explicit_step ) then
+		if( stk.for.explicit_step ) then
 			'' generate a symbol using the expression's type
-			stk->for.stp.sym = hAddImplicitVar( dtype, subtype )
-			stk->for.stp.dtype = symbGetType( stk->for.stp.sym )
+			stk.for.stp.sym = hAddImplicitVar( dtype, subtype )
+			stk.for.stp.dtype = symbGetType( stk.for.stp.sym )
 
 			'' build constructor call
-			if( hCallCtor( stk->for.stp.sym ) = FALSE ) then
+			if( hCallCtor( stk.for.stp.sym ) = FALSE ) then
 				errReport( FB_ERRMSG_INVALIDDATATYPES )
 			end if
 		end if
 	end if
 
-	if( typeIsSigned( dtype ) = FALSE and ((flags and FOR_ISUDT) = 0) ) then
+	if( typeIsSigned( dtype ) = FALSE andalso ((flags and FOR_ISUDT) = 0) ) then
 
 		'' step is unsigned, so non-negative
-		stk->for.ispos.sym = NULL
-		stk->for.ispos.dtype = FB_DATATYPE_INTEGER
-		stk->for.ispos.value.i = -1  '' TRUE
+		stk.for.ispos.sym = NULL
+		stk.for.ispos.dtype = FB_DATATYPE_INTEGER
+		stk.for.ispos.value.i = -1  '' TRUE
 
 	'' if STEP's sign is unknown, we have to check for that
 	elseif( iscomplex and ((flags and FOR_ISUDT) = 0) ) then
 		dim as FB_CMPSTMT_FORELM cmp '' zero-init the FBVALUE field, etc.
-		cmp.dtype = stk->for.stp.dtype
+		cmp.dtype = stk.for.stp.dtype
 
-		stk->for.ispos.sym = hAddImplicitVar( FB_DATATYPE_INTEGER )
-		stk->for.ispos.dtype = FB_DATATYPE_INTEGER
+		stk.for.ispos.sym = hAddImplicitVar( FB_DATATYPE_INTEGER )
+		stk.for.ispos.dtype = FB_DATATYPE_INTEGER
 
 		'' rhs = STEP >= 0
 		dim as ASTNODE ptr rhs = astNewBOP( AST_OP_GE, _
-		                                    hElmToExpr( @stk->for.stp ), _
-		                                    hElmToExpr( @cmp ) )
+		                                    hElmToExpr( stk.for.stp ), _
+		                                    hElmToExpr( cmp ) )
 
 		'' GE failed?
 		if( rhs = NULL ) then
@@ -754,11 +754,11 @@ private sub hForStep _
 		end if
 
 		'' is_positive = rhs
-		astAdd( astNewASSIGN( astNewVAR( stk->for.ispos.sym ), rhs ) )
+		astAdd( astNewASSIGN( astNewVAR( stk.for.ispos.sym ), rhs ) )
 
 	'' no need for a sign check
 	else
-		stk->for.ispos.sym = NULL
+		stk.for.ispos.sym = NULL
 	end if
 end sub
 
@@ -780,9 +780,6 @@ sub cForStmtBegin( )
 
 	'' open outer scope
 	dim as ASTNODE ptr outerscopenode = astScopeBegin( )
-	if( outerscopenode = NULL ) then
-		errReport( FB_ERRMSG_RECLEVELTOODEEP )
-	end if
 
 	dim as ASTNODE ptr idexpr = any, expr = any
 
@@ -837,23 +834,11 @@ sub cForStmtBegin( )
 		dtype = astGetDataType( idexpr )
 
 	'' allow all other scalars ...
-	case FB_DATATYPE_BYTE, FB_DATATYPE_UBYTE
-		exit select
-	case FB_DATATYPE_SHORT, FB_DATATYPE_USHORT
-		exit select
-	case FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR
-		exit select
-	case FB_DATATYPE_INTEGER, FB_DATATYPE_UINT
-		exit select
-	case FB_DATATYPE_ENUM
-		exit select
-	case FB_DATATYPE_LONG,FB_DATATYPE_ULONG
-		exit select
-	case FB_DATATYPE_LONGINT, FB_DATATYPE_ULONGINT
-		exit select
-	case FB_DATATYPE_INTEGER128, FB_DATATYPE_UINTEGER128
-		exit select
-	case FB_DATATYPE_SINGLE, FB_DATATYPE_DOUBLE
+	case FB_DATATYPE_BYTE, FB_DATATYPE_UBYTE, FB_DATATYPE_SHORT, FB_DATATYPE_USHORT, _
+	     FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR, FB_DATATYPE_INTEGER, FB_DATATYPE_UINT, _
+	     FB_DATATYPE_ENUM, FB_DATATYPE_LONG, FB_DATATYPE_ULONG, _
+	     FB_DATATYPE_LONGINT, FB_DATATYPE_ULONGINT, FB_DATATYPE_INTEGER128, _
+	     FB_DATATYPE_UINTEGER128, FB_DATATYPE_SINGLE, FB_DATATYPE_DOUBLE
 		exit select
 
 	case FB_DATATYPE_STRUCT ', FB_DATATYPE_CLASS
@@ -875,23 +860,30 @@ sub cForStmtBegin( )
 
 	'' push a FOR context
 	dim as FB_CMPSTMTSTK ptr stk = cCompStmtPush( FB_TK_FOR )
-	if( stk <> NULL ) then stk->for.semantic_for_site = semantic_for_site
+	if( stk = NULL ) then
+		astDelTree( idexpr )
+		if( outerscopenode <> NULL ) then astScopeEnd( outerscopenode )
+		exit sub
+	end if
+	stk->for.semantic_for_site = semantic_for_site
 
 	'' extract counter variable from the expression
 	stk->for.cnt.sym = astGetSymbol( idexpr )
 	stk->for.cnt.dtype = dtype
 	fbSemanticModelForCounter( stk->for.cnt.sym, counter_site, (flags and FOR_ISLOCAL) <> 0 )
 
-	dim as integer isconst = 0
+	'' Only fold the entry test if the initializer, limit and step are all constant.
+	const FOR_HEADER_EXPRESSIONS = 3
+	dim as integer constant_count = 0
 
 	'' =
-	hForAssign( stk, isconst, dtype, subtype, flags, idexpr )
+	hForAssign( *stk, constant_count, dtype, subtype, flags, idexpr )
 
 	'' TO
-	hForTo( stk, isconst, dtype, subtype, flags )
+	hForTo( *stk, constant_count, dtype, subtype, flags )
 
 	'' STEP
-	hForStep( stk, isconst, dtype, subtype, flags )
+	hForStep( *stk, constant_count, dtype, subtype, flags )
 
 	'' labels
 	dim as FBSYMBOL ptr il = any, tl = any, el = any, cl = any
@@ -911,7 +903,7 @@ sub cForStmtBegin( )
 
 	'' UDT? must call the FOR operator..
 	if( (flags and FOR_ISUDT) <> 0 ) then
-		hUdtFor( stk )
+		hUdtFor( *stk )
 	end if
 
 	if( stk->for.end.sym = NULL and stk->for.ispos.sym = NULL ) then
@@ -921,7 +913,7 @@ sub cForStmtBegin( )
 		const FOR_INT16_MAX = 32767
 		const FOR_UINT16_MAX = 65535
 		const FOR_INT32_MAX = 2147483647
-		const FOR_UINT32_MAX = 4294967295
+		const FOR_UINT32_MAX = 4294967295LL
 		const FOR_INT64_MAX = 9223372036854775807
 		const FOR_UINT64_MAX = 18446744073709551615
 		const FOR_INT8_MIN = -128
@@ -943,9 +935,11 @@ sub cForStmtBegin( )
 			case FB_SIZETYPE_UINT32
 				toobig = (stk->for.end.value.i >= FOR_UINT32_MAX)
 			case FB_SIZETYPE_INT64
-				toobig = (culngint(stk->for.end.value.i) >= FOR_INT64_MAX)
+				'' A negative signed limit is reachable from below. Converting
+				'' it to unsigned would put it above the signed maximum.
+				toobig = (stk->for.end.value.i = FOR_INT64_MAX)
 			case FB_SIZETYPE_UINT64
-				toobig = (culngint(stk->for.end.value.i) >= FOR_UINT64_MAX)
+				toobig = (culngint(stk->for.end.value.i) = FOR_UINT64_MAX)
 			end select
 		else
 			select case as const typeGetSizeType( stk->for.cnt.dtype )
@@ -971,7 +965,7 @@ sub cForStmtBegin( )
 	'' if inic, endc and stepc are all constants,
 	'' check if this branch is needed
 	dim as integer entry_result = -1
-	if( isconst = 3 ) then
+	if( constant_count = FOR_HEADER_EXPRESSIONS ) then
 		expr = astNewBOP( iif( stk->for.ispos.value.i, AST_OP_LE, AST_OP_GE ), _
 		                  astNewCONST( @stk->for.cnt.value, stk->for.cnt.dtype ), _
 		                  astNewCONST( @stk->for.end.value, stk->for.end.dtype ) )
@@ -1080,26 +1074,26 @@ private function hUdtCallOpOvl _
 		end if
 	end if
 
-	function = astBuildCall( sym, inst_expr, second_arg, third_arg )
+	return astBuildCall( sym, inst_expr, second_arg, third_arg )
 end function
 
-private sub hForStmtClose(byval stk as FB_CMPSTMTSTK ptr)
+private sub hForStmtClose(byref stk as FB_CMPSTMTSTK)
 	'' close the scope block
-	if( stk->scopenode <> NULL ) then
-		astScopeEnd( stk->scopenode )
+	if( stk.scopenode <> NULL ) then
+		astScopeEnd( stk.scopenode )
 	end if
 
 	'' cmp label
-	astAdd( astNewLABEL( stk->for.cmplabel ) )
+	astAdd( astNewLABEL( stk.for.cmplabel ) )
 
 	'' UDT?
-	select case symbGetType( stk->for.cnt.sym )
+	select case symbGetType( stk.for.cnt.sym )
 	case FB_DATATYPE_STRUCT ', FB_DATATYPE_CLASS
 		'' update
 		hUdtStep( stk )
 
 		'' emit test label
-		astAdd( astNewLABEL( stk->for.testlabel ) )
+		astAdd( astNewLABEL( stk.for.testlabel ) )
 
 		'' check
 		hUdtNext( stk )
@@ -1109,18 +1103,18 @@ private sub hForStmtClose(byval stk as FB_CMPSTMTSTK ptr)
 		hScalarStep( stk )
 
 		'' emit test label
-		astAdd( astNewLABEL( stk->for.testlabel ) )
+		astAdd( astNewLABEL( stk.for.testlabel ) )
 
 		'' check
 		hScalarNext( stk )
 	end select
 
 	'' end label (loop exit)
-	astAdd( astNewLABEL( stk->for.endlabel ) )
+	astAdd( astNewLABEL( stk.for.endlabel ) )
 
 	'' close the outer scope block
-	if( stk->for.outerscopenode <> NULL ) then
-		astScopeEnd( stk->for.outerscopenode )
+	if( stk.for.outerscopenode <> NULL ) then
+		astScopeEnd( stk.for.outerscopenode )
 	end if
 end sub
 
@@ -1141,7 +1135,7 @@ sub cForStmtEnd( )
 		end if
 		stk->for.semantic_next_site = semantic_next_site
 
-		hForStmtClose( stk )
+		hForStmtClose( *stk )
 
 		'' ID?
 		if( lexGetClass( ) <> FB_TKCLASS_IDENTIFIER ) then

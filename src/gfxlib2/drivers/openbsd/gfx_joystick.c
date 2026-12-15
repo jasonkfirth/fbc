@@ -27,7 +27,9 @@
         OpenBSD's ujoy(4) exposes USB game controllers as HID devices under
         /dev/ujoy/N.  The device is compatible with read(2) and the descriptor
         parsing routines from usbhid(3), so this backend stores the relevant
-        input HID items once and then extracts values from each report.
+        input HID items once and then extracts values from each report.  The
+        device list is rescanned once per second, and a removed device's slot
+        is reused when another supported device appears.
 */
 
 #include "../../fb_gfx.h"
@@ -37,6 +39,7 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <time.h>
 #include <unistd.h>
 #include <usbhid.h>
 
@@ -71,12 +74,13 @@ typedef struct FB_OPENBSD_JOY_ {
 	unsigned int axis_count;
 	unsigned int button_count;
 	int has_hat;
-	/* Name the existing alignment space without changing the private layout. */
-	uint32_t tail_padding;
+	uint32_t seen;
+	char device_name[32];
 } FB_OPENBSD_JOY;
 
 static FB_OPENBSD_JOY fb_openbsd_joy[FB_OPENBSD_JOY_MAX_DEVICES];
 static int fb_openbsd_joy_inited;
+static time_t fb_openbsd_joy_last_scan;
 
 static void fb_openbsd_joy_clear_outputs(ssize_t *buttons,
 										 float *a1, float *a2,
@@ -119,6 +123,8 @@ static void fb_openbsd_joy_close(FB_OPENBSD_JOY *joy)
 	joy->has_hat = 0;
 	joy->buttons = 0;
 	joy->dpad = 0;
+	fb_hMemSet(joy->axis, 0, sizeof(joy->axis));
+	joy->device_name[0] = '\0';
 }
 
 static int fb_openbsd_joy_axis_usage(unsigned int usage)
@@ -270,11 +276,13 @@ static int fb_openbsd_joy_open_path(FB_OPENBSD_JOY *joy, const char *prefix,
 		fb_openbsd_joy_close(joy);
 		return FALSE;
 	}
+	snprintf(joy->device_name, sizeof(joy->device_name), "%s", device_name);
+	joy->seen = TRUE;
 
 	return TRUE;
 }
 
-static void fb_openbsd_joy_init(void)
+static void fb_openbsd_joy_scan(void)
 {
 	static const char *const device_path[] = {
 		"/dev/ujoy/",
@@ -282,9 +290,44 @@ static void fb_openbsd_joy_init(void)
 		NULL
 	};
 	FB_OPENBSD_JOY *joy;
-	unsigned int count;
 	unsigned int i;
 	unsigned int j;
+	unsigned int slot;
+
+	for (i = 0; device_path[i] != NULL; ++i) {
+		for (j = 0; j < FB_OPENBSD_JOY_MAX_DEVICES; ++j) {
+			char device_name[32];
+			int already_open = FALSE;
+
+			if (snprintf(device_name, sizeof(device_name), "%s%u",
+				device_path[i], j) >= (int)sizeof(device_name))
+				continue;
+			for (slot = 0; slot < FB_OPENBSD_JOY_MAX_DEVICES; ++slot) {
+				if ((fb_openbsd_joy[slot].fd >= 0) &&
+					(strcmp(fb_openbsd_joy[slot].device_name,
+						device_name) == 0)) {
+					already_open = TRUE;
+					break;
+				}
+			}
+			if (already_open)
+				continue;
+			for (slot = 0; slot < FB_OPENBSD_JOY_MAX_DEVICES; ++slot) {
+				if (fb_openbsd_joy[slot].fd < 0)
+					break;
+			}
+			if (slot >= FB_OPENBSD_JOY_MAX_DEVICES)
+				return;
+			joy = &fb_openbsd_joy[slot];
+			if (!fb_openbsd_joy_open_path(joy, device_path[i], j))
+				continue;
+		}
+	}
+}
+
+static void fb_openbsd_joy_init(void)
+{
+	unsigned int i;
 
 	if (fb_openbsd_joy_inited)
 		return;
@@ -293,19 +336,9 @@ static void fb_openbsd_joy_init(void)
 	for (i = 0; i < FB_OPENBSD_JOY_MAX_DEVICES; ++i)
 		fb_openbsd_joy[i].fd = -1;
 
-	count = 0;
-	for (i = 0; device_path[i] && (count < FB_OPENBSD_JOY_MAX_DEVICES); ++i) {
-		for (j = 0; (j < FB_OPENBSD_JOY_MAX_DEVICES) &&
-					(count < FB_OPENBSD_JOY_MAX_DEVICES); ++j) {
-			joy = &fb_openbsd_joy[count];
-			if (!fb_openbsd_joy_open_path(joy, device_path[i], j))
-				continue;
-
-			++count;
-		}
-	}
-
 	fb_openbsd_joy_inited = TRUE;
+	fb_openbsd_joy_scan();
+	fb_openbsd_joy_last_scan = time(NULL);
 }
 
 static void fb_openbsd_joy_update_report(FB_OPENBSD_JOY *joy,
@@ -345,13 +378,35 @@ static int fb_openbsd_joy_poll(FB_OPENBSD_JOY *joy)
 		fb_openbsd_joy_update_report(joy, report);
 	}
 
-	if ((bytes < 0) &&
-		((errno == ENODEV) || (errno == ENXIO) || (errno == EIO))) {
+	if ((bytes == 0) || ((bytes < 0) &&
+		((errno == ENODEV) || (errno == ENXIO) || (errno == EIO)))) {
 		fb_openbsd_joy_close(joy);
 		return FALSE;
 	}
 
 	return TRUE;
+}
+
+static void fb_openbsd_joy_rescan(void)
+{
+	time_t now = time(NULL);
+	unsigned int i;
+
+	if (now == (time_t)-1)
+		return;
+
+	/* Reopen dropped devices without scanning /dev on every query. */
+	if ((fb_openbsd_joy_last_scan != (time_t)-1) &&
+		(now >= fb_openbsd_joy_last_scan) &&
+		((now - fb_openbsd_joy_last_scan) < 1))
+		return;
+
+	fb_openbsd_joy_last_scan = now;
+	for (i = 0; i < FB_OPENBSD_JOY_MAX_DEVICES; ++i) {
+		if (fb_openbsd_joy[i].fd >= 0)
+			(void)fb_openbsd_joy_poll(&fb_openbsd_joy[i]);
+	}
+	fb_openbsd_joy_scan();
 }
 
 int fb_hGfxOpenbsdGetJoystickState(int id,
@@ -376,13 +431,14 @@ int fb_hGfxOpenbsdGetJoystickState(int id,
 		return FALSE;
 
 	fb_openbsd_joy_init();
+	fb_openbsd_joy_rescan();
 
 	joy = &fb_openbsd_joy[device_index];
 	if (joy->fd < 0)
-		return FALSE;
+		return joy->seen ? XPAD_STATUS_DISCONNECTED : XPAD_STATUS_MISSING;
 
 	if (!fb_openbsd_joy_poll(joy))
-		return FALSE;
+		return XPAD_STATUS_DISCONNECTED;
 
 	if (a1)
 		*a1 = joy->axis[0];
@@ -405,7 +461,7 @@ int fb_hGfxOpenbsdGetJoystickState(int id,
 	if (dpad)
 		*dpad = joy->dpad;
 
-	return TRUE;
+	return XPAD_STATUS_CONNECTED;
 }
 
 FBCALL int fb_GfxGetJoystick(int id,
@@ -423,7 +479,7 @@ FBCALL int fb_GfxGetJoystick(int id,
 											   a1, a2, a3, a4,
 											   a5, a6, a7, a8,
 											   NULL);
-	if (!connected) {
+	if (connected != XPAD_STATUS_CONNECTED) {
 		FB_GRAPHICS_UNLOCK( );
 		return fb_ErrorSetNum(FB_RTERROR_ILLEGALFUNCTIONCALL);
 	}

@@ -27,20 +27,27 @@
 #include once "ast/ast.bi"
 #include once "runtime/rtl.bi"
 
+'' Built-in macro tables contain text fragments and zero-based argument
+'' indices. Keep them in their native types until the token list is built.
+const MAX_MACRO_PARAMS = 4
+const MAX_MACRO_TOKENS = 12
+const MACRO_TOKEN_END = -1
+
 type FB_RTL_MACROTOKEN
 	type        as FB_DEFTOK_TYPE
-	data        as const any ptr
+	text        as const zstring ptr
+	param       as integer
 end type
 
 type FB_RTL_MACRODEF
 	name        as const zstring ptr
 	options     as FB_RTL_OPT
 	params      as integer
-	paramTb(0 to 3) as const zstring ptr
-	tokenTb(0 to 11) as FB_RTL_MACROTOKEN
+	paramTb(0 to MAX_MACRO_PARAMS-1) as const zstring ptr
+	tokenTb(0 to MAX_MACRO_TOKENS-1) as FB_RTL_MACROTOKEN
 end type
 
-	dim shared as FB_RTL_MACRODEF macrodata(0 to ...) = _
+	dim shared as const FB_RTL_MACRODEF macrodata(0 to ...) = _
 	{ _
 		/' #define RGB(r,g,b) culng((cubyte(r) shl 16) or (cubyte(g) shl 8) or cubyte(b) or (&hFF000000ul)) '/ _
 		( _
@@ -51,13 +58,13 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"culng((culng(cubyte(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) shl 16) or (culng(cubyte(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) shl 8) or culng(cubyte(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 2 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 2 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) or (&hFF000000ul))" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define RGBA(r,g,b,a) culng((cubyte(r) shl 16) or (cubyte(g) shl 8) or cubyte(b) or (cubyte(a) shl 24)) '/ _
@@ -69,15 +76,15 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"culng((culng(cubyte(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) shl 16) or (culng(cubyte(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) shl 8) or culng(cubyte(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 2 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 2 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) or (culng(cubyte(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 3 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 3 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) shl 24))" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define va_arg(a,t) peek( t, a ) '/ _
@@ -89,11 +96,11 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"peek(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @"," ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @")" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define va_next(a,t) (cptr(t ptr, cptr(byte ptr, a) + (sizeof(t)+sizeof(any ptr)-1 and -sizeof(any ptr)) ) ) '/ _
@@ -105,13 +112,13 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"(cptr(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @" ptr, cptr(byte ptr, " ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") + (sizeof(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @") + sizeof(any ptr)-1 and -sizeof(any ptr)) ) )" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define ASSERT(e) if (e) = FALSE then fb_Assert(__FILE__, __LINE__, __FUNCTION__, #e) '/ _
@@ -123,11 +130,11 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"if (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") = 0 then fb_Assert(__FILE__, __LINE__, __FUNCTION__, " ), _
-				( FB_DEFTOK_TYPE_PARAMSTR, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAMSTR, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") end if" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define ASSERTWARN(e) if (e) = FALSE then fb_AssertWarn(__FILE__, __LINE__, __FUNCTION__, #e) '/ _
@@ -139,11 +146,11 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"if (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") = 0 then fb_AssertWarn(__FILE__, __LINE__, __FUNCTION__, " ), _
-				( FB_DEFTOK_TYPE_PARAMSTR, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAMSTR, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") end if" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define OFFSETOF(type_,field_) cint( @cast( type_ ptr, 0 )->field_ ) '/ _
@@ -155,11 +162,11 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"cint( @cast( " ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @" ptr, 0 )->" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @" )" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define __FB_MIN_VERSION__(major, minor, patch_level)
@@ -174,17 +181,17 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"((__FB_VER_MAJOR__ > (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) or ((__FB_VER_MAJOR__ = (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) and ((__FB_VER_MINOR__ > (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) or (__FB_VER_MINOR__ = (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @") and __FB_VER_PATCH__ >= (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 2 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 2 ), _
 				( FB_DEFTOK_TYPE_TEX, @")))))" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define LOWORD(x) (cuint(x) and &h0000FFFF) '/ _
@@ -196,9 +203,9 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"(cuint(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") and &h0000FFFF)" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define HIWORD(x) (cuint(x) shr 16) '/ _
@@ -210,9 +217,9 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"(cuint(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") shr 16)" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define HIWORD(x) ((cuint(x) and &hFFFF0000u) shr 16) '/ _
@@ -224,9 +231,9 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"((cuint(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") and &hFFFF0000u) shr 16)" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define LOBYTE(x) (cuint(x) and &h000000FF) '/ _
@@ -238,9 +245,9 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"(cuint(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") and &h000000FF)" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define HIBYTE(x) ((cuint(x) and &h0000FF00) shr 8) '/ _
@@ -252,9 +259,9 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"((cuint(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") and &h0000FF00) shr 8)" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define BIT(x,y) (((x) and (cast(typeof(x), 1) shl (y))) <> 0) '/ _
@@ -266,13 +273,13 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"(((" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") and (cast(typeof(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @"), 1) shl (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @"))) <> 0)" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define BITSET(x,y) ((x) or (cast(typeof(x), 1) shl (y))) '/ _
@@ -284,13 +291,13 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"((" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") or (cast(typeof(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @"), 1) shl (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @")))" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define BITRESET(x,y) ((x) and not (cast(typeof(x), 1) shl (y))) '/ _
@@ -302,18 +309,14 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"((" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") and not (cast(typeof(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @"), 1) shl (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @")))" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
-		), _
-		/' EOL '/ _
-		( _
-			NULL _
 		) _
 	}
 
@@ -321,7 +324,7 @@ end type
 
 	'' These are the -lang qb versions of the built-in macros, using the
 	'' '__' prefixes where necessary.
-	dim shared as FB_RTL_MACRODEF macrodataQB(0 to ...) = _
+	dim shared as const FB_RTL_MACRODEF macrodataQB(0 to ...) = _
 	{ _
 		/' #define RGBA(r,g,b,a) culng((cubyte(r) shl 16) or (cubyte(g) shl 8) or cubyte(b) or (&HFF000000ul)) '/ _
 		( _
@@ -332,13 +335,13 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"__culng((__culng(__cubyte(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) __shl 16) or (__culng(__cubyte(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) __shl 8) or __culng(__cubyte(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 2 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 2 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) or &hFF000000ul)" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define RGBA(r,g,b,a) culng((cubyte(r) shl 16) or (cubyte(g) shl 8) or cubyte(b) or (cubyte(a) shl 24)) '/ _
@@ -350,15 +353,15 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"__culng((__culng(__cubyte(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) __shl 16) or (__culng(__cubyte(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) __shl 8) or __culng(__cubyte(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 2 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 2 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) or (__culng(__cubyte(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 3 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 3 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) __shl 24))" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define va_arg(a,t) peek( t, a ) '/ _
@@ -370,11 +373,11 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"peek(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @"," ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @")" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define va_next(a,t) (cptr(t ptr, cptr(byte ptr, a) + (sizeof(t)+sizeof(any ptr)-1 and -sizeof(any ptr)) ) ) '/ _
@@ -386,13 +389,13 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"(__cptr(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @" __ptr, __cptr(__byte __ptr, " ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") + (__sizeof(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @") + __sizeof(any __ptr)-1 and -__sizeof(any __ptr)) ) )" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define ASSERT(e) if (e) = FALSE then fb_Assert(__FILE__, __LINE__, __FUNCTION__, #e) '/ _
@@ -404,11 +407,11 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"if (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") = 0 then fb_Assert(__FILE__, __LINE__, __FUNCTION__, " ), _
-				( FB_DEFTOK_TYPE_PARAMSTR, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAMSTR, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") end if" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define ASSERTWARN(e) if (e) = FALSE then fb_AssertWarn(__FILE__, __LINE__, __FUNCTION__, #e) '/ _
@@ -420,11 +423,11 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"if (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") = 0 then fb_AssertWarn(__FILE__, __LINE__, __FUNCTION__, " ), _
-				( FB_DEFTOK_TYPE_PARAMSTR, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAMSTR, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") end if" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define OFFSETOF(type_,field_) clng( @cast( type_ ptr, 0 )->field_ )
@@ -438,11 +441,11 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"clng( @__cast( " ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @" __ptr, 0 )->" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @" )" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define OFFSETOF(type_,field_) __clngint( @cast( type_ ptr, 0 )->field_ )
@@ -456,11 +459,11 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"__clngint( @__cast( " ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @" __ptr, 0 )->" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @" )" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define __FB_MIN_VERSION__(major, minor, patch_level)
@@ -475,17 +478,17 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"((__FB_VER_MAJOR__ > (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) or ((__FB_VER_MAJOR__ = (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) and ((__FB_VER_MINOR__ > (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @")) or (__FB_VER_MINOR__ = (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @") and __FB_VER_PATCH__ >= (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 2 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 2 ), _
 				( FB_DEFTOK_TYPE_TEX, @")))))" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define LOWORD(x) (cuint(x) and &h0000FFFF) '/ _
@@ -497,9 +500,9 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"(__cuint(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") and &h0000FFFF)" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define HIWORD(x) (cuint(x) shr 16) '/ _
@@ -511,9 +514,9 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"(__cuint(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") __shr 16)" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define LOBYTE(x) (cuint(x) and &h000000FF) '/ _
@@ -525,9 +528,9 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"(__cuint(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") and &h000000FF)" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define HIBYTE(x) ((cuint(x) and &h0000FF00) shr 8) '/ _
@@ -539,9 +542,9 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"((__cuint(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") and &h0000FF00) __shr 8)" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define BIT(x,y) (((x) and (cast(typeof(x), 1) shl (y))) <> 0) '/ _
@@ -553,13 +556,13 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"(((" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") and (__cast(__typeof(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @"), 1) __shl (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @"))) <> 0)" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define BITSET(x,y) ((x) or (cast(typeof(x), 1) shl (y))) '/ _
@@ -571,13 +574,13 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"((" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") or (__cast(__typeof(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @"), 1) __shl (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @")))" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
 		), _
 		/' #define BITRESET(x,y) ((x) and not (cast(typeof(x), 1) shl (y))) '/ _
@@ -589,48 +592,71 @@ end type
 			}, _
 			{ _
 				( FB_DEFTOK_TYPE_TEX, @"((" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @") and not (__cast(__typeof(" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 0 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 0 ), _
 				( FB_DEFTOK_TYPE_TEX, @"), 1) __shl (" ), _
-				( FB_DEFTOK_TYPE_PARAM, cast( any ptr, 1 ) ), _
+				( FB_DEFTOK_TYPE_PARAM, NULL, 1 ), _
 				( FB_DEFTOK_TYPE_TEX, @")))" ), _
-				( -1 ) _
+				( MACRO_TOKEN_END ) _
 			} _
-		), _
-		/' EOL '/ _
-		( _
-			NULL _
 		) _
 	}
 
 '' Macro symbol construction
 
-private sub hAddMacro( byval macdef as FB_RTL_MACRODEF ptr )
+'' Check the complete definition before publishing any symbols. In
+'' particular, a missing terminator must not consume the next macro.
+private function hTokenCount( byref macdef as const FB_RTL_MACRODEF ) as integer
+	if( macdef.name = NULL ) then return INVALID
+	if( (macdef.params < 0) orelse (macdef.params > MAX_MACRO_PARAMS) ) then return INVALID
+	for i as integer = 0 to macdef.params - 1
+		if( macdef.paramTb(i) = NULL ) then return INVALID
+	next
+	for i as integer = 0 to ubound( macdef.tokenTb )
+		with macdef.tokenTb(i)
+			select case .type
+			case MACRO_TOKEN_END
+				return i
+			case FB_DEFTOK_TYPE_PARAM, FB_DEFTOK_TYPE_PARAMSTR
+				if( (.param < 0) orelse (.param >= macdef.params) ) then return INVALID
+			case FB_DEFTOK_TYPE_TEX
+				if( .text = NULL ) then return INVALID
+			case else
+				return INVALID
+			end select
+		end with
+	next
+	return INVALID
+end function
+
+private sub hAddMacro( byref macdef as const FB_RTL_MACRODEF )
+	dim as integer ntokens = hTokenCount( macdef )
+	if( ntokens = INVALID ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as integer addbody = TRUE
 	var flags = FB_DEFINE_FLAGS_NONE
 
-	'' for each parameter..
+	if( macdef.params > 0 ) then flags or= FB_DEFINE_FLAGS_NEEDPARENS
 	dim as FB_DEFPARAM ptr paramhead, lastparam
-	for i as integer = 0 to macdef->params-1
-		'' if there are parameters, then must have parens
-		'' Per-macro optional flags belong in macrodata() if they are needed.
-		flags or= FB_DEFINE_FLAGS_NEEDPARENS
-		lastparam = symbAddDefineParam( lastparam, macdef->paramTb(i) )
+	for i as integer = 0 to macdef.params - 1
+		lastparam = symbAddDefineParam( lastparam, macdef.paramTb(i) )
 		if( paramhead = NULL ) then
 			paramhead = lastparam
 		end if
 	next
 
 	'' Only add the assert[warn]() macros in debug builds
-	if( (macdef->options and FB_RTL_OPT_ASSERTONLY) <> 0 ) then
+	if( (macdef.options and FB_RTL_OPT_ASSERTONLY) <> 0 ) then
 		if( env.clopt.assertions = FALSE ) then
 			addbody = FALSE
 		end if
 	end if
 
 	'' Preserve the macro's name for the diagnostic on C and LLVM.
-	if( (macdef->options and FB_RTL_OPT_NOGCC) <> 0 ) then
+	if( (macdef.options and FB_RTL_OPT_NOGCC) <> 0 ) then
 		select case env.clopt.backend
 		case FB_BACKEND_GCC, FB_BACKEND_CLANG, FB_BACKEND_LLVM
 			addbody = FALSE
@@ -643,54 +669,43 @@ private sub hAddMacro( byval macdef as FB_RTL_MACRODEF ptr )
 	if( addbody ) then
 		dim as FB_DEFTOK ptr tok
 
-		var ptk = @macdef->tokenTb(0)
-		while( ptk->type <> -1 )
-			tok = symbAddDefineTok( tok, ptk->type )
-			if( tokhead = NULL ) then
-				tokhead = tok
-			end if
+		for i as integer = 0 to ntokens - 1
+			with macdef.tokenTb(i)
+				tok = symbAddDefineTok( tok, .type )
+				if( tokhead = NULL ) then tokhead = tok
 
-			select case ptk->type
-			case FB_DEFTOK_TYPE_PARAM, FB_DEFTOK_TYPE_PARAMSTR
-				symbGetDefTokParamNum( tok ) = cint( ptk->data )
-
-			case FB_DEFTOK_TYPE_TEX
-				ZstrAssign( @symbGetDefTokText( tok ), cast( zstring ptr, ptk->data ) )
-			end select
-
-			'' next
-			ptk += 1
-		wend
+				if( .type = FB_DEFTOK_TYPE_TEX ) then
+					ZstrAssign( @symbGetDefTokText( tok ), .text )
+				else
+					symbGetDefTokParamNum( tok ) = .param
+				end if
+			end with
+		next
 	end if
 
-	symbAddDefineMacro( macdef->name, tokhead, macdef->params, paramhead, flags )
+	symbAddDefineMacro( macdef.name, tokhead, macdef.params, paramhead, flags )
 end sub
 
-private sub hAddMacros( byval macdef as FB_RTL_MACRODEF ptr )
-	while( macdef->name )
-		var add_macro = TRUE
-
-		if( macdef->options and FB_RTL_OPT_32BIT ) then
-			add_macro and= not fbIs64bit( )
-		elseif( macdef->options and FB_RTL_OPT_64BIT ) then
-			add_macro and= fbIs64bit( )
-		end if
-
-		if( add_macro ) then
-			hAddMacro( macdef )
-		end if
-
-		macdef += 1
-	wend
+private sub hAddMacros( definitions() as const FB_RTL_MACRODEF )
+	for i as integer = lbound( definitions ) to ubound( definitions )
+		with definitions(i)
+			if( .options and FB_RTL_OPT_32BIT ) then
+				if( fbIs64bit( ) ) then continue for
+			elseif( .options and FB_RTL_OPT_64BIT ) then
+				if( fbIs64bit( ) = FALSE ) then continue for
+			end if
+		end with
+		hAddMacro( definitions(i) )
+	next
 end sub
 
 '' Module lifecycle
 
 sub rtlMacroModInit( )
 	if( fbLangIsSet( FB_LANG_QB ) ) then
-		hAddMacros( @macrodataQB(0) )
+		hAddMacros( macrodataQB() )
 	else
-		hAddMacros( @macrodata(0) )
+		hAddMacros( macrodata() )
 	end if
 end sub
 

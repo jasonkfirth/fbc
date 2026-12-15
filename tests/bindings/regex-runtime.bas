@@ -100,6 +100,10 @@ For cycle As Integer = 1 To 30
 		require(expression.getStr(0) = NULL And expression.getOfs(0) = -1, "failed search cannot expose stale offsets")
 		require(Not expression.search(NULL), "reject null subject")
 		require(Not expression.search("foo", -2), "reject negative length")
+		#ifdef __FB_64BIT__
+			require(Not expression.search("foo", &h80000000LL), "reject length beyond PCRE's C int range")
+			require(expression.getErrorCode() = PCRE_ERROR_BADLENGTH, "report out-of-range subject length")
+		#endif
 	End Scope
 	Scope
 		Dim expression As CRegex = CRegex("(")

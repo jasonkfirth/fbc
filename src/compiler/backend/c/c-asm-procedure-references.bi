@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-asm-procedure-references.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Classify exposed procedure references and checked register effects.
 	Responsibilities: Check a bounded Intel instruction subset and local labels
 	before pruning, and describe its general-register effects for native emission.
@@ -47,11 +48,11 @@ private function hCAsmLocalLabel(byval token as ASTASMTOK ptr) as string
 	if( len(text) = 0 ) then return ""
 	for i as integer = 0 to len(text)-1
 		var character = text[i]
-		if( (character >= asc("a") and character <= asc("z")) or _
-		    (character >= asc("A") and character <= asc("Z")) or character = asc("_") ) then
+		if( (character >= asc("a") andalso character <= asc("z")) orelse _
+		    (character >= asc("A") andalso character <= asc("Z")) orelse character = asc("_") ) then
 			continue for
 		end if
-		if( i = 0 or character < asc("0") or character > asc("9") ) then return ""
+		if( i = 0 orelse character < asc("0") orelse character > asc("9") ) then return ""
 	next
 	var separator = hCAsmReferenceToken(token->next)
 	if( separator = NULL orelse separator->type <> AST_ASMTOK_TEXT ) then return ""
@@ -125,7 +126,7 @@ end function
 
 private function hCAsmX86GprMask(byval token as ASTASMTOK ptr, byref needs_frame as integer) as integer
 	needs_frame = FALSE
-	if( fbGetCpuFamily() <> FB_CPUFAMILY_X86 or c_asm_procedure_refs_complete = FALSE ) then return -1
+	if( fbGetCpuFamily() <> FB_CPUFAMILY_X86 orelse c_asm_procedure_refs_complete = FALSE ) then return -1
 	dim as integer mask = 0, line_begin = TRUE, stack_changed = FALSE, automatic_memory = FALSE
 	while( token <> NULL )
 		token = hCAsmReferenceToken(token)
@@ -175,7 +176,7 @@ private function hCAsmX86GprMask(byval token as ASTASMTOK ptr, byref needs_frame
 						var destination = lcase(*following->text)
 						if( len(destination) = 0 orelse hCAsmRegister(destination) ) then return -1
 						var first = destination[0]
-						if( (first < asc("a") or first > asc("z")) and first <> asc("_") ) then return -1
+						if( (first < asc("a") orelse first > asc("z")) andalso first <> asc("_") ) then return -1
 						var tail = hCAsmReferenceToken(following->next)
 						if( tail <> NULL ) then
 							if( tail->type <> AST_ASMTOK_TEXT orelse tail->text = NULL orelse *tail->text <> NEWLINE ) then return -1

@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-auto-descriptors.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Omit unused private automatic fixed-array metadata and storage.
 	Responsibilities: Prove descriptor initialization is pure and keep every
 	descriptor read, escaped address, lifetime wrapper and uncertain access.
@@ -112,6 +113,7 @@ private function hCAutoDescInitializer(byval n as ASTNODE ptr) as CAUTODESC ptr
 end function
 
 private function hCAutoDescDataInitializer(byval n as ASTNODE ptr) as CAUTODESC ptr
+	if( n = NULL ) then return NULL
 	var target = n->l
 	if( target = NULL ) then return NULL
 	select case as const n->class

@@ -968,43 +968,29 @@ private sub ppCmdline( )
 	elseif( env.module_count <> 1 ) then
 		errReportWarn( FB_WARNINGMSG_CMDLINEIGNORED )
 
-	'' Already restarted due to #cmdline "-end" | "-restart"?
-	elseif( (env.restart_status and FB_RESTART_CMDLINE) <> 0 ) then
-		'' do nothing
-
-	'' ignoring all #cmdline's due to '-z nocmdline' option?
-	elseif( fbGetOption(FB_COMPOPT_NOCMDLINE) ) then
-		errReportWarn( FB_WARNINGMSG_CMDLINEIGNORED )
-
-	'' #cmdline "-end" ?
-	elseif( lcase(trim(*args)) = "-end" ) then
-		fbcAddSourceCmdline( args )
-
-		'' We don't have any clever way to auto-detect when all #cmdline's have been read
-		'' Check for '#cmdline "-end"' to begin a restart and not wait for end of file
-		'' The restart request will have been stored in env.restart_request
-		fbRestartBeginRequest( FB_RESTART_CMDLINE )
-		fbRestartAcceptRequest( FB_RESTART_CMDLINE )
-
-		'' and don't show any more errors until we've restarted
-		errHideFurtherErrors()
-
-	'' #cmdline "-restart" ?
-	elseif( lcase(trim(*args)) = "-restart" ) then
-		fbcAddSourceCmdline( args )
-
-		'' like "-end" above, but always reset fbc
-		fbRestartBeginRequest( FB_RESTART_FBC_CMDLINE )
-		fbRestartAcceptRequest( FB_RESTART_CMDLINE )
-
-		'' and don't show any more errors until we've restarted
-		errHideFurtherErrors()
-
-	'' must be first pass in the first module, so process the option
-	else
-		fbcAddSourceCmdline( args )
-		fbcParseArgsFromString( args, TRUE, FALSE )
-
+	'' After a restart the options are already in effect. Consume the
+	'' directive below, just as on the first pass.
+	elseif( (env.restart_status and FB_RESTART_CMDLINE) = 0 ) then
+		if( fbGetOption(FB_COMPOPT_NOCMDLINE) ) then
+			errReportWarn( FB_WARNINGMSG_CMDLINEIGNORED )
+		else
+			fbcAddSourceCmdline( args )
+			dim as string option_text = lcase(trim(*args))
+			select case option_text
+			case "-end", "-restart"
+				'' Both end the current pass immediately. Only -restart
+				'' forces a compiler reset when no options have changed.
+				if( option_text = "-restart" ) then
+					fbRestartBeginRequest( FB_RESTART_FBC_CMDLINE )
+				else
+					fbRestartBeginRequest( FB_RESTART_CMDLINE )
+				end if
+				fbRestartAcceptRequest( FB_RESTART_CMDLINE )
+				errHideFurtherErrors( )
+			case else
+				fbcParseArgsFromString( args, TRUE, FALSE )
+			end select
+		end if
 	end if
 
 	'' "args..."

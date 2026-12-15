@@ -1,6 +1,7 @@
 /'
 Project: FreeBASIC C backend record layout
 File: backend/c/c-explicit-record-layout.bi
+Private implementation include for ir-hlc.bas.
 Purpose: Preserve exact field offsets and container extents in explicit C layouts.
 Responsibilities: Walk promoted anonymous members and retain named field guards.
 This file intentionally does NOT change BASIC layout, initialization or ownership.

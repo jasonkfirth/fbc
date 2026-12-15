@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - consumed lexer tokens
 '' File: tooling/semantic-tokens.bas
+'' Module state counts consumed tokens across includes. Reset the count at a
+'' module boundary, independently of lexer lookahead.
 '' Purpose: Preserve native payloads of tokens actually consumed by the parser.
 '' Responsibilities: Copy active token unions, source coordinates and lookup IDs.
 '' This file intentionally does NOT contain: lexer reads, probes or fabricated bindings.
@@ -35,21 +37,22 @@ sub fbSemanticModelConsumedToken( byval token as FBTOKEN ptr )
 	if( lex.ctx = NULL ) then exit sub
 	if( lex.ctx->semantic_probe or lex.ctx->reclevel or pp.skipping or fbGetIsPP() ) then exit sub
 	if( token = NULL ) then fbSemanticModelFailAt("consumed token is unavailable"): exit sub
-	if( token->class < FB_TKCLASS_IDENTIFIER or token->class > FB_TKCLASS_UNKNOWN or _
-		token->len < 0 or token->len > FB_MAXLITLEN or consumed_count >= CONSUMED_TOKEN_LIMIT ) then
+	if( token->class < FB_TKCLASS_IDENTIFIER orelse token->class > FB_TKCLASS_UNKNOWN orelse _
+		token->len < 0 orelse token->len > FB_MAXLITLEN orelse consumed_count >= CONSUMED_TOKEN_LIMIT ) then
 		fbSemanticModelFailAt("consumed token payload exceeds its native bounds")
 		exit sub
 	end if
-	dim as string text, text_kind = "bytes", union_kind = "none", numeric_suffix, original
+	dim as string text
+	dim as string text_kind = "bytes"
+	dim as string union_kind = "none"
+	dim as string numeric_suffix, original
 	dim as integer union_value, suffix_known, suffix_char, numeric_known, string_known
 	dim as integer original_length, original_digits, original_dot, original_exponent, original_zeros, payload, macro_units
 	dim as integer truncated, type_known
 	dim as longint wire_type = fbSemanticModelTypeCode(FB_DATATYPE_INVALID)
 	if( token->class = FB_TKCLASS_STRLITERAL and token->dtype = FB_DATATYPE_WCHAR ) then
 		text_kind = "wide-units"
-		for index as integer = 0 to token->len - 1
-			text += hex(culng(token->textw[index]), 8)
-		next
+		text = fbSemanticModelWideText(@token->textw, token->len)
 	else
 		text = space(token->len)
 		if( token->len ) then memcpy(strptr(text), @token->text[0], token->len)
@@ -91,7 +94,7 @@ sub fbSemanticModelConsumedToken( byval token as FBTOKEN ptr )
 	'' Hidden macro provenance retains private frames for expression anchors.
 	'' Their allocation IDs have no MI record in this model, so expose only
 	'' the noneditable token point and leave the omitted graph link unavailable.
-	if( fbSemanticModelMacroProvenanceEnabled( ) and token->source.macro_identity > 0 ) then
+	if( fbSemanticModelMacroProvenanceEnabled( ) andalso token->source.macro_identity > 0 ) then
 		macro_identity = token->source.macro_identity
 		macro_start = token->source.macro_start_unit
 		macro_valid = abs(token->source.macro_unit_valid <> FALSE)

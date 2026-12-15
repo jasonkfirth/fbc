@@ -41,6 +41,12 @@ Reads buttons and axis information from attached gaming devices
 	
 	The error code returned by ##**Getjoystick**## can be checked using ##[[KeyPgErr|Err]]## in the next line. The function version of  ##Getjoystick## returns directly the error code as a 32 bit ##[[KeyPgLong|Long]]##.
 
+	On the JS target, ##//id//## is a browser Gamepad API slot from ##0## to ##15##.  Serve the page over HTTPS or localhost, focus it and press a controller button.  Keep polling after a failure so the program picks up newly connected devices.  Yield to the browser between frames with ##[[KeyPgSleep|Sleep]] 15, 1##.
+
+	For a standard gamepad, ##//buttons//## uses the ##[[KeyPgGetxpad|Getxpad]]## button masks.  Axes 1 through 8 are left stick X and Y, left trigger, right stick X and Y, right trigger, and D-pad X and Y.  Stick Y is positive up and D-pad Y is positive down.
+
+	For other devices, including flight sticks and wheels, JS returns up to eight axes and 32 buttons in browser order.  Bit 0 represents the first button.  Missing axes return ##-1000.0##.
+
 {{fbdoc item="ex"}}
 	{{fbdoc item="filename" value="examples/manual/input/getjoystick.bas"}}%%(freebasic)
 screen 12
@@ -87,6 +93,7 @@ loop
 	- New to ""FreeBASIC""
 
 {{fbdoc item="see"}}
+	- ##[[KeyPgGetxpad|Getxpad]]##
 	- ##[[KeyPgScreengraphics|Screen (Graphics)]]##
 	- ##[[KeyPgSetmouse|Setmouse]]##
 	- ##[[KeyPgGetmouse|Getmouse]]##

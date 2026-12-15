@@ -2,6 +2,7 @@
 '' -----------------------------------------
 ''
 '' File: runtime/rtl-string.bas
+'' Ownership: Constant folding frees its temporary wide text after interning the result.
 ''
 '' Purpose:
 ''
@@ -47,8 +48,9 @@
 #include once "core/fbint.bi"
 #include once "ast/ast.bi"
 #include once "runtime/rtl.bi"
+#include once "support/utf8.bi"
 
-	dim shared as FB_RTL_PROCDEF funcdata( 0 to ... ) = _
+	dim shared as const FB_RTL_PROCDEF funcdata( 0 to ... ) = _
 	{ _
 		/' function fb_StrInit( byref dst as any, byval dst_len as const integer, _
 				byref src as const any, byval src_len as const integer, _
@@ -2305,7 +2307,7 @@ function rtlStrConcat _
 	dim as longint str1len = any, str2len = any
 	dim as FBSYMBOL ptr tmp = any
 
-	function = NULL
+	if( (str1 = NULL) orelse (str2 = NULL) ) then return NULL
 
 	proc = astNewCALL( iif( (astGetDataType( str1 ) = FB_DATATYPE_USTRING) or _
 	                       (astGetDataType( str2 ) = FB_DATATYPE_USTRING), _
@@ -2318,7 +2320,7 @@ function rtlStrConcat _
 		astNewLINK( astBuildTempVarClear( tmp ), _
 			astNewVAR( tmp ), _
 			AST_LINK_RETURN_RIGHT ) ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' always calc len before pushing the param
@@ -2327,25 +2329,25 @@ function rtlStrConcat _
 
 	'' byref str1 as any
 	if( astNewARG( proc, str1, sdtype1 ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' byval str1_len as integer
 	if( astNewARG( proc, astNewCONSTi( str1len ) ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' byref str2 as any
 	if( astNewARG( proc, str2, sdtype2 ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' byval str2_len as integer
 	if( astNewARG( proc, astNewCONSTi( str2len ) ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
-	function = proc
+	return proc
 end function
 
 '':::::
@@ -2433,7 +2435,7 @@ function rtlWstrConcat _
 
 	dim as ASTNODE ptr proc = any
 
-	function = NULL
+	if( (str1 = NULL) orelse (str2 = NULL) ) then return NULL
 
 	'' both not wstrings?
 	if( typeGetDtAndPtrOnly( sdtype1 ) <> typeGetDtAndPtrOnly( sdtype2 ) ) then
@@ -2452,15 +2454,15 @@ function rtlWstrConcat _
 
 	'' byval str1 as wstring ptr
 	if( astNewARG( proc, str1 ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' byval str2 as wstring ptr
 	if( astNewARG( proc, str2 ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
-	function = proc
+	return proc
 
 end function
 
@@ -2469,14 +2471,14 @@ function rtlStrConcatAssign _
 	( _
 		byval dst as ASTNODE ptr, _
 		byval src as ASTNODE ptr, _
-		byval isConcatByref as integer = FALSE _
+		byval isConcatByref as integer _
 	) as ASTNODE ptr
 
 	dim as ASTNODE ptr proc = any
 	dim as integer ddtype = any, sdtype = any
 	dim as longint lgt = any
 
-	function = NULL
+	if( (dst = NULL) orelse (src = NULL) ) then return NULL
 
 	if( astGetDataType( dst ) = FB_DATATYPE_USTRING ) then
 		if( astGetDataType( src ) = FB_DATATYPE_WCHAR ) then src = rtlToUstr( src )
@@ -2494,12 +2496,12 @@ function rtlStrConcatAssign _
 
 	'' dst as any
 	if( astNewARG( proc, dst, ddtype ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' byval dstlen as integer
 	if( astNewARG( proc, astNewCONSTi( lgt ) ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' always calc len before pushing the param
@@ -2508,21 +2510,21 @@ function rtlStrConcatAssign _
 
 	'' src as any
 	if( astNewARG( proc, src, sdtype ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' byval srclen as integer
 	if( astNewARG( proc, astNewCONSTi( lgt ) ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' byval fillrem as integer
 	if( astNewARG( proc, astNewCONSTi( ddtype = FB_DATATYPE_FIXSTR ) ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	''
-	function = proc
+	return proc
 
 end function
 
@@ -2669,15 +2671,15 @@ function rtlStrAssign _
 	dim as integer ddtype = any, sdtype = any
 	dim as longint lgt = any
 
-	function = NULL
+	if( (dst = NULL) orelse (src = NULL) ) then return NULL
 
 	ddtype = astGetDataType( dst )
 	sdtype = astGetDataType( src )
 
-	if( ddtype = FB_DATATYPE_USTRING and sdtype = FB_DATATYPE_WCHAR ) then
+	if( ddtype = FB_DATATYPE_USTRING andalso sdtype = FB_DATATYPE_WCHAR ) then
 		src = rtlToUstr( src )
 		sdtype = FB_DATATYPE_USTRING
-	elseif( ddtype = FB_DATATYPE_WCHAR and sdtype = FB_DATATYPE_USTRING ) then
+	elseif( ddtype = FB_DATATYPE_WCHAR andalso sdtype = FB_DATATYPE_USTRING ) then
 		return rtlWstrAssign( dst, rtlToWstr( src, FALSE ), is_ini )
 	end if
 
@@ -2705,12 +2707,12 @@ function rtlStrAssign _
 
 	'' dst as any
 	if( astNewARG( proc, dst, astGetDataType( dst ) ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' byval dstlen as integer
 	if( astNewARG( proc, astNewCONSTi( lgt ) ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' always calc len before pushing the param
@@ -2718,24 +2720,24 @@ function rtlStrAssign _
 
 	'' src as const any
 	if( astNewARG( proc, src ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' byval srclen as integer
 	if( astNewARG( proc, astNewCONSTi( lgt ) ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' byval fillrem as integer
 	if( astNewARG( proc, astNewCONSTi( ddtype = FB_DATATYPE_FIXSTR ) ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' always discard result, even though actual rtlib returns a ptr to destination
 	'' it will never be used anywhere
 	astSetType( proc, FB_DATATYPE_VOID, NULL )
 
-	function = proc
+	return proc
 
 end function
 
@@ -2752,7 +2754,7 @@ function rtlWstrAssign _
 	dim as integer ddtype = any, sdtype = any
 	dim as longint lgt = any
 
-	function = NULL
+	if( (dst = NULL) orelse (src = NULL) ) then return NULL
 
 	ddtype = astGetDataType( dst )
 	sdtype = astGetDataType( src )
@@ -2762,8 +2764,8 @@ function rtlWstrAssign _
 	'' target C runtime to interpret those bytes through its process locale.
 	'' This matters on Windows 9x, whose CRT has no UTF-8 locale, and keeps
 	'' cross-compiled Windows programs independent of the target locale.
-	if( (env.clopt.target = FB_COMPTARGET_WIN32) and _
-	    (ddtype = FB_DATATYPE_WCHAR) and (sdtype = FB_DATATYPE_CHAR) ) then
+	if( (env.clopt.target = FB_COMPTARGET_WIN32) andalso _
+	    (ddtype = FB_DATATYPE_WCHAR) andalso (sdtype = FB_DATATYPE_CHAR) ) then
 		litsym = astGetStrLitSymbol( src )
 		if( litsym <> NULL ) then
 			if( (env.wcharconv <> FB_WCHARCONV_NEVER) and _
@@ -2771,7 +2773,7 @@ function rtlWstrAssign _
 		                                     symbGetStrLength( litsym ), TRUE ) ) then
 				folded = rtlToWstr( src, TRUE )
 				if( folded = NULL ) then
-					exit function
+					return NULL
 				end if
 
 				src = folded
@@ -2804,23 +2806,23 @@ function rtlWstrAssign _
 
 	'' byval dst as wstring ptr
 	if( astNewARG( proc, dst ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' byval dstlen as integer
 	if( astNewARG( proc, astNewCONSTi( lgt ) ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' byval src as wstring ptr
 	if( astNewARG( proc, src ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' The runtime returns DST, but an assignment has no BASIC result value.
 	astSetType( proc, FB_DATATYPE_VOID, NULL )
 
-	function = proc
+	return proc
 
 end function
 
@@ -2829,7 +2831,7 @@ function rtlStrDelete( byval expr as ASTNODE ptr ) as ASTNODE ptr
 	dim as ASTNODE ptr call_ = any
 	dim as integer dtype = any
 
-	function = NULL
+	if( expr = NULL ) then return NULL
 
 	dtype = astGetDataType( expr )
 
@@ -2854,10 +2856,10 @@ function rtlStrDelete( byval expr as ASTNODE ptr ) as ASTNODE ptr
 
 	'' byref str as string|wstring
 	if( astNewARG( call_, expr, dtype ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
-	function = call_
+	return call_
 end function
 
 '':::::
@@ -2893,7 +2895,7 @@ function rtlStrAllocTempDesc _
 	dim as longint lgt = any
 	dim as FBSYMBOL ptr litsym = any
 
-	function = NULL
+	if( strexpr = NULL ) then return NULL
 
 	''
 	dtype = astGetDataType( strexpr )
@@ -2911,7 +2913,7 @@ function rtlStrAllocTempDesc _
 
 		'' byval str as zstring ptr
 		if( astNewARG( proc, strexpr ) = NULL ) then
-			exit function
+			return NULL
 		end if
 
 		'' length is known at compile-time
@@ -2920,7 +2922,7 @@ function rtlStrAllocTempDesc _
 
 			'' byval len as integer
 			if( astNewARG( proc, astNewCONSTi( lgt ) ) = NULL ) then
-				exit function
+				return NULL
 			end if
 		end if
 
@@ -2932,21 +2934,21 @@ function rtlStrAllocTempDesc _
 
 		'' str as any
 		if( astNewARG( proc, strexpr ) = NULL ) then
-			exit function
+			return NULL
 		end if
 
 		'' byval strlen as integer
 		if( astNewARG( proc, astNewCONSTi( lgt ) ) = NULL ) then
-			exit function
+			return NULL
 		end if
 
 	case else
 		 '' This helper only constructs descriptors for raw string storage.
-		exit function
+		return NULL
 	end select
 
 	''
-	function = proc
+	return proc
 
 end function
 
@@ -3024,7 +3026,7 @@ function rtlToStr _
 	dim as FBSYMBOL ptr f = any, litsym = any
 	dim as integer dtype = any
 
-	function = NULL
+	if( expr = NULL ) then return NULL
 
 	dtype = astGetDatatype( expr )
 
@@ -3121,42 +3123,17 @@ function rtlToStr _
 
 	''
 	if( astNewARG( proc, expr ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
-	function = proc
+	return proc
 
 end function
 
 '':::::
-private sub hAppendTargetWstrChar _
-	( _
-		byval buffer as wstring ptr, _
-		byref internalchars as integer, _
-		byref textchars as integer, _
-		byval codepoint as ulong _
-	)
-
-	if( (codepoint < CHAR_SPACE) or (codepoint > 127ul) ) then
-		dim as string digits = oct( codepoint )
-
-		buffer[internalchars] = wchr( FB_INTSCAPECHAR )
-		internalchars += 1
-		buffer[internalchars] = wchr( len( digits ) )
-		internalchars += 1
-
-		for i as integer = 1 to len( digits )
-			buffer[internalchars] = wchr( asc( mid( digits, i, 1 ) ) )
-			internalchars += 1
-		next
-	else
-		buffer[internalchars] = wchr( codepoint )
-		internalchars += 1
-	end if
-
-	textchars += 1
-end sub
-
+'' The leading byte is also the fallback value. Escaped byte literals
+'' such as !"\255" reach this point as raw bytes after hUnescape().
+'' Only consume the rest of a sequence once every byte is validated.
 private function hDecodeUtf8Char _
 	( _
 		byval bytes as const ubyte ptr, _
@@ -3164,104 +3141,38 @@ private function hDecodeUtf8Char _
 		byref index as integer _
 	) as ulong
 
-	dim as ulong c = bytes[index]
-	dim as ulong codepoint = any
-	const UTF8_ASCII_MAX = &h7Ful
-	const UTF8_CONTINUATION_BYTE_OFFSET = 1
-	const UTF8_CONTINUATION_BYTE_MASK = &hC0u
-	const UTF8_CONTINUATION_BYTE_VALUE = &h80u
-	const UTF8_CONTINUATION_PAYLOAD_MASK = &h3Fu
-	const UTF8_CONTINUATION_PAYLOAD_BITS = 6
-	const UTF8_2BYTE_SEQUENCE_LENGTH = 2
-	const UTF8_3BYTE_SEQUENCE_LENGTH = 3
-	const UTF8_4BYTE_SEQUENCE_LENGTH = 4
-	const UTF8_3BYTE_LEAD_PAYLOAD_BITS = UTF8_CONTINUATION_PAYLOAD_BITS * 2
-	const UTF8_4BYTE_LEAD_PAYLOAD_BITS = UTF8_CONTINUATION_PAYLOAD_BITS * 3
-	const UTF8_2BYTE_LEAD_MIN = &hC2ul
-	const UTF8_2BYTE_LEAD_MAX = &hDFul
-	const UTF8_2BYTE_LEAD_PAYLOAD_MASK = &h1Ful
-	const UTF8_3BYTE_LEAD_MIN = &hE0ul
-	const UTF8_3BYTE_LEAD_MAX = &hEFul
-	const UTF8_3BYTE_LEAD_PAYLOAD_MASK = &h0Ful
-	const UTF8_3BYTE_MIN_CODEPOINT = &h800ul
-	const UTF16_SURROGATE_MIN = &hD800ul
-	const UTF16_SURROGATE_MAX = &hDFFFul
-	const UTF8_4BYTE_LEAD_MIN = &hF0ul
-	const UTF8_4BYTE_LEAD_MAX = &hF4ul
-	const UTF8_4BYTE_LEAD_PAYLOAD_MASK = &h07ul
-	const UTF8_4BYTE_MIN_CODEPOINT = &h10000ul
-	const UNICODE_MAX_CODEPOINT = &h10FFFFul
+	const PAYLOAD_MASK = &h3Ful
+	const PAYLOAD_BITS = 6
 
-	if( c < UTF8_ASCII_MAX + 1 ) then
-		index += 1
-		return c
-	end if
-
-	if( (c >= UTF8_2BYTE_LEAD_MIN) and (c <= UTF8_2BYTE_LEAD_MAX) and _
-	    ((index + UTF8_CONTINUATION_BYTE_OFFSET) < textlen) and _
-	    ((bytes[index + UTF8_CONTINUATION_BYTE_OFFSET] and UTF8_CONTINUATION_BYTE_MASK) = UTF8_CONTINUATION_BYTE_VALUE) ) then
-		codepoint = ((c and UTF8_2BYTE_LEAD_PAYLOAD_MASK) shl UTF8_CONTINUATION_PAYLOAD_BITS) or _
-		            (bytes[index + UTF8_CONTINUATION_BYTE_OFFSET] and UTF8_CONTINUATION_PAYLOAD_MASK)
-		index += UTF8_2BYTE_SEQUENCE_LENGTH
-		function = codepoint
-		exit function
-	end if
-
-	if( (c >= UTF8_3BYTE_LEAD_MIN) and (c <= UTF8_3BYTE_LEAD_MAX) and _
-	    ((index + UTF8_2BYTE_SEQUENCE_LENGTH) < textlen) and _
-	    ((bytes[index + UTF8_CONTINUATION_BYTE_OFFSET] and UTF8_CONTINUATION_BYTE_MASK) = UTF8_CONTINUATION_BYTE_VALUE) and _
-	    ((bytes[index + UTF8_2BYTE_SEQUENCE_LENGTH] and UTF8_CONTINUATION_BYTE_MASK) = UTF8_CONTINUATION_BYTE_VALUE) ) then
-		codepoint = ((c and UTF8_3BYTE_LEAD_PAYLOAD_MASK) shl UTF8_3BYTE_LEAD_PAYLOAD_BITS) or _
-		            ((bytes[index + UTF8_CONTINUATION_BYTE_OFFSET] and UTF8_CONTINUATION_PAYLOAD_MASK) shl UTF8_CONTINUATION_PAYLOAD_BITS) or _
-		            (bytes[index + UTF8_2BYTE_SEQUENCE_LENGTH] and UTF8_CONTINUATION_PAYLOAD_MASK)
-
-		if( (codepoint >= UTF8_3BYTE_MIN_CODEPOINT) and _
-		    ((codepoint < UTF16_SURROGATE_MIN) or (codepoint > UTF16_SURROGATE_MAX)) ) then
-			index += UTF8_3BYTE_SEQUENCE_LENGTH
-			function = codepoint
-			exit function
-		end if
-	end if
-
-	if( (c >= UTF8_4BYTE_LEAD_MIN) and (c <= UTF8_4BYTE_LEAD_MAX) and _
-	    ((index + UTF8_3BYTE_SEQUENCE_LENGTH) < textlen) and _
-	    ((bytes[index + UTF8_CONTINUATION_BYTE_OFFSET] and UTF8_CONTINUATION_BYTE_MASK) = UTF8_CONTINUATION_BYTE_VALUE) and _
-	    ((bytes[index + UTF8_2BYTE_SEQUENCE_LENGTH] and UTF8_CONTINUATION_BYTE_MASK) = UTF8_CONTINUATION_BYTE_VALUE) and _
-	    ((bytes[index + UTF8_3BYTE_SEQUENCE_LENGTH] and UTF8_CONTINUATION_BYTE_MASK) = UTF8_CONTINUATION_BYTE_VALUE) ) then
-		codepoint = ((c and UTF8_4BYTE_LEAD_PAYLOAD_MASK) shl UTF8_4BYTE_LEAD_PAYLOAD_BITS) or _
-		            ((bytes[index + UTF8_CONTINUATION_BYTE_OFFSET] and UTF8_CONTINUATION_PAYLOAD_MASK) shl UTF8_3BYTE_LEAD_PAYLOAD_BITS) or _
-		            ((bytes[index + UTF8_2BYTE_SEQUENCE_LENGTH] and UTF8_CONTINUATION_PAYLOAD_MASK) shl UTF8_CONTINUATION_PAYLOAD_BITS) or _
-		            (bytes[index + UTF8_3BYTE_SEQUENCE_LENGTH] and UTF8_CONTINUATION_PAYLOAD_MASK)
-
-		if( (codepoint >= UTF8_4BYTE_MIN_CODEPOINT) and (codepoint <= UNICODE_MAX_CODEPOINT) ) then
-			index += UTF8_4BYTE_SEQUENCE_LENGTH
-			function = codepoint
-			exit function
-		end if
-	end if
-
-	'' Escaped byte literals such as !"\255" reach here as raw bytes after
-	'' hUnescape().  Preserve such bytes while still decoding valid UTF-8.
+	if( (bytes = NULL) orelse (index < 0) orelse (index >= textlen) ) then return 0
+	dim as ulong lead = bytes[index]
 	index += 1
-	function = c
-end function
 
-'':::::
-private function hDosStrLitHasNonAscii _
-	( _
-		byval litsym as FBSYMBOL ptr _
-	) as integer
+	dim as integer trailing = fbUtf8TrailingBytes( lead )
+	if( (trailing <= 0) orelse (trailing > textlen - index) ) then return lead
 
-	dim as const ubyte ptr text = cptr( const ubyte ptr, symbGetVarLitText( litsym ) )
-	dim as integer textlen = len( *text )
-
-	for i as integer = 0 to textlen - 1
-		if( text[i] > &h7F ) then
-			return TRUE
-		end if
+	'' Each additional continuation takes one more bit from the lead
+	'' byte's payload, leaving five, four or three bits respectively.
+	dim as ulong codepoint = lead and (PAYLOAD_MASK shr trailing)
+	for offset as integer = 0 to trailing - 1
+		dim as ulong b = bytes[index + offset]
+		if( fbUtf8ValidContinuation( lead, b, offset = 0 ) = FALSE ) then return lead
+		codepoint = (codepoint shl PAYLOAD_BITS) or (b and PAYLOAD_MASK)
 	next
 
-	function = FALSE
+	index += trailing
+	return codepoint
+end function
+
+private function hDosStrLitHasNonAscii( byval litsym as FBSYMBOL ptr ) as integer
+	if( litsym = NULL ) then return FALSE
+	dim as const zstring ptr text = symbGetVarLitText( litsym )
+	if( text = NULL ) then return FALSE
+	'' Keep the string type here. LEN(*byteptr) is the size of one byte.
+	for i as integer = 0 to len( *text ) - 1
+		if( (*text)[i] > FB_UTF8_ASCII_MAX ) then return TRUE
+	next
+	return FALSE
 end function
 
 private function hAllocTargetWstrConstFromStrLit _
@@ -3269,34 +3180,47 @@ private function hAllocTargetWstrConstFromStrLit _
 		byval litsym as FBSYMBOL ptr _
 	) as FBSYMBOL ptr
 
-	dim as zstring ptr text = any
-	dim as integer textlen = any
-	dim as wstring ptr wtext = any
-	dim as integer i, internalchars, textchars
-
-	if( (env.clopt.target <> FB_COMPTARGET_XBOX) and _
+	if( litsym = NULL ) then return NULL
+	var literal = symbGetVarLitText( litsym )
+	if( literal = NULL ) then return NULL
+	if( (env.clopt.target <> FB_COMPTARGET_XBOX) andalso _
 	    (env.clopt.target <> FB_COMPTARGET_WINCE) ) then
-		return symbAllocWstrConst( wstr( *symbGetVarLitText( litsym ) ), _
-		                           symbGetStrLength( litsym ) )
+		return symbAllocWstrConst( wstr( *literal ), symbGetStrLength( litsym ) )
 	end if
 
-	text = hUnescape( symbGetVarLitText( litsym ), textlen )
-	wtext = callocate( (textlen * 12) + 1, sizeof( wstring ) )
-	if( wtext = NULL ) then
-		return NULL
-	end if
-
-	i = 0
-	internalchars = 0
-	textchars = 0
+	dim as integer textlen
+	var text = hUnescape( literal, textlen )
+	if( (text = NULL) andalso (textlen > 0) ) then return NULL
+	'' A single byte needs at most a marker, digit count and three
+	'' octal digits. Even a seven-digit codepoint fits in the allowance
+	'' for the two or more source bytes needed to encode it.
+	const MAX_UNITS_PER_BYTE = 5
+	var capacity = xcheckedAdd( xcheckedMultiply( textlen, MAX_UNITS_PER_BYTE ), 1 )
+	dim as wstring ptr wtext = xallocate( xcheckedMultiply( capacity, sizeof( wstring ) ) )
+	dim as integer i, internalchars, textchars
 	while( i < textlen )
-		hAppendTargetWstrChar( wtext, internalchars, textchars, _
-		                       hDecodeUtf8Char( cptr( const ubyte ptr, text ), textlen, i ) )
+		var codepoint = hDecodeUtf8Char( cptr( const ubyte ptr, text ), textlen, i )
+		if( (codepoint < CHAR_SPACE) orelse (codepoint > FB_UTF8_ASCII_MAX) ) then
+			var digits = oct( codepoint )
+			wtext[internalchars] = wchr( FB_INTSCAPECHAR )
+			internalchars += 1
+			wtext[internalchars] = wchr( len( digits ) )
+			internalchars += 1
+			for j as integer = 0 to len( digits ) - 1
+				wtext[internalchars] = wchr( digits[j] )
+				internalchars += 1
+			next
+		else
+			wtext[internalchars] = wchr( codepoint )
+			internalchars += 1
+		end if
+		textchars += 1
 	wend
 	wtext[internalchars] = 0
 
-	function = symbAllocWstrConst( wtext, textchars )
+	var result = symbAllocWstrConst( wtext, textchars )
 	deallocate( wtext )
+	return result
 end function
 
 '':::::
@@ -3310,7 +3234,7 @@ function rtlToWstr _
 	dim as FBSYMBOL ptr f = any, litsym = any
 	dim as integer dtype
 
-	function = NULL
+	if( expr = NULL ) then return NULL
 
 	dtype = astGetDataType( expr )
 	if( dtype = FB_DATATYPE_USTRING ) then
@@ -3323,7 +3247,7 @@ function rtlToWstr _
 	'' DJGPP represents WSTRING as bytes. Keep raw non-ASCII source bytes in a
 	'' narrow literal symbol so AST users retain the target WSTRING type while
 	'' the emitter writes the same byte sequence as the native DOS compiler.
-	if( (env.clopt.target = FB_COMPTARGET_DOS) and _
+	if( (env.clopt.target = FB_COMPTARGET_DOS) andalso _
 	    (dtype = FB_DATATYPE_CHAR) ) then
 		litsym = astGetStrLitSymbol( expr )
 		if( (litsym <> NULL) andalso hDosStrLitHasNonAscii( litsym ) ) then
@@ -3350,7 +3274,7 @@ function rtlToWstr _
 				if( env.wcharconv <> FB_WCHARCONV_NEVER ) then
 					litsym = hAllocTargetWstrConstFromStrLit( litsym )
 					if( litsym = NULL ) then
-						exit function
+						return NULL
 					end if
 					return astNewVAR( litsym )
 				end if
@@ -3417,10 +3341,10 @@ function rtlToWstr _
 
 	''
 	if( astNewARG( proc, expr ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
-	function = proc
+	return proc
 
 end function
 
@@ -3432,15 +3356,16 @@ function rtlStrToVal _
 	) as ASTNODE ptr
 
 	dim as ASTNODE ptr proc = any
-	dim as FBSYMBOL ptr f = any, s = any
+	dim as FBSYMBOL ptr f = any
 	dim as FB_CALL_ARG arg = any
 	dim as FB_ERRMSG err_num = any
 
-	function = NULL
+	if( expr = NULL ) then return NULL
 
 	'' Convert pointer to uinteger
 	if( typeIsPtr( to_dtype ) ) then
 		expr = astNewCONV( FB_DATATYPE_UINT, NULL, expr )
+		if( expr = NULL ) then return NULL
 	end if
 
 	select case as const typeGet( to_dtype )
@@ -3467,7 +3392,7 @@ function rtlStrToVal _
 			f = PROCLOOKUP( STR2UINT )
 		case else
 			'' Unsupported integer widths have no string-conversion overload.
-			exit function
+			return NULL
 		end select
 
 	'' UDT's, classes: try cast(to_dtype) op overloading
@@ -3476,7 +3401,7 @@ function rtlStrToVal _
 
 	case else
 		'' anything else..
-		exit function
+		return NULL
 	end select
 
 	'' resolve zstring or wstring
@@ -3485,17 +3410,17 @@ function rtlStrToVal _
 	arg.next = NULL
 	f = symbFindClosestOvlProc( f, 1, @arg, @err_num )
 	if( f = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	proc = astNewCALL( f )
 
 	''
 	if( astNewARG( proc, expr ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
-	function = astNewCONV( to_dtype, NULL, proc )
+	return astNewCONV( to_dtype, NULL, proc )
 
 end function
 
@@ -3616,7 +3541,7 @@ function rtlStrLRSet _
 	dim as integer dst_uses_len = any, src_uses_len = any
 	dim as longint dst_size = any
 
-	function = FALSE
+	if( (dstexpr = NULL) orelse (srcexpr = NULL) ) then return FALSE
 
 	ddtype = astGetDataType( dstexpr )
 	sdtype = astGetDataType( srcexpr )
@@ -3645,19 +3570,19 @@ function rtlStrLRSet _
 		end if
 
 		if( astNewARG( proc, dstexpr ) = NULL ) then
-			exit function
+			return FALSE
 		end if
 
 		if( astNewARG( proc, dst_size_expr ) = NULL ) then
-			exit function
+			return FALSE
 		end if
 
 		if( astNewARG( proc, srcexpr ) = NULL ) then
-			exit function
+			return FALSE
 		end if
 
 		if( astNewARG( proc, src_size_expr ) = NULL ) then
-			exit function
+			return FALSE
 		end if
 
 		astAdd( astNewLINK( prelude, proc, AST_LINK_RETURN_NONE ) )
@@ -3684,7 +3609,7 @@ function rtlStrLRSet _
 
 	'' dst as string | dst as any
 	if( astNewARG( proc, dstexpr ) = NULL ) then
-		exit function
+		return FALSE
 	end if
 
 	if( ddtype = FB_DATATYPE_FIXSTR ) then
@@ -3693,19 +3618,19 @@ function rtlStrLRSet _
 
 		'' byval dst_size as integer
 		if( astNewARG( proc, astNewCONSTi( dst_size ) ) = NULL ) then
-			exit function
+			return FALSE
 		end if
 	end if
 
 	'' src as string
 	if( astNewARG( proc, srcexpr ) = NULL ) then
-		exit function
+		return FALSE
 	end if
 
 	''
 	astAdd( proc )
 
-	function = TRUE
+	return TRUE
 
 end function
 
@@ -3720,7 +3645,7 @@ function rtlStrFill _
 	dim as ASTNODE ptr proc = any
 	dim as FBSYMBOL ptr f = any
 
-	function = NULL
+	if( (expr1 = NULL) orelse (expr2 = NULL) ) then return NULL
 
 	select case astGetDataType( expr2 )
 	case FB_DATATYPE_WCHAR
@@ -3737,14 +3662,14 @@ function rtlStrFill _
 
 	''
 	if( astNewARG( proc, expr1 ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	if( astNewARG( proc, expr2 ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
-	function = proc
+	return proc
 
 end function
 
@@ -3758,7 +3683,7 @@ function rtlWstrFill _
 	dim as ASTNODE ptr proc = any
 	dim as FBSYMBOL ptr f = any
 
-	function = NULL
+	if( (expr1 = NULL) orelse (expr2 = NULL) ) then return NULL
 
 	if( astGetDataType( expr2 ) = FB_DATATYPE_WCHAR ) then
 		f = PROCLOOKUP( WSTRFILL2 )
@@ -3770,14 +3695,14 @@ function rtlWstrFill _
 
 	''
 	if( astNewARG( proc, expr1 ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	if( astNewARG( proc, expr2 ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
-	function = proc
+	return proc
 
 end function
 
@@ -3785,7 +3710,7 @@ function rtlStrLen( byval expr as ASTNODE ptr ) as ASTNODE ptr
 	dim as ASTNODE ptr proc = any
 	dim as longint length = any
 
-	function = NULL
+	if( expr = NULL ) then return NULL
 
 	proc = astNewCALL( iif( astGetDataType( expr ) = FB_DATATYPE_USTRING, _
 	                       PROCLOOKUP( USTRLEN ), PROCLOOKUP( STRLEN ) ) )
@@ -3795,15 +3720,15 @@ function rtlStrLen( byval expr as ASTNODE ptr ) as ASTNODE ptr
 
 	'' str as any
 	if( astNewARG( proc, expr, FB_DATATYPE_STRING ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' byval strlen as integer
 	if( astNewARG( proc, astNewCONSTi( length ) ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
-	function = proc
+	return proc
 end function
 
 function rtlWstrLen( byval expr as ASTNODE ptr ) as ASTNODE ptr
@@ -3942,7 +3867,7 @@ function rtlStrInstr _
 	end if
 
 	dtype = astGetDataType( nd_text )
-	if( dtype = FB_DATATYPE_USTRING and nd_pattern <> NULL ) then nd_pattern = rtlToUstr( nd_pattern )
+	if( (dtype = FB_DATATYPE_USTRING) andalso (nd_pattern <> NULL) ) then nd_pattern = rtlToUstr( nd_pattern )
 
 
 	''
@@ -4002,7 +3927,7 @@ function rtlStrInstrRev _
 	end if
 
 	dtype = astGetDataType( nd_text )
-	if( dtype = FB_DATATYPE_USTRING and nd_pattern <> NULL ) then nd_pattern = rtlToUstr( nd_pattern )
+	if( (dtype = FB_DATATYPE_USTRING) andalso (nd_pattern <> NULL) ) then nd_pattern = rtlToUstr( nd_pattern )
 
 
 	''
@@ -4061,7 +3986,7 @@ function rtlStrTrim _
 	end if
 
 	dtype = astGetDataType( nd_text )
-	if( dtype = FB_DATATYPE_USTRING and nd_pattern <> NULL ) then nd_pattern = rtlToUstr( nd_pattern )
+	if( (dtype = FB_DATATYPE_USTRING) andalso (nd_pattern <> NULL) ) then nd_pattern = rtlToUstr( nd_pattern )
 
 
 	''
@@ -4094,7 +4019,7 @@ function rtlStrTrim _
 		exit function
 	end if
 
-	if( nd_pattern<>NULL or is_any ) then
+	if( (nd_pattern <> NULL) orelse is_any ) then
 		if( astNewARG( proc, nd_pattern ) = NULL ) then
 			exit function
 		end if
@@ -4124,7 +4049,7 @@ function rtlStrRTrim _
 	end if
 
 	dtype = astGetDataType( nd_text )
-	if( dtype = FB_DATATYPE_USTRING and nd_pattern <> NULL ) then nd_pattern = rtlToUstr( nd_pattern )
+	if( (dtype = FB_DATATYPE_USTRING) andalso (nd_pattern <> NULL) ) then nd_pattern = rtlToUstr( nd_pattern )
 
 
 	''
@@ -4157,7 +4082,7 @@ function rtlStrRTrim _
 		exit function
 	end if
 
-	if( nd_pattern<>NULL or is_any ) then
+	if( (nd_pattern <> NULL) orelse is_any ) then
 		if( astNewARG( proc, nd_pattern ) = NULL ) then
 			exit function
 		end if
@@ -4187,7 +4112,7 @@ function rtlStrLTrim _
 	end if
 
 	dtype = astGetDataType( nd_text )
-	if( dtype = FB_DATATYPE_USTRING and nd_pattern <> NULL ) then nd_pattern = rtlToUstr( nd_pattern )
+	if( (dtype = FB_DATATYPE_USTRING) andalso (nd_pattern <> NULL) ) then nd_pattern = rtlToUstr( nd_pattern )
 
 
 	''
@@ -4220,7 +4145,7 @@ function rtlStrLTrim _
 		exit function
 	end if
 
-	if( nd_pattern<>NULL or is_any ) then
+	if( (nd_pattern <> NULL) orelse is_any ) then
 		if( astNewARG( proc, nd_pattern ) = NULL ) then
 			exit function
 		end if
@@ -4244,7 +4169,7 @@ private function hEvalAscCase _
 	dim as integer reallength = any, internallength = any
 	dim as integer char = any, chara = any, charz = any, chardiff = any
 
-	function = NULL
+	if( literal = NULL ) then return NULL
 
 	'' Convert to lower case?
 	if( is_lcase ) then
@@ -4259,25 +4184,27 @@ private function hEvalAscCase _
 
 	if( symbGetType( literal ) = FB_DATATYPE_WCHAR ) then
 		w = symbGetVarLitTextW( literal )
+		if( w = NULL ) then return NULL
 		internallength = len( *w )
 		w = hUnescapeW( w )
 		reallength = symbGetWstrLength( literal )
 
-		if( internallength <> reallength ) then
-			exit function
+		if( (w = NULL) orelse (internallength <> reallength) ) then
+			return NULL
 		end if
 
 		for i as integer = 0 to reallength - 1
 			char = (*w)[i]
-			if( (char >= chara) and (char <= charz) ) then
+			if( (char >= chara) andalso (char <= charz) ) then
 				char += chardiff
+				(*w)[i] = cubyte( char )
 			end if
-			(*w)[i] = char
 		next
 
-		function = symbAllocWstrConst( w, reallength )
+		return symbAllocWstrConst( w, reallength )
 	else
 		z = symbGetVarLitText( literal )
+		if( z = NULL ) then return NULL
 		internallength = len( *z )
 		z = hUnescape( z )
 		reallength = symbGetStrLength( literal )
@@ -4286,19 +4213,19 @@ private function hEvalAscCase _
 		'' path. This constant-folding shortcut must preserve the escaped
 		'' representation, for example !"\&h41", rather than rebuilding it
 		'' after changing the unescaped text.
-		if( internallength <> reallength ) then
-			exit function
+		if( (z = NULL) orelse (internallength <> reallength) ) then
+			return NULL
 		end if
 
 		for i as integer = 0 to reallength - 1
 			char = (*z)[i]
-			if( (char >= chara) and (char <= charz) ) then
+			if( (char >= chara) andalso (char <= charz) ) then
 				char += chardiff
+				(*z)[i] = cubyte( char )
 			end if
-			(*z)[i] = char
 		next
 
-		function = symbAllocStrConst( z, reallength )
+		return symbAllocStrConst( z, reallength )
 	end if
 end function
 
@@ -4312,7 +4239,9 @@ function rtlStrCase _
 	dim as ASTNODE ptr proc = any
 	dim as FBSYMBOL ptr f = any, literal = any
 
-	'' Evalute ASCII-only Lcase/Ucase at compile-time if possible.
+	if( expr = NULL ) then return NULL
+
+	'' Evaluate ASCII-only Lcase/Ucase at compile-time if possible.
 
 	'' Mode given?
 	if( mode ) then
@@ -4353,15 +4282,15 @@ function rtlStrCase _
 	proc = astNewCALL( f )
 
 	if( astNewARG( proc, expr ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	'' mode can be NULL, in which case the param's default arg will be used
 	if( astNewARG( proc, mode ) = NULL ) then
-		exit function
+		return NULL
 	end if
 
-	function = proc
+	return proc
 end function
 
 '':::::
@@ -4371,7 +4300,7 @@ function rtlStrSwap _
 		byval str2 as ASTNODE ptr _
 	) as integer
 
-	function = FALSE
+	if( (str1 = NULL) orelse (str2 = NULL) ) then return FALSE
 
 	dim as ASTNODE ptr before1 = NULL, before2 = NULL
 	var after1 = rtlUStrPrepareWrite( str1, before1 )
@@ -4388,38 +4317,38 @@ function rtlStrSwap _
 
 	'' byref str1 as any
 	if( astNewARG( proc, str1, FB_DATATYPE_STRING ) = NULL ) then
-		exit function
+		return FALSE
 	end if
 
 	'' byval len1 as integer
 	if( astNewARG( proc, astNewCONSTi( length1 ) ) = NULL ) then
-		exit function
+		return FALSE
 	end if
 
 	'' byval fillrem1 as integer = 1
 	if( astNewARG( proc, astNewCONSTi( (dtype1 = FB_DATATYPE_FIXSTR) ) ) = NULL ) then
-		exit function
+		return FALSE
 	end if
 
 	'' byref str2 as any
 	if( astNewARG( proc, str2, FB_DATATYPE_STRING ) = NULL ) then
-		exit function
+		return FALSE
 	end if
 
 	'' byval len2 as integer
 	if( astNewARG( proc, astNewCONSTi( length2 ) ) = NULL ) then
-		exit function
+		return FALSE
 	end if
 
 	'' byval fillrem2 as integer = 1
 	if( astNewARG( proc, astNewCONSTi( (dtype2 = FB_DATATYPE_FIXSTR) ) ) = NULL ) then
-		exit function
+		return FALSE
 	end if
 
 	proc = rtlUStrFinishWrite( before2, proc, after2 )
 	astAdd( rtlUStrFinishWrite( before1, proc, after1 ) )
 
-	function = TRUE
+	return TRUE
 end function
 
 '':::::
@@ -4429,7 +4358,7 @@ function rtlWstrSwap _
 		byval str2 as ASTNODE ptr _
 	) as integer
 
-	function = FALSE
+	if( (str1 = NULL) orelse (str2 = NULL) ) then return FALSE
 
 	var proc = astNewCALL( PROCLOOKUP( WSTRSWAP ) )
 
@@ -4438,12 +4367,12 @@ function rtlWstrSwap _
 
 	'' byval str1 as wstring ptr
 	if( astNewARG( proc, str1 ) = NULL ) then
-		exit function
+		return FALSE
 	end if
 
 	'' byval len1 as integer
 	if( astNewARG( proc, astNewCONSTi( length ) ) = NULL ) then
-		exit function
+		return FALSE
 	end if
 
 	'' always calc len before pushing the param
@@ -4451,17 +4380,17 @@ function rtlWstrSwap _
 
 	'' byval str2 as wstring ptr
 	if( astNewARG( proc, str2 ) = NULL ) then
-		exit function
+		return FALSE
 	end if
 
 	'' byval len2 as integer
 	if( astNewARG( proc, astNewCONSTi( length ) ) = NULL ) then
-		exit function
+		return FALSE
 	end if
 
 	astAdd( proc )
 
-	function = TRUE
+	return TRUE
 end function
 
 '' end of runtime/rtl-string.bas

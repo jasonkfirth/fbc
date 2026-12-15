@@ -1,5 +1,6 @@
 '' Project: FreeBASIC C backend continuation lowering
 '' File: backend/c/c-error-continuations.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Return ERROR continuations to their live C activation.
 '' Responsibilities: Own local token names, failure checkpoints and native handoff.
 '' This file intentionally does NOT infer cleanup for opaque or foreign frames.
@@ -72,7 +73,7 @@ private function hCResumeTreeThrows(byval body as ASTNODE ptr) as integer
 		value as ASTNODE ptr
 	end type
 	dim pending as TLIST
-	listInit(@pending, 32, sizeof(PENDINGNODE), LIST_FLAGS_CLEAR)
+	listInit(@pending, C_POOL_NODES, sizeof(PENDINGNODE), LIST_FLAGS_CLEAR)
 	dim found as integer = FALSE
 	while( body <> NULL andalso found = FALSE )
 		var first = cptr(PENDINGNODE ptr, listNewNode(@pending))
@@ -102,7 +103,7 @@ end function
 
 private sub hCResumeBegin(byval body as ASTNODE ptr)
 	hCResumeFinish()
-	listInit(@c_resume_targets, 16, sizeof(CRESUMETARGET), LIST_FLAGS_CLEAR)
+	listInit(@c_resume_targets, C_LOCAL_LIST_NODES, sizeof(CRESUMETARGET), LIST_FLAGS_CLEAR)
 	hashInit(@c_resume_names, 64, FALSE)
 	c_resume_ready = TRUE
 	c_resume_pending = FALSE
@@ -190,7 +191,7 @@ private sub hCResumeBeforeThrow(byref retry as const string, byref following as 
 	end if
 	c_resume_pending = TRUE
 	c_resume_local_checkpoint = len(c_resume_retry_label) > 0 andalso _
-		(astGetProc()->block.proc.ismain = FALSE or errorhelper)
+		((astGetProc()->block.proc.ismain = FALSE) or errorhelper)
 	if( c_resume_local_checkpoint ) then
 		if( errorplan = NULL orelse errorplan->heap = FALSE ) then
 			errReportEx(FB_ERRMSG_INTERNAL, "C resumable checkpoint without stable captures")
@@ -256,7 +257,7 @@ private sub hCResumeCloseBody()
 		'' retaining the dispatch block after all original prologue effects.
 		var header = @ctx.sections(2)
 		var previous_bytes = header->bufferlen
-		if( c_resume_declaration_offset = 0 or c_resume_declaration_offset > previous_bytes ) then
+		if( c_resume_declaration_offset = 0 orelse c_resume_declaration_offset > previous_bytes ) then
 			errReportEx(FB_ERRMSG_INTERNAL, "C resume declaration header boundary")
 			exit sub
 		end if

@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - startup and instance lifecycle observations
 '' File: tooling/semantic-startup.bas
+'' Module state counts registrations separately from generated startup
+'' procedures. Reset the counts together between translations.
 '' Purpose: Preserve actual startup/list order and generated instance relationships.
 '' Responsibilities: Copied identities, guard semantics, phases and bounded closure.
 '' This file intentionally does NOT contain: registration, sorting or destructor generation.
@@ -76,7 +78,7 @@ sub fbSemanticModelStartupRegistration( byval proc as FBSYMBOL ptr, byref kind a
 		ordinal = hNext(dtor_count)
 	end if
 	dim as longint identity = hNext(registration_count)
-	if( (identity = 0) or (ordinal = 0) ) then exit sub
+	if( (identity = 0) orelse (ordinal = 0) ) then exit sub
 	'' Source priorities are assigned after list append in parser-proc.bas.
 	'' Do not misrepresent that earlier zero as the final requested priority.
 	hProperty("startup-registration:" + fbSemanticModelNumber(identity), fbSemanticModelNumber(proc_id) + _
@@ -85,7 +87,7 @@ end sub
 
 sub fbSemanticModelStartupPriority( byval proc as FBSYMBOL ptr, byval priority as integer )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (priority < 0) or (priority > 65535) ) then
+	if( (priority < 0) orelse (priority > 65535) ) then
 		fbSemanticModelFailAt("startup priority is outside the native range")
 		exit sub
 	end if
@@ -104,7 +106,7 @@ end sub
 sub fbSemanticModelDeclarationOrder( byval sym as longint, byval owner as longint, byval groupid as longint, _
 	byval ordinal as integer, byval statement as longint, byval sourceid as longint )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	if( (sym <= 0) or (owner <= 0) or (groupid <= 0) or (ordinal <= 0) or (statement <= 0) or (sourceid <= 0) ) then
+	if( (sym <= 0) orelse (owner <= 0) orelse (groupid <= 0) orelse (ordinal <= 0) orelse (statement <= 0) orelse (sourceid <= 0) ) then
 		fbSemanticModelFailAt("declaration order has an unavailable native input")
 		exit sub
 	end if
@@ -135,9 +137,10 @@ function fbSemanticModelStaticInstance( byval sym as FBSYMBOL ptr, byval parent 
 		fbSemanticModelFailAt("static instance observation has another native path")
 		return 0
 	end if
-	dim as longint symbol_id = hSymbol(sym, FB_SYMBCLASS_VAR), parent_id = hSymbol(parent, FB_SYMBCLASS_PROC)
+	dim as longint symbol_id = hSymbol(sym, FB_SYMBCLASS_VAR)
+	dim as longint parent_id = hSymbol(parent, FB_SYMBCLASS_PROC)
 	dim as longint wrapper_id = hSymbol(wrapper, FB_SYMBCLASS_PROC, TRUE)
-	if( (symbol_id = 0) or (parent_id = 0) ) then return 0
+	if( (symbol_id = 0) orelse (parent_id = 0) ) then return 0
 	dim as longint identity = hNext(static_count)
 	if( identity = 0 ) then return 0
 	hProperty("static-instance:" + fbSemanticModelNumber(identity), fbSemanticModelNumber(symbol_id) + _
@@ -149,12 +152,13 @@ end function
 
 sub fbSemanticModelStaticGuard( byval identity as longint, byval flag as FBSYMBOL ptr, byval exit_label as FBSYMBOL ptr )
 	if( (identity = 0) or (fbSemanticModelFullEnabled( ) = FALSE) ) then exit sub
-	if( (identity < 0) or (identity > static_count) ) then
+	if( (identity < 0) orelse (identity > static_count) ) then
 		fbSemanticModelFailAt("static guard has no observed native path")
 		exit sub
 	end if
-	dim as longint flag_id = hSymbol(flag, FB_SYMBCLASS_VAR), label_id = hSymbol(exit_label, FB_SYMBCLASS_LABEL)
-	if( (flag_id = 0) or (label_id = 0) ) then exit sub
+	dim as longint flag_id = hSymbol(flag, FB_SYMBCLASS_VAR)
+	dim as longint label_id = hSymbol(exit_label, FB_SYMBCLASS_LABEL)
+	if( (flag_id = 0) orelse (label_id = 0) ) then exit sub
 	dim as longint ordinal = hNext(guard_count)
 	if( ordinal = 0 ) then exit sub
 	'' The actual guard branches around the path when nonzero, writes one
@@ -176,8 +180,8 @@ end sub
 sub fbSemanticModelGlobalInstanceAction( byval identity as longint, byval wrapper as FBSYMBOL ptr, _
 	byref kind as const string, byval ordinal as integer )
 	if( (identity = 0) or (fbSemanticModelFullEnabled( ) = FALSE) ) then exit sub
-	if( (identity < 0) or (identity > global_count) or (ordinal <= 0) or (ordinal > STARTUP_LIMIT) or _
-		((kind <> "initialize") and (kind <> "cleanup")) ) then
+	if( (identity < 0) orelse (identity > global_count) orelse (ordinal <= 0) orelse (ordinal > STARTUP_LIMIT) orelse _
+		((kind <> "initialize") andalso (kind <> "cleanup")) ) then
 		fbSemanticModelFailAt("global instance action has another identity or kind")
 		exit sub
 	end if
@@ -191,9 +195,10 @@ end sub
 
 sub fbSemanticModelStaticCleanupBody( byval sym as FBSYMBOL ptr, byval parent as FBSYMBOL ptr, byval wrapper as FBSYMBOL ptr )
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
-	dim as longint symbol_id = hSymbol(sym, FB_SYMBCLASS_VAR), parent_id = hSymbol(parent, FB_SYMBCLASS_PROC)
+	dim as longint symbol_id = hSymbol(sym, FB_SYMBCLASS_VAR)
+	dim as longint parent_id = hSymbol(parent, FB_SYMBCLASS_PROC)
 	dim as longint wrapper_id = hSymbol(wrapper, FB_SYMBCLASS_PROC)
-	if( (symbol_id = 0) or (parent_id = 0) or (wrapper_id = 0) ) then exit sub
+	if( (symbol_id = 0) orelse (parent_id = 0) orelse (wrapper_id = 0) ) then exit sub
 	dim as longint identity = hNext(static_body_count)
 	if( identity = 0 ) then exit sub
 	hProperty("static-cleanup-body:" + fbSemanticModelNumber(identity), _

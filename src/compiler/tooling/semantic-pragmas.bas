@@ -1,5 +1,7 @@
 '' Project: FreeBASIC compiler - pragma history
 '' File: tooling/semantic-pragmas.bas
+'' The module owns the observation stack. Popping a frame ends one pragma event
+'' without changing the preprocessor's stack.
 '' Purpose: Preserve actual pragma stack and option/callback decisions.
 '' Responsibilities: Bounded nested scopes, copied actions and terminal coverage.
 '' This file intentionally does NOT contain: pragma parsing or option setters.
@@ -40,7 +42,7 @@ private sub hProperty( byref key as const string, byref value as const string )
 end sub
 
 private sub hEvent( byref kind as const string, byref value as const string )
-	if( pragma_depth = 0 or pragma_events >= PRAGMA_EVENT_LIMIT ) then
+	if( pragma_depth = 0 orelse pragma_events >= PRAGMA_EVENT_LIMIT ) then
 		fbSemanticModelFailAt("pragma event has no scope or exceeds its bound")
 		exit sub
 	end if
@@ -64,7 +66,7 @@ function fbSemanticModelPragmaBegin( byref requested as const string ) as longin
 	pragma_frames(pragma_depth).option_index = -1
 	pragma_depth += 1
 	dim as LEX_LOCATION source = lex.ctx->head->source
-	if( fbSemanticModelMacroProvenanceEnabled( ) and source.macro_identity > 0 ) then
+	if( fbSemanticModelMacroProvenanceEnabled( ) andalso source.macro_identity > 0 ) then
 		macro_identity = source.macro_identity
 		macro_start = source.macro_start_unit
 		macro_valid = abs(source.macro_unit_valid <> FALSE)
@@ -81,10 +83,10 @@ end function
 
 sub fbSemanticModelPragmaSelect( byval option_index as integer, byval group as integer, byval option_code as integer, byval flags as integer, byref mode as const string, byref spelling as const string )
 	if( hEnabled( ) = FALSE ) then exit sub
-	if( pragma_depth = 0 or option_index < 0 or option_index > 6 or group < 0 or group > 3 or flags < 0 or flags > 31 ) then
+	if( pragma_depth = 0 orelse option_index < 0 orelse option_index > 6 orelse group < 0 orelse group > 3 orelse flags < 0 orelse flags > 31 ) then
 		fbSemanticModelFailAt("invalid native pragma selection"): exit sub
 	end if
-	if( pragma_frames(pragma_depth - 1).option_index <> -1 or (mode <> "set" and mode <> "push" and mode <> "pop") ) then
+	if( pragma_frames(pragma_depth - 1).option_index <> -1 orelse (mode <> "set" andalso mode <> "push" andalso mode <> "pop") ) then
 		fbSemanticModelFailAt("repeated or invalid pragma selection"): exit sub
 	end if
 	pragma_frames(pragma_depth - 1).option_index = option_index
@@ -105,7 +107,7 @@ end sub
 
 sub fbSemanticModelPragmaStack( byref kind as const string, byval option_index as integer, byval before as integer, byval after as integer, byval accepted as integer, byval value as longint )
 	if( hEnabled( ) = FALSE ) then exit sub
-	if( hSelected(option_index) = FALSE or before < 0 or before > FB_MAXPRAGMARECLEVEL or after < 0 or after > FB_MAXPRAGMARECLEVEL or (kind <> "push" and kind <> "pop") ) then
+	if( hSelected(option_index) = FALSE orelse before < 0 orelse before > FB_MAXPRAGMARECLEVEL orelse after < 0 orelse after > FB_MAXPRAGMARECLEVEL orelse (kind <> "push" andalso kind <> "pop") ) then
 		fbSemanticModelFailAt("invalid native pragma stack action"): exit sub
 	end if
 	hEvent(kind, fbSemanticModelNumber(option_index) + TABCHAR + fbSemanticModelNumber(before) + TABCHAR + _
@@ -122,16 +124,16 @@ end sub
 
 sub fbSemanticModelPragmaCallback( byval option_index as integer, byref kind as const string )
 	if( hEnabled( ) = FALSE ) then exit sub
-	if( hSelected(option_index) = FALSE or (kind <> "once" and kind <> "reserve") ) then fbSemanticModelFailAt("invalid native pragma callback"): exit sub
+	if( hSelected(option_index) = FALSE orelse (kind <> "once" andalso kind <> "reserve") ) then fbSemanticModelFailAt("invalid native pragma callback"): exit sub
 	hEvent("callback", fbSemanticModelNumber(option_index) + TABCHAR + kind)
 end sub
 
 sub fbSemanticModelPragmaReserve( byref role as const string, byval spelling as const zstring ptr, byval accepted as integer, byval sym as FBSYMBOL ptr )
 	if( hEnabled( ) = FALSE ) then exit sub
-	if( hSelected(3) = FALSE or spelling = NULL or (role <> "asm" and role <> "extern" and role <> "symbol") ) then fbSemanticModelFailAt("invalid pragma reservation"): exit sub
+	if( hSelected(3) = FALSE orelse spelling = NULL orelse (role <> "asm" andalso role <> "extern" andalso role <> "symbol") ) then fbSemanticModelFailAt("invalid pragma reservation"): exit sub
 	dim as longint symbol_id
 	if( sym <> NULL ) then
-		if( accepted = FALSE or role <> "symbol" or sym->class <> FB_SYMBCLASS_RESERVED ) then fbSemanticModelFailAt("pragma reservation has another symbol class"): exit sub
+		if( accepted = FALSE orelse role <> "symbol" orelse sym->class <> FB_SYMBCLASS_RESERVED ) then fbSemanticModelFailAt("pragma reservation has another symbol class"): exit sub
 		if( fbSemanticModelFullEnabled( ) ) then symbol_id = fbSemanticModelSymbolId(sym)
 	end if
 	hEvent("reserve", role + TABCHAR + fbSemanticModelEscape(*spelling) + TABCHAR + _

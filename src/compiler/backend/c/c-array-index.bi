@@ -1,5 +1,6 @@
 '' Project: FreeBASIC compiler - typed C array indexing
 '' File: backend/c/c-array-index.bi
+'' Private implementation include for ir-hlc.bas.
 '' Purpose: Recover physical element indices before integer address lowering.
 '' Responsibilities: Preserve one evaluation, native-width index wrapping and
 ''     declared element/member storage for fixed one-dimensional C arrays.
@@ -9,7 +10,7 @@ private function hCArrayIndexImmediate _
 	( byval n as EXPRNODE ptr, byref value as longint ) as integer
 
 	if( n = NULL ) then return FALSE
-	if( typeGetClass(n->dtype) <> FB_DATACLASS_INTEGER or typeIsPtr(n->dtype) ) then return FALSE
+	if( typeGetClass(n->dtype) <> FB_DATACLASS_INTEGER orelse typeIsPtr(n->dtype) ) then return FALSE
 	if( n->class = EXPRCLASS_IMM ) then
 		value = n->val.i
 		return TRUE
@@ -30,15 +31,15 @@ private function hCArrayUnscaledIndex _
 	( byval n as EXPRNODE ptr, byval element_size as longint ) as EXPRNODE ptr
 
 	'' The query borrows a node. It leaves the original tree intact on failure.
-	if( n = NULL ) then return NULL
-	if( typeGetClass(n->dtype) <> FB_DATACLASS_INTEGER or typeIsPtr(n->dtype) ) then return NULL
-	if( typeGetSize(n->dtype) <> env.pointersize ) then return NULL
-	if( element_size = 1 ) then return n
-	while( n->class = EXPRCLASS_CAST )
-		if( typeGetClass(n->l->dtype) <> FB_DATACLASS_INTEGER or typeIsPtr(n->l->dtype) ) then return NULL
-		if( typeGetSize(n->l->dtype) <> env.pointersize ) then return NULL
+	if( element_size <= 0 ) then return NULL
+	do
+		if( n = NULL ) then return NULL
+		if( typeIsPtr(n->dtype) orelse typeGetClass(n->dtype) <> FB_DATACLASS_INTEGER ) then return NULL
+		if( typeGetSize(n->dtype) <> env.pointersize ) then return NULL
+		if( element_size = 1 ) then return n
+		if( n->class <> EXPRCLASS_CAST ) then exit do
 		n = n->l
-	wend
+	loop
 	if( n->class <> EXPRCLASS_BOP ) then return NULL
 	dim as longint value
 	select case n->op
@@ -48,7 +49,7 @@ private function hCArrayUnscaledIndex _
 	case AST_OP_SHL
 		if( hCArrayIndexImmediate(n->r, value) ) then
 			'' Positive signed 64-bit element sizes cannot exceed 2^62 here.
-			if( value >= 0 andalso value <= 62 ) then
+			if( value >= 0 andalso value < (sizeof(longint) * 8 - 1) ) then
 				if( (1ull shl value) = culngint(element_size) ) then return n->l
 			end if
 		end if
@@ -57,7 +58,7 @@ private function hCArrayUnscaledIndex _
 end function
 
 private sub hCArrayFreeScale( byval n as EXPRNODE ptr, byval kept as EXPRNODE ptr )
-	if( n = NULL or n = kept ) then exit sub
+	if( n = NULL orelse n = kept ) then exit sub
 	hCArrayFreeScale(n->l, kept)
 	hCArrayFreeScale(n->r, kept)
 	exprFreeNode(n)
@@ -69,6 +70,7 @@ private function exprTryCArrayIndex _
 	  byval wantedsubtype as FBSYMBOL ptr, byval allow_onepast as integer = FALSE, _
 	  byval read_value as integer = FALSE ) as EXPRNODE ptr
 
+	if( sym = NULL ) then return NULL
 	if( symbIsVar(sym) = FALSE or symbIsCArray(sym) = FALSE ) then return NULL
 	if( symbGetArrayDimensions(sym) <> 1 or symbGetOfs(sym) <> 0 ) then return NULL
 	var dtype = symbGetFullType(sym)
@@ -99,9 +101,9 @@ private function exprTryCArrayIndex _
 	end if
 	if( byte_index = NULL ) then
 		var count = symbGetArrayElements(sym)
-		if( element_delta < 0 or element_delta > count ) then return NULL
+		if( element_delta < 0 orelse element_delta > count ) then return NULL
 		if( element_delta = count ) then
-			if( allow_onepast = FALSE or field_offset <> 0 ) then return NULL
+			if( allow_onepast = FALSE orelse field_offset <> 0 ) then return NULL
 		end if
 	end if
 	dim as string path
@@ -146,17 +148,26 @@ private function hCArrayStorageOrigin _
 	( byval storage as EXPRNODE ptr, byref offset as longint ) as EXPRNODE ptr
 
 	offset = 0
-	while( storage->class = EXPRCLASS_MEMBER )
-		'' A pointer member path addresses the pointee, not the pointer's array slot.
-		if( typeIsPtr(storage->l->dtype) ) then return NULL
-		offset += storage->r->val.i
-		storage = storage->l
+	while( storage <> NULL )
+		select case storage->class
+		case EXPRCLASS_INDEX
+			if( (storage->l = NULL) orelse (storage->r = NULL) ) then return NULL
+			return storage
+		case EXPRCLASS_MEMBER
+			'' A pointer member path addresses the pointee, not the array slot.
+			if( (storage->l = NULL) orelse typeIsPtr(storage->l->dtype) ) then return NULL
+			if( (storage->r = NULL) orelse (storage->r->class <> EXPRCLASS_IMM) ) then return NULL
+			offset = clngint(culngint(offset) + culngint(storage->r->val.i))
+			storage = storage->l
+		case else
+			return NULL
+		end select
 	wend
-	if( storage->class = EXPRCLASS_INDEX ) then return storage
 	return NULL
 end function
 
 private function exprNewCAddress( byval storage as EXPRNODE ptr ) as EXPRNODE ptr
+	if( storage = NULL ) then return NULL
 	if( hCMemberViewIsAggregate(storage) ) then
 		storage->member_view = C_MEMBER_VIEW_STORAGE
 		return exprNewUOP(AST_OP_ADDROF, storage)
@@ -184,8 +195,8 @@ private function hCFindRecordArray _
 
 	'' Only ordinary owned C record storage proves the array's alignment.
 	'' Packed, bitfield, pointer and nonzero-bound cases keep the byte path.
-	if( subtype = NULL or depth >= 64 or offset < 0 ) then return NULL
-	if( symbGetUdtHasBitfield(subtype) or symbGetUDTAlign(subtype) <> 0 ) then return NULL
+	if( subtype = NULL orelse depth >= C_ADDRESS_DEPTH orelse offset < 0 ) then return NULL
+	if( symbGetUdtHasBitfield(subtype) orelse symbGetUDTAlign(subtype) <> 0 ) then return NULL
 	if( offset >= symbGetSizeOf(subtype) ) then return NULL
 	var fld = symbUdtGetFirstField(subtype)
 	while( fld <> NULL )
@@ -203,7 +214,7 @@ private function hCFindRecordArray _
 					end select
 					var element_size = symbGetSizeOf(fld)
 					var alignment = typeCalcNaturalAlign(dtype, child)
-					if( element_size <= 0 or alignment <= 0 ) then return NULL
+					if( element_size <= 0 orelse alignment <= 0 ) then return NULL
 					if( symbGetOfs(fld) mod alignment <> 0 or element_size mod alignment <> 0 ) then return NULL
 					if( typeCalcNaturalAlign(FB_DATATYPE_STRUCT, subtype) < alignment ) then return NULL
 					if( hCArrayUnscaledIndex(byte_index, element_size) = NULL ) then return NULL
@@ -234,15 +245,16 @@ private function exprTryCRecordArrayIndex _
 	  byval offset as longint, byval wanted as integer, _
 	  byval wantedsubtype as FBSYMBOL ptr ) as EXPRNODE ptr
 
-	if( byte_index = NULL or base_expr->class <> EXPRCLASS_SYM ) then return NULL
+	if( (base_expr = NULL) orelse (byte_index = NULL) ) then return NULL
+	if( (base_expr->class <> EXPRCLASS_SYM) orelse (base_expr->sym = NULL) ) then return NULL
 	if( typeGetDtAndPtrOnly(base_expr->dtype) <> FB_DATATYPE_STRUCT ) then return NULL
 	if( typeIsConstAt(base_expr->dtype, 0) ) then return NULL
-	if( symbIsVar(base_expr->sym) = FALSE or symbIsExtern(base_expr->sym) ) then return NULL
+	if( symbIsVar(base_expr->sym) = FALSE orelse symbIsExtern(base_expr->sym) ) then return NULL
 	if( symbGetArrayDimensions(base_expr->sym) <> 0 ) then return NULL
 	'' A constant byte displacement may still be attached to the scaled
 	'' index. Borrow that scale only; the original tree is unchanged unless
 	'' the declared array, target representation and alignment all match.
-	if( typeIsPtr(byte_index->dtype) or typeGetClass(byte_index->dtype) <> FB_DATACLASS_INTEGER ) then return NULL
+	if( typeIsPtr(byte_index->dtype) orelse typeGetClass(byte_index->dtype) <> FB_DATACLASS_INTEGER ) then return NULL
 	if( typeGetSize(byte_index->dtype) <> env.pointersize ) then return NULL
 	var scale = byte_index
 	dim as longint correction
@@ -259,6 +271,7 @@ private function exprTryCRecordArrayIndex _
 		end if
 	end if
 
+	if( scale = NULL ) then return NULL
 	dim as string array_path, member_path
 	dim as longint element_delta, field_offset
 	dim as integer actualdtype
@@ -267,7 +280,7 @@ private function exprTryCRecordArrayIndex _
 		array_path, member_path, element_delta, field_offset, actualdtype, actualsubtype)
 	if( fld = NULL ) then return NULL
 	var index_expr = hCArrayUnscaledIndex(scale, symbGetSizeOf(fld))
-	assert(index_expr <> NULL)
+	if( index_expr = NULL ) then return NULL
 	'' The proof is complete before any owned node is transferred or freed.
 	hCArrayFreeScale(byte_index, index_expr)
 	byte_index = NULL
@@ -292,30 +305,34 @@ private function exprTryCRecordArrayIndex _
 	end if
 	return result
 end function
+'' Follow only pointer casts that preserve the pointee qualifier.
+'' Integer barriers and casts discarding const keep their diagnostic path.
+private function hCArrayPointerOrigin( byval n as EXPRNODE ptr ) as EXPRNODE ptr
+	while( n <> NULL )
+		if( n->class <> EXPRCLASS_CAST ) then return n
+		var child = n->l
+		if( child = NULL ) then return NULL
+		if( (typeIsPtr(n->dtype) = FALSE) orelse (typeIsPtr(child->dtype) = FALSE) ) then return NULL
+		if( typeIsConstAt(child->dtype, 1) andalso (typeIsConstAt(n->dtype, 1) = FALSE) ) then return NULL
+		n = child
+	wend
+	return NULL
+end function
+
 
 private function exprTryCRecordArrayAddress _
 	( byval dtype as integer, byval subtype as FBSYMBOL ptr, _
 	  byval value as EXPRNODE ptr ) as EXPRNODE ptr
 
-	'' Follow pointer conversions only. An integer barrier or a conversion
-	'' discarding const remains on its existing diagnostic path.
-	var address = value
-	while( address->class = EXPRCLASS_CAST )
-		if( typeIsPtr(address->dtype) = FALSE or typeIsPtr(address->l->dtype) = FALSE ) then return NULL
-		if( typeIsConstAt(address->l->dtype, 1) andalso typeIsConstAt(address->dtype, 1) = FALSE ) then return NULL
-		address = address->l
-	wend
-	if( address->class <> EXPRCLASS_BOP or address->op <> AST_OP_ADD ) then return NULL
-	if( typeIsPtr(address->l->dtype) = FALSE or typeIsPtr(address->r->dtype) ) then return NULL
+	var address = hCArrayPointerOrigin(value)
+	if( address = NULL ) then return NULL
+	if( address->class <> EXPRCLASS_BOP orelse address->op <> AST_OP_ADD ) then return NULL
+	if( (address->l = NULL) orelse (address->r = NULL) ) then return NULL
+	if( typeIsPtr(address->l->dtype) = FALSE orelse typeIsPtr(address->r->dtype) ) then return NULL
 	if( typeIsConstAt(address->dtype, 1) andalso typeIsConstAt(dtype, 1) = FALSE ) then return NULL
-	var origin = address->l
-	while( origin->class = EXPRCLASS_CAST )
-		if( typeIsPtr(origin->dtype) = FALSE or typeIsPtr(origin->l->dtype) = FALSE ) then return NULL
-		if( typeIsConstAt(origin->l->dtype, 1) andalso typeIsConstAt(origin->dtype, 1) = FALSE ) then return NULL
-		origin = origin->l
-	wend
-	if( origin->class <> EXPRCLASS_UOP or origin->op <> AST_OP_ADDROF ) then return NULL
-	if( origin->l->class <> EXPRCLASS_SYM ) then return NULL
+	var origin = hCArrayPointerOrigin(address->l)
+	if( origin = NULL ) then return NULL
+	if( origin->class <> EXPRCLASS_UOP orelse origin->op <> AST_OP_ADDROF ) then return NULL
 	var byte_index = address->r
 	var storage = exprTryCRecordArrayIndex(origin->l, byte_index, 0, typeDeref(dtype), subtype)
 	if( storage = NULL ) then return NULL

@@ -35,9 +35,14 @@ function astNewVAR _
 
 	dim as ASTNODE ptr n = any
 
-	assert( iif( sym, symbIsField( sym ) = FALSE, TRUE ) )
+	'' astCheckASSIGNToType builds a variable without storage. Only an
+	'' explicit type makes that possible, since there is no symbol to query.
+	if( sym <> NULL ) then
+		assert( symbIsField( sym ) = FALSE )
+	end if
 
 	if( dtype = FB_DATATYPE_INVALID ) then
+		if( sym = NULL ) then return NULL
 		select case( symbGetClass( sym ) )
 		case FB_SYMBCLASS_LABEL
 			dtype = FB_DATATYPE_VOID
@@ -52,7 +57,7 @@ function astNewVAR _
 		case else
 			dtype = symbGetFullType( sym )
 			subtype = symbGetSubtype( sym )
-			if( symbIsParamVarByRef( sym ) or symbIsImport( sym ) or symbIsRef( sym ) ) then
+			if( symbIsParamVarByRef( sym ) orelse symbIsImport( sym ) orelse symbIsRef( sym ) ) then
 				'' If it's a reference, then it's really a pointer
 				'' (the caller is expected to do the implicit DEREF)
 				dtype = typeAddrOf( dtype )
@@ -62,14 +67,14 @@ function astNewVAR _
 
 	'' DJGPP lacks native C TLS, Wii LWP threads don't install GCC TLS, and
 	'' AROS's m68k GCC build disables native TLS. Those targets use pthread keys.
-	var runtime_c_tls = (env.clopt.target = FB_COMPTARGET_DOS) or _
-	                    (env.clopt.target = FB_COMPTARGET_WII) or _
-	                    ((env.clopt.target = FB_COMPTARGET_AROS) and _
+	var runtime_c_tls = (env.clopt.target = FB_COMPTARGET_DOS) orelse _
+	                    (env.clopt.target = FB_COMPTARGET_WII) orelse _
+	                    ((env.clopt.target = FB_COMPTARGET_AROS) andalso _
 	                     (env.clopt.cputype = FB_CPUTYPE_M68K))
-	if( sym andalso symbIsThreadLocal( sym ) andalso (no_thread_local = FALSE) andalso _
-	    ((env.clopt.backend = FB_BACKEND_GAS) or _
-	     (env.clopt.backend = FB_BACKEND_GAS64) or _
-	     ((env.clopt.backend = FB_BACKEND_GCC) and _
+	if( (sym <> NULL) andalso symbIsThreadLocal( sym ) andalso (no_thread_local = FALSE) andalso _
+	    ((env.clopt.backend = FB_BACKEND_GAS) orelse _
+	     (env.clopt.backend = FB_BACKEND_GAS64) orelse _
+	     ((env.clopt.backend = FB_BACKEND_GCC) andalso _
 	      runtime_c_tls)) andalso _
 	    (symbIsThreadLocalC( sym ) = FALSE orElse _
 	     env.clopt.target <> FB_COMPTARGET_LINUX orElse _
@@ -77,8 +82,8 @@ function astNewVAR _
 		'' Match the private static storage rule. Names identify
 		'' public externs across modules, but cannot identify private objects
 		'' with identical spellings in separately compiled modules.
-		dim as integer private_tls_key = runtime_c_tls and _
-			symbIsStatic( sym ) and _
+		dim as integer private_tls_key = runtime_c_tls andalso _
+			symbIsStatic( sym ) andalso _
 			((symbGetAttrib( sym ) and (FB_SYMBATTRIB_COMMON or FB_SYMBATTRIB_PUBLIC or FB_SYMBATTRIB_EXTERN)) = 0)
 		dim as ASTNODE ptr call_node
 		dim as ASTNODE ptr key_expr
@@ -90,7 +95,7 @@ function astNewVAR _
 			key_expr = astNewCONSTstr( symbGetMangledName( sym ) )
 		end if
 		dim as integer pointer_integer_type = _
-			iif( env.pointersize = 8, FB_DATATYPE_ULONGINT, FB_DATATYPE_ULONG )
+			iif( env.pointersize = sizeof( ulongint ), FB_DATATYPE_ULONGINT, FB_DATATYPE_ULONG )
 		if( astNewARG( call_node, key_expr ) = NULL ) then
 			astDelTREE( call_node )
 			return NULL
@@ -130,8 +135,8 @@ function astNewVAR _
 	'' alloc new node
 	n = astNewNode( AST_NODECLASS_VAR, dtype, subtype )
 
-	if( sym ) then
-		if( symbIsVar( sym ) and symbIsTemp( sym ) ) then
+	if( sym <> NULL ) then
+		if( symbIsVar( sym ) andalso symbIsTemp( sym ) ) then
 			astDtorListAddRef( sym )
 		end if
 	end if
@@ -144,27 +149,31 @@ function astNewVAR _
 		n = astNewCONV( dtype, NULL, n )
 	end if
 
-	function = n
+	return n
 end function
 
-function astLoadVAR( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadVAR( byref n as ASTNODE ) as IRVREG ptr
 	dim as FBSYMBOL ptr s = any
 	dim as longint ofs = any
 	dim as IRVREG ptr vr = NULL
 
-	s = n->sym
-	ofs = n->var_.ofs
+	s = n.sym
+	ofs = n.var_.ofs
 	if( s <> NULL ) then
 		symbSetIsAccessed( s )
 		ofs += symbGetOfs( s )
 	end if
 
 	if( ast.doemit ) then
-		vr = irAllocVRVAR( astGetFullType( n ), n->subtype, s, ofs )
-		vr->vector = n->vector
+		vr = irAllocVRVAR( n.dtype, n.subtype, s, ofs )
+		if( vr = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			return NULL
+		end if
+		vr->vector = n.vector
 	end if
 
-	function = vr
+	return vr
 end function
 
 '' end of ast/nodes/ast-node-var.bas

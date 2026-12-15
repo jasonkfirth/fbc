@@ -285,7 +285,8 @@ def check_legacy_order_and_shared(test):
                 sections = {line.strip() for line in emission.decode().splitlines() if line.startswith(".section ")}
                 for row in entries.values():
                     test.assertIn(row[1], ("constructor", "destructor"))
-                    if "win64" in target:
+                    # With no -target the compiler emits for its native host.
+                    if "win64" in target or (not target and test.native_windows):
                         # GNU PE constructor/destructor suffixes invert the
                         # requested priority in the unsigned 16-bit range.
                         maximum_priority = 65535

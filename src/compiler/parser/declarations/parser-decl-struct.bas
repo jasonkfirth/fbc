@@ -881,7 +881,7 @@ private function cFieldAlignmentAttribute( byref semantic_packing as FB_SEMANTIC
 	end if
 	semantic_packing.selected = align
 
-	function = align
+	return align
 end function
 
 '' TypeBody  =

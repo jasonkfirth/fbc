@@ -70,7 +70,7 @@ private function fbcRiscosPlatformGetToolPrefix( byval cputype as integer ) as s
 		return "arm-unknown-riscos"
 	end if
 
-	function = ""
+	return ""
 end function
 
 private sub fbcRiscosPlatformAdjustParsedCpuType _

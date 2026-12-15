@@ -2,6 +2,9 @@
 '' -----------------------------------------
 ''
 '' File: parser/statements/parser-inlineasm.bas
+'' The module owns separate keyword tables for inline and top-level assembly.
+'' Each is initialized on first use.
+'' Ownership: Each keyword list owns its added names until hAsmKeywordsEnd().
 ''
 '' Purpose:
 ''
@@ -148,9 +151,11 @@ dim shared globalAsmKeywords as AsmKeywordsInfo
 const INLINE_ASM_KEYWORD_HASH_BUCKETS = 800
 const GLOBAL_ASM_KEYWORD_HASH_BUCKETS = 200
 
+'' Lookups only test for membership. Both tables outlive their entries,
+'' so the owning table provides a stable non-null value for each keyword.
 private sub hAddAsmKeywords( byref info as AsmKeywordsInfo, keywords() as const zstring ptr )
 	for i as integer = lbound( keywords ) to ubound( keywords )
-		hashAdd( @info.hash, keywords(i), cast( any ptr, INVALID ), INVALID )
+		hashAdd( @info.hash, keywords(i), @info, INVALID )
 	next
 end sub
 
@@ -208,7 +213,7 @@ private sub hAddAsmKeyword( byref info as AsmKeywordsInfo, byval id as const zst
 	dim as zstring ptr ptr s = listNewNode( @info.list )
 	*s = xcallocate( len(*id) + 1 )
 	**s = *id
-	hashAdd( @info.hash, *s, cast( any ptr, INVALID ), INVALID )
+	hashAdd( @info.hash, *s, @info, INVALID )
 end sub
 
 function parserIsInlineAsmKeyword( byval id as const zstring ptr ) as integer

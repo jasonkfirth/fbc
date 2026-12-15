@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-static-code-values.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Fold private static procedure addresses whose storage is unobserved.
 	Responsibilities: Prove constant initializers and value-only uses before AST
 	loading, retain typed procedure addresses, and own per-procedure identities.
@@ -41,12 +42,12 @@ end sub
 
 private sub hCStaticCodeInit()
 	hCStaticCodeFinish()
-	listInit(@c_static_code_values, 16, sizeof(CSTATICCODEVALUE), LIST_FLAGS_CLEAR)
+	listInit(@c_static_code_values, C_LOCAL_LIST_NODES, sizeof(CSTATICCODEVALUE), LIST_FLAGS_CLEAR)
 	c_static_code_ready = TRUE
 end sub
 
 private function hCStaticCodeFind(byval sym as FBSYMBOL ptr) as CSTATICCODEVALUE ptr
-	if( sym = NULL or c_static_code_ready = FALSE ) then return NULL
+	if( sym = NULL orelse c_static_code_ready = FALSE ) then return NULL
 	var entry = cptr(CSTATICCODEVALUE ptr, listGetHead(@c_static_code_values))
 	while( entry <> NULL )
 		if( entry->sym = sym andalso *entry->identifier = hGetCId(sym) ) then return entry
@@ -93,7 +94,7 @@ private function hCStaticCodeCheck(byval n as ASTNODE ptr, byval sym as FBSYMBOL
 		return FALSE
 	case AST_NODECLASS_VAR
 		if( n->sym = sym ) then
-			if( value_read = FALSE or n->var_.ofs <> 0 or n->l <> NULL or n->r <> NULL ) then return FALSE
+			if( value_read = FALSE orelse n->var_.ofs <> 0 orelse n->l <> NULL orelse n->r <> NULL ) then return FALSE
 			if( n->dtype <> symbGetFullType(sym) or n->subtype <> symbGetSubtype(sym) ) then return FALSE
 			seen = TRUE
 			return TRUE
@@ -221,9 +222,9 @@ end sub
 
 private sub hCStaticCodeBegin(byval proc as FBSYMBOL ptr, byval body as ASTNODE ptr)
 	hCStaticCodeClear()
-	if( c_static_code_ready = FALSE or c_local_refs_complete = FALSE ) then exit sub
+	if( c_static_code_ready = FALSE orelse c_local_refs_complete = FALSE ) then exit sub
 	dim as TLIST work
-	listInit(@work, 16, sizeof(CSTATICCODEWORK), LIST_FLAGS_CLEAR)
+	listInit(@work, C_LOCAL_LIST_NODES, sizeof(CSTATICCODEWORK), LIST_FLAGS_CLEAR)
 	var symbols = symbGetProcSymbTbHead(proc)
 	hCStaticCodeCollect(symbols, symbols, body, work)
 	listEnd(@work)

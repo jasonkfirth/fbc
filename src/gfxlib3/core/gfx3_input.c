@@ -367,6 +367,29 @@ int fb_gfx3_input_platform_gamepad_replace(FB_GFX3_INPUT_STATE *input,
 	return FB_GFX3_OK;
 }
 
+int fb_gfx3_input_platform_gamepad_remove(FB_GFX3_INPUT_STATE *input,
+	int device_id)
+{
+	uint32_t i;
+
+	if ((input == NULL) || (input->mutex == NULL) || (device_id < 0))
+		return FB_GFX3_INVALID;
+	fb_MutexLock(input->mutex);
+	if (!input->initialized) {
+		fb_MutexUnlock(input->mutex);
+		return FB_GFX3_CLOSED;
+	}
+	for (i = 0; i < FB_GFX3_INPUT_GAMEPAD_MAX; ++i) {
+		if (input->gamepad[i].seen &&
+		    (input->gamepad[i].device_id == device_id)) {
+			memset(&input->gamepad[i], 0, sizeof(input->gamepad[i]));
+			break;
+		}
+	}
+	fb_MutexUnlock(input->mutex);
+	return FB_GFX3_OK;
+}
+
 int fb_gfx3_input_platform_gamepad_key(FB_GFX3_INPUT_STATE *input,
 	int device_id, ssize_t button, ssize_t dpad, int pressed)
 {

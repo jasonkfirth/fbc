@@ -2,7 +2,8 @@
 '' -----------------------------------------
 ''
 '' File: ast/nodes/ast-node-proc.bas
-''
+'' Ownership: Procedure teardown releases jump tables and the lists of static destructors.
+'' This module owns the reachability table and copied names until hCProcFinish().
 '' Purpose:
 ''
 ''     Build and lower AST proc body nodes.
@@ -85,6 +86,14 @@ type CPROCRECORD
 	next_pending as CPROCRECORD ptr
 end type
 
+'' Limit speculative reachability analysis. On exhaustion the caller
+'' retains the procedures that could not be proven unreachable.
+const CPROC_MAX_PENDING = 65536
+const CPROC_MAX_VISITS = 1048576
+const CPROC_HASH_BUCKETS = 1024
+const PROC_POOL_NODES = 32
+const DTOR_POOL_NODES = 16
+
 private dim shared as TLIST cproc_records
 private dim shared as THASH cproc_names
 private dim shared as integer cproc_ready
@@ -106,9 +115,9 @@ private function hCProcGet( byval proc as FBSYMBOL ptr, byval create as integer 
 	if( cproc_ready = FALSE ) then
 		if( create = FALSE ) then return NULL
 		'' Match the other procedure pools; records grow as they are needed.
-		listInit( @cproc_records, 32, sizeof( CPROCRECORD ), LIST_FLAGS_CLEAR )
+		listInit( @cproc_records, PROC_POOL_NODES, sizeof( CPROCRECORD ), LIST_FLAGS_CLEAR )
 		'' 1024 chained buckets limit collisions without limiting procedure count.
-		hashInit( @cproc_names, 1024, FALSE )
+		hashInit( @cproc_names, CPROC_HASH_BUCKETS, FALSE )
 		cproc_ready = TRUE
 	end if
 	'' Convert through the native pointer width before widening the key.
@@ -133,7 +142,7 @@ sub astCProcRecordAsmReference( byval proc as FBSYMBOL ptr )
 end sub
 
 sub astCProcRecordFieldCleanup( byval resource as FBSYMBOL ptr )
-	if( symbIsLocal(resource) = FALSE or symbIsStatic(resource) or symbIsParamVar(resource) or symbIsRef(resource) ) then exit sub
+	if( symbIsLocal(resource) = FALSE orelse symbIsStatic(resource) orelse symbIsParamVar(resource) orelse symbIsRef(resource) ) then exit sub
 	if( symbGetType(resource) <> FB_DATATYPE_STRUCT or symbGetArrayDimensions(resource) <> 0 ) then exit sub
 	var dtor = symbGetCompDtor1(symbGetSubtype(resource))
 	if( dtor = NULL orelse symbIsVirtual(dtor) ) then exit sub
@@ -173,7 +182,7 @@ sub astProcListInit( )
 	ast.proc.curr = NULL
 
 	''
-	listInit( @ast.globinst.list, 32, len( FB_GLOBINSTANCE ), LIST_FLAGS_NOCLEAR )
+	listInit( @ast.globinst.list, PROC_POOL_NODES, len( FB_GLOBINSTANCE ), LIST_FLAGS_NOCLEAR )
 	ast.globinst.ctorcnt = 0
 	ast.globinst.dtorcnt = 0
 
@@ -214,24 +223,24 @@ private function hNewProcNode( ) as ASTNODE ptr
 	function = n
 end function
 
-private sub hDelProcNode( byval n as ASTNODE ptr )
-	n->l = NULL
-	n->r = NULL
+private sub hDelProcNode( byref n as ASTNODE )
+	n.l = NULL
+	n.r = NULL
 
 	'' remove from list
-	if( n->prev <> NULL ) then
-		n->prev->next = n->next
+	if( n.prev <> NULL ) then
+		n.prev->next = n.next
 	else
-		ast.proc.head = n->next
+		ast.proc.head = n.next
 	end If
 
-	if( n->next <> NULL ) then
-		n->next->prev = n->prev
+	if( n.next <> NULL ) then
+		n.next->prev = n.prev
 	else
-		ast.proc.tail = n->prev
+		ast.proc.tail = n.prev
 	end If
 
-	astDelNode( n )
+	astDelNode( @n )
 end sub
 
 private function hMarkCLabelReference( byval label as FBSYMBOL ptr ) as integer
@@ -239,7 +248,7 @@ private function hMarkCLabelReference( byval label as FBSYMBOL ptr ) as integer
 	if( symbIsLabel( label ) = FALSE ) then return FALSE
 	if( symbGetIsAccessed( label ) ) then return FALSE
 	symbSetIsAccessed( label )
-	function = TRUE
+	return TRUE
 end function
 
 private function hMarkCLabelReferences _
@@ -279,7 +288,7 @@ private function hMarkCLabelReferences _
 
 	changed or= hMarkCLabelReferences( n->l, branches )
 	changed or= hMarkCLabelReferences( n->r, branches )
-	function = changed
+	return changed
 end function
 
 private sub hResetCLabelReferences( byval n as ASTNODE ptr )
@@ -292,26 +301,27 @@ private sub hResetCLabelReferences( byval n as ASTNODE ptr )
 end sub
 
 function astCStatementEndsFlow( byval n as ASTNODE ptr ) as integer
-	function = FALSE
+	if( n = NULL ) then return FALSE
 	select case( n->class )
 	case AST_NODECLASS_CALL
-		if( n->l = NULL ) then
+		if( (n->l = NULL) andalso (n->sym <> NULL) ) then
 			if( symbGetProcIsNoReturn( n->sym ) ) then
 				return TRUE
 			elseif( symbGetIsRTL( n->sym ) ) then
-				function = (*symbGetMangledName( n->sym ) = FB_RTL_END)
+				return (*symbGetMangledName( n->sym ) = FB_RTL_END)
 			end if
 		end if
 	case AST_NODECLASS_BRANCH
 		select case( n->op.op )
 		case AST_OP_JMP, AST_OP_JUMPPTR, AST_OP_RET
-			function = TRUE
+			return TRUE
 		end select
 	case AST_NODECLASS_JMPTB
-		function = TRUE
+		return TRUE
 	case AST_NODECLASS_LOAD
-		function = n->lod.isres
+		return n->lod.isres
 	end select
+	return FALSE
 end function
 
 private sub hCheckCLabelReferences _
@@ -359,7 +369,8 @@ private sub hCheckCReturn _
 end sub
 
 function astProcMayReturn( byval proc as ASTNODE ptr ) as integer
-	assert( proc->class = AST_NODECLASS_PROC )
+	'' Only omit the return path when there is a procedure body to prove it.
+	if( (proc = NULL) orelse (proc->class <> AST_NODECLASS_PROC) ) then return TRUE
 
 	'' Address-taken and assembler targets may be entered indirectly. Keep
 	'' them as roots, then follow branches from reachable statements. Repeat
@@ -469,8 +480,16 @@ private sub hProcFlush _
 	dim as ASTNODE ptr n = any, nxt = any
 	dim as FBSYMBOL ptr sym = any
 
+	if( p = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	sym = p->sym
 
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	if( doemit ) then
 		'' emit the static dtor wrappers
 		hGenStaticInstancesDtors( sym )
@@ -554,7 +573,7 @@ private sub hProcFlush _
 	''
 	symbNestEnd( FALSE )
 
-	hDelProcNode( p )
+	hDelProcNode( *p )
 
 	ast.doemit = TRUE
 
@@ -574,21 +593,21 @@ end sub
 '/
 private sub hCProcQueue _
 	( _
-		byval entry as CPROCRECORD ptr, _
+		byref entry as CPROCRECORD, _
 		byref first as CPROCRECORD ptr, _
 		byref last as CPROCRECORD ptr _
 	)
-	if( (entry->flags and CPROC_REACHABLE) <> 0 ) then exit sub
-	entry->flags or= CPROC_REACHABLE
-	if( entry->node = NULL ) then exit sub
+	if( (entry.flags and CPROC_REACHABLE) <> 0 ) then exit sub
+	entry.flags or= CPROC_REACHABLE
+	if( entry.node = NULL ) then exit sub
 
-	entry->next_pending = NULL
+	entry.next_pending = NULL
 	if( last <> NULL ) then
-		last->next_pending = entry
+		last->next_pending = @entry
 	else
-		first = entry
+		first = @entry
 	end if
-	last = entry
+	last = @entry
 end sub
 
 private function hCProcWalkPush _
@@ -597,7 +616,7 @@ private function hCProcWalkPush _
 	if( n = NULL ) then return TRUE
 	'' The pool's quarter-size growth stays below 2 MiB on 64-bit hosts.
 	'' A wider pending frontier keeps the conservative emission path.
-	if( pending >= 65536 ) then return FALSE
+	if( pending >= CPROC_MAX_PENDING ) then return FALSE
 	var slot = cptr(ASTNODE ptr ptr, stackPush(work))
 	if( slot = NULL ) then return FALSE
 	*slot = n
@@ -617,13 +636,16 @@ private function hCProcWalk _
 	dim as integer pending = 0, visited = 0
 	if( hCProcWalkPush(work, n, pending) = FALSE ) then return FALSE
 	while( pending > 0 )
-		n = *cptr(ASTNODE ptr ptr, stackGetTOS(work))
+		var slot = cptr(ASTNODE ptr ptr, stackGetTOS(work))
+		if( slot = NULL ) then return FALSE
+		n = *slot
+		if( n = NULL ) then return FALSE
 		stackPop(work)
 		pending -= 1
 		'' Bound work as well as storage. This also stops a malformed child
 		'' graph or string-copyback list from keeping the compiler here.
 		visited += 1
-		if( visited > 1048576 ) then return FALSE
+		if( visited > CPROC_MAX_VISITS ) then return FALSE
 		if( n->class = AST_NODECLASS_ASM ) then return FALSE
 		if( hCProcWalkPush(work, n->r, pending) = FALSE ) then return FALSE
 		if( hCProcWalkPush(work, n->l, pending) = FALSE ) then return FALSE
@@ -633,7 +655,7 @@ private function hCProcWalk _
 				var entry = hCProcGet(n->sym, TRUE)
 				if( entry = NULL ) then return FALSE
 				if( flag = CPROC_REACHABLE ) then
-					hCProcQueue(entry, first, last)
+					hCProcQueue(*entry, first, last)
 				else
 					entry->flags or= flag
 				end if
@@ -644,7 +666,7 @@ private function hCProcWalk _
 			dim as AST_TMPSTRLIST_ITEM ptr item = n->call.strtail
 			while( item <> NULL )
 				visited += 1
-				if( visited > 1048576 ) then return FALSE
+				if( visited > CPROC_MAX_VISITS ) then return FALSE
 				if( hCProcWalkPush(work, item->srctree, pending) = FALSE ) then return FALSE
 				item = item->prev
 			wend
@@ -663,13 +685,14 @@ private function hCProcMarkReachable( ) as integer
 	dim as CPROCRECORD ptr entry
 	dim as CPROCRECORD ptr pending_first = NULL, pending_last = NULL
 	dim as TSTACK work
-	if( stackNew(@work, 32, sizeof(ASTNODE ptr), FALSE) = FALSE ) then
+	if( stackNew(@work, PROC_POOL_NODES, sizeof(ASTNODE ptr), FALSE) = FALSE ) then
 		stackFree(@work)
 		return FALSE
 	end if
 
 	'' Assembly may reference a private symbol without an AST call or address.
 	while( procnode <> NULL )
+		if( procnode->sym = NULL ) then goto conservative
 		if( symbIsNaked( procnode->sym ) ) then goto conservative
 		stmt = procnode->l
 		while( stmt <> NULL )
@@ -685,8 +708,10 @@ private function hCProcMarkReachable( ) as integer
 	procnode = ast.proc.head
 	while( procnode <> NULL )
 		sym = procnode->sym
+		if( sym = NULL ) then goto conservative
 		if( symbGetIsParsed( sym ) ) then
 			entry = hCProcGet( sym, TRUE )
+			if( entry = NULL ) then goto conservative
 			entry->flags and= (CPROC_ADDRESS_TAKEN or CPROC_STATIC_ROOT or CPROC_ASM_REFERENCE or CPROC_CLEANUP_ROOT)
 			entry->node = procnode
 			entry->next_pending = NULL
@@ -726,15 +751,17 @@ private function hCProcMarkReachable( ) as integer
 	procnode = ast.proc.head
 	while( procnode <> NULL )
 		sym = procnode->sym
+		if( sym = NULL ) then goto conservative
 		if( symbGetIsParsed( sym ) ) then
 			entry = hCProcGet( sym, FALSE )
+			if( entry = NULL ) then goto conservative
 			if( (not symbIsPrivate( sym )) or procnode->block.proc.ismain ) then
-				hCProcQueue( entry, pending_first, pending_last )
+				hCProcQueue( *entry, pending_first, pending_last )
 			elseif( symbGetIsAccessed( sym ) ) then
 				if( ((entry->flags and CPROC_CANDIDATE) = 0) or _
 				    ((entry->flags and CPROC_DIRECT_CALL) = 0) or _
 				    ((entry->flags and (CPROC_ADDRESS_TAKEN or CPROC_STATIC_ROOT or CPROC_CLEANUP_ROOT)) <> 0) ) then
-					hCProcQueue( entry, pending_first, pending_last )
+					hCProcQueue( *entry, pending_first, pending_last )
 				end if
 			end if
 		end if
@@ -773,9 +800,13 @@ private sub hMarkStaticInstanceDtors( )
 	'' own a static with a destructor, so their dependencies need a work queue.
 	while( procnode <> NULL )
 		dim as FBSYMBOL ptr proc = procnode->sym
-		if( symbGetIsParsed( proc ) andalso proc->proc.ext <> NULL ) then
+		if( (proc <> NULL) andalso symbGetIsParsed( proc ) andalso proc->proc.ext <> NULL ) then
 			if( proc->proc.ext->statdtor <> NULL ) then
 				entry = hCProcGet( proc, TRUE )
+				if( entry = NULL ) then
+					errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+					exit sub
+				end if
 				entry->node = procnode
 				entry->next_pending = NULL
 				entry->flags and= not CPROC_STATIC_QUEUED
@@ -787,11 +818,15 @@ private sub hMarkStaticInstanceDtors( )
 	procnode = ast.proc.head
 	while( procnode <> NULL )
 		dim as FBSYMBOL ptr proc = procnode->sym
-		if( symbGetIsParsed( proc ) andalso proc->proc.ext <> NULL ) then
+		if( (proc <> NULL) andalso symbGetIsParsed( proc ) andalso proc->proc.ext <> NULL ) then
 			if( proc->proc.ext->statdtor <> NULL ) then
 				if( (not symbIsPrivate( proc )) or symbGetIsAccessed( proc ) or _
 				    procnode->block.proc.ismain ) then
 					entry = hCProcGet( proc, FALSE )
+					if( entry = NULL ) then
+						errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+						exit sub
+					end if
 					entry->flags or= CPROC_STATIC_QUEUED
 					if( pending_last = NULL ) then
 						pending_first = entry
@@ -837,7 +872,9 @@ private sub hMarkStaticInstanceDtors( )
 end sub
 
 private function hShouldEmitProc( byval n as ASTNODE ptr, byval c_reachability as integer ) as integer
+	if( n = NULL ) then return FALSE
 	dim as FBSYMBOL ptr sym = n->sym
+	if( sym = NULL ) then return FALSE
 	if( symbGetIsParsed( sym ) = FALSE ) then return FALSE
 	if( symbIsPrivate( sym ) = FALSE ) then return TRUE
 	if( symbGetIsAccessed( sym ) = FALSE ) then return FALSE
@@ -874,6 +911,10 @@ private sub hProcFlushAll _
 			n = ast.proc.head
 			while( n <> NULL )
 				sym = n->sym
+				if( sym = NULL ) then
+					errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+					exit sub
+				end if
 				if( symbGetIsParsed( sym ) and (not symbIsNaked( sym )) and _
 				    (not symbGetProcIsNoReturn( sym )) ) then
 					if( astProcMayReturn( n ) = FALSE ) then
@@ -905,6 +946,10 @@ private sub hProcFlushAll _
 
 		sym = n->sym
 
+		if( sym = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			exit sub
+		end if
 		doemit = hShouldEmitProc( n, c_reachability )
 
 		hProcFlush( n, doemit )
@@ -955,7 +1000,7 @@ private function astUpdate( byval n as ASTNODE ptr ) as ASTNODE ptr
 		n = astNewLINK( n, astDtorListFlush( ), AST_LINK_RETURN_NONE )
 	end if
 
-	function = n
+	return n
 end function
 
 ''
@@ -1005,7 +1050,7 @@ function astAdd( byval n as ASTNODE ptr ) as ASTNODE ptr
 	n->next = NULL
 	ast.proc.curr->r = n
 
-	function = n
+	return n
 end function
 
 '' -eassert can enable this validation independently of debug code generation.
@@ -1122,6 +1167,10 @@ function astFindFirstCode( byval proc as ASTNODE ptr ) as ASTNODE ptr
 end function
 
 sub astProcBegin( byval sym as FBSYMBOL ptr, byval ismain as integer )
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as ASTNODE ptr n = any
 	dim as integer enable_implicit_code = any
 
@@ -1168,7 +1217,7 @@ sub astProcBegin( byval sym as FBSYMBOL ptr, byval ismain as integer )
 		if( hDeclVarsForProcParams( sym ) andalso (ismain = FALSE) ) then
 			var param = symbGetProcHeadParam(sym)
 			while( param <> NULL )
-				if( symbGetName(param) <> NULL and symbIsInstanceParam(param) = FALSE and _
+				if( symbGetName(param) <> NULL andalso symbIsInstanceParam(param) = FALSE andalso _
 				    symbIsByvalArray(param) = FALSE ) then
 					astWarnDeclareVariable(param->param.var)
 				end if
@@ -1251,15 +1300,15 @@ end sub
 private function hCheckErrHnd _
 	( _
 		byval head_node as ASTNODE ptr, _
-		byval sym as FBSYMBOL ptr _
+		byref sym as FBSYMBOL _
 	) as ASTNODE ptr
 
 	'' error check? add to head (must be done only when closing the proc body
 	'' or constructor's field would be initialized and break ctor chaining)
 	if( env.clopt.errlocation ) then
-		var save_owner = sym
+		var save_owner = @sym
 		if( (env.clopt.backend = FB_BACKEND_GCC or env.clopt.backend = FB_BACKEND_CLANG) andalso _
-		    (symbIsNaked(sym) = FALSE) andalso (env.clopt.debuginfo = FALSE) ) then
+		    (symbIsNaked(@sym) = FALSE) andalso (env.clopt.debuginfo = FALSE) ) then
 			'' A body that cannot return never restores its caller's location.
 			'' Keep both runtime updates, but do not create unread save slots.
 			'' The same label/assembler-aware proof governs C flow emission.
@@ -1269,11 +1318,11 @@ private function hCheckErrHnd _
 		                         astNewCONSTstr( @env.inf.name ) ), head_node )
 
 		head_node = astAddAfter( rtlErrorSetFuncName( save_owner, _
-		                         astNewCONSTstr( symbGetName( sym ) ) ), head_node )
+		                         astNewCONSTstr( symbGetName( @sym ) ) ), head_node )
 	end if
 
-	fbSemanticModelProcedureState(sym, "before-error-exit")
-	with sym->proc.ext->err
+	fbSemanticModelProcedureState(@sym, "before-error-exit")
+	with sym.proc.ext->err
 		if( .lastfun <> NULL ) then
 			astAdd( rtlErrorSetFuncName( NULL, astNewVAR( .lastfun ) ) )
 			.lastfun = NULL
@@ -1306,11 +1355,11 @@ private function hCheckErrHnd _
 		end if
 	end with
 
-	if( sym->proc.ext->stats and FB_PROCSTATS_NATIVEERROROWNER ) then
+	if( sym.proc.ext->stats and FB_PROCSTATS_NATIVEERROROWNER ) then
 		rtlErrorNativeOwnerLeave()
 	end if
 
-	fbSemanticModelProcedureState(sym, "after-error-exit")
+	fbSemanticModelProcedureState(@sym, "after-error-exit")
 
 	function = head_node
 
@@ -1322,6 +1371,7 @@ private function hMaybeCallResultCtor _
 		byval sym as FBSYMBOL ptr _
 	) as ASTNODE ptr
 
+	if( sym = NULL ) then return head_node
 	dim as FBSYMBOL ptr res = any, defctor = any
 
 	'' Not returning BYVAL, or BYVAL but not an UDT?
@@ -1416,8 +1466,18 @@ function astProcEnd( byval callrtexit as integer ) as integer
 	dim as ASTNODE ptr n = any
 
 	n = ast.proc.curr
-	rec_cnt += 1
+	'' A failed begin must not change the recursion depth or close an
+	'' unrelated block. Check both owners before starting teardown.
+	if( (n = NULL) orelse (n->class <> AST_NODECLASS_PROC) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return FALSE
+	end if
 	sym = n->sym
+	if( (sym = NULL) orelse (sym->proc.ext = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return FALSE
+	end if
+	rec_cnt += 1
 	n->block.endstmt = parser.stmt.cnt
 	hSourceWarningsEnd(n)
 
@@ -1488,7 +1548,7 @@ function astProcEnd( byval callrtexit as integer ) as integer
 
 		if( enable_implicit_code ) then
 			head_node = hCallProfiler( head_node, sym )
-			head_node = hCheckErrHnd( head_node, sym )
+			head_node = hCheckErrHnd( head_node, *sym )
 		end if
 
 		'' if main(), END 0 must be called because it's not safe to return to crt if
@@ -1581,7 +1641,7 @@ function astProcEnd( byval callrtexit as integer ) as integer
 	''
 	rec_cnt -= 1
 
-	function = res
+	return res
 
 end function
 
@@ -1620,6 +1680,10 @@ end function
 '' The procedure owns a dynamic local with the parameter's source name.
 '' Leave the incoming descriptor untouched, including on REDIM or ERASE.
 private function hDeclByvalArray( byval param as FBSYMBOL ptr ) as FBSYMBOL ptr
+	if( param = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 	dim as FBARRAYDIM bounds(0)
 	dim as FB_SYMBATTRIB attrib = FB_SYMBATTRIB_DYNAMIC or (param->attrib and FB_SYMBATTRIB_SUFFIXED)
 	if( symbGetType( param ) = FB_DATATYPE_STRUCT ) then
@@ -1633,6 +1697,7 @@ private function hDeclByvalArray( byval param as FBSYMBOL ptr ) as FBSYMBOL ptr
 	if( dest = NULL ) then return NULL
 
 	var desc = symbGetArrayDescriptor( dest )
+	if( desc = NULL ) then return NULL
 	astAdd( astNewDECL( dest, FALSE ) )
 	astAdd( astNewDECL( desc, FALSE ) )
 	astAdd( astTypeIniFlush( desc, symbGetTypeIniTree( desc ), FALSE, AST_OPOPT_ISINI ) )
@@ -1641,14 +1706,14 @@ private function hDeclByvalArray( byval param as FBSYMBOL ptr ) as FBSYMBOL ptr
 	return dest
 end function
 
-private function hIncomingArrayDesc( byval param as FBSYMBOL ptr ) as ASTNODE ptr
-	return astNewVAR( symbGetParamVar( param ), 0, typeAddrOf( FB_DATATYPE_STRUCT ), param->param.bydescrealsubtype )
+private function hIncomingArrayDesc( byref param as FBSYMBOL ) as ASTNODE ptr
+	return astNewVAR( symbGetParamVar( @param ), 0, typeAddrOf( FB_DATATYPE_STRUCT ), param.param.bydescrealsubtype )
 end function
 
-private sub hCopyByvalArray( byval param as FBSYMBOL ptr, byval dest as FBSYMBOL ptr )
-	var desc = symbGetArrayDescriptor( dest )
-	dim as integer dtype = typeUnsetIsConst( param->typ )
-	var subtype = param->subtype
+private sub hCopyByvalArray( byref param as FBSYMBOL, byref dest as FBSYMBOL )
+	var desc = symbGetArrayDescriptor( @dest )
+	dim as integer dtype = typeUnsetIsConst( param.typ )
+	var subtype = param.subtype
 	dim as integer copy_bytes = typeIsTrivial( dtype, subtype )
 
 	'' Argument copies have to finish before the body can run. Leave
@@ -1666,7 +1731,7 @@ private sub hCopyByvalArray( byval param as FBSYMBOL ptr, byval dest as FBSYMBOL
 	'' The descriptor's PTR is the physical origin. DATA is the biased
 	'' address used when indexing with the BASIC bounds.
 	dim as integer source_dtype = typeSetIsConst( dtype )
-	if( symbByvalArrayNeedsMutableSource( param ) ) then source_dtype = dtype
+	if( symbByvalArrayNeedsMutableSource( @param ) ) then source_dtype = dtype
 	var src = symbAddTempVar( typeAddrOf( source_dtype ), subtype )
 	var dst = symbAddTempVar( typeAddrOf( dtype ), subtype )
 	var remaining = symbAddTempVar( FB_DATATYPE_UINT )
@@ -1698,7 +1763,7 @@ private sub hCopyByvalArray( byval param as FBSYMBOL ptr, byval dest as FBSYMBOL
 	end if
 
 	'' Cleanup sees only the elements whose copy construction completed.
-	var element_len = symbGetSizeOf( dest )
+	var element_len = symbGetSizeOf( @dest )
 	astAdd( astNewSelfBOP( AST_OP_ADD_SELF, _
 	                      astBuildDerefAddrOf( astNewVAR( desc ), symb.fbarray_size, FB_DATATYPE_UINT, NULL ), _
 	                      astNewCONSTi( element_len, FB_DATATYPE_UINT ) ) )
@@ -1710,6 +1775,10 @@ private sub hCopyByvalArray( byval param as FBSYMBOL ptr, byval dest as FBSYMBOL
 end sub
 
 private sub hInitByvalArrays( byval proc as FBSYMBOL ptr )
+	if( proc = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	'' Declare all copies before running their code. An early error can
 	'' then clean up earlier copies and the still-empty descriptors alike.
 	var param = symbGetProcHeadParam( proc )
@@ -1727,13 +1796,17 @@ private sub hInitByvalArrays( byval proc as FBSYMBOL ptr )
 	param = symbGetProcHeadParam( proc )
 	while( param <> NULL )
 		if( symbIsByvalArray( param ) ) then
-			hCopyByvalArray( param, param->param.byvalarrayvar )
+			hCopyByvalArray( *param, *param->param.byvalarrayvar )
 		end if
 		param = symbGetParamNext( param )
 	wend
 end sub
 
 private sub hLoadProcResult( byval proc as FBSYMBOL ptr )
+	if( proc = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as FBSYMBOL ptr s = any
 	dim as ASTNODE ptr n = any
 
@@ -1877,6 +1950,10 @@ private function hCallFieldCtor _
 		byval fld as FBSYMBOL ptr _
 	) as ASTNODE ptr
 
+	if( fld = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit function
+	end if
 	assert( symbIsDescriptor( fld ) = FALSE )  '' should have had an initree
 	assert( symbIsRef( fld ) = FALSE )  '' reference? ditto
 
@@ -1930,10 +2007,10 @@ private function hCallFieldCtor _
 		'' as for a standalone variable of that type.
 		select case symbGetType( fld )
 		case FB_DATATYPE_FIXSTR
-			fillchar = 32
+			fillchar = CHAR_SPACE
 		case FB_DATATYPE_STRUCT
 			if( symbGetUDTHasFilledField( symbGetSubtype( fld ) ) ) then
-				fillchar = 32
+				fillchar = CHAR_SPACE
 			end if
 		end select
 
@@ -1992,47 +2069,57 @@ private function hInitDynamicArrayField _
 	) as ASTNODE ptr
 
 	dim as ASTNODE ptr exprTB(0 to FB_MAXARRAYDIMS-1, 0 to 1)
-	dim as ASTNODE ptr boundstypeini = any, n = any
-	dim as integer dimensions = any
+	if( fld = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	var dimensions = symbGetArrayDimensions( fld )
+	var bounds = symbGetTypeIniTree( fld )
+	if( (dimensions < 1) orelse (dimensions > FB_MAXARRAYDIMS) orelse _
+	    (bounds = NULL) orelse (astIsTYPEINI( bounds ) = FALSE) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, "invalid dynamic field dimensions" )
+		return NULL
+	end if
 
-	'' Duplicate the expressions and its temp vars into the current scope
-	boundstypeini = astTypeIniClone( symbGetTypeIniTree( fld ) )
+	'' Keep the cloned tree intact until every dimension has exactly one
+	'' lower and one upper bound. On failure it still owns all expressions.
+	bounds = astTypeIniClone( bounds )
+	if( bounds = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	var n = bounds->l
+	for dimension as integer = 0 to dimensions - 1
+		for side as integer = 0 to 1
+			if( (n = NULL) orelse (n->class <> AST_NODECLASS_TYPEINI_ASSIGN) ) then
+				astDelTree( bounds )
+				errReportEx( FB_ERRMSG_INTERNAL, "incomplete dynamic field bounds" )
+				return NULL
+			end if
+			exprTB(dimension,side) = n->l
+			n = n->r
+		next
+	next
+	if( n <> NULL ) then
+		astDelTree( bounds )
+		errReportEx( FB_ERRMSG_INTERNAL, "excess dynamic field bounds" )
+		return NULL
+	end if
 
-	'' Fill the exprTB() with the bounds expressions from the TYPEINI
-	dimensions = 0
-	assert( astIsTYPEINI( boundstypeini ) )
-	n = boundstypeini->l
-	do
-		assert( dimensions < FB_MAXARRAYDIMS )
-
-		'' lbound
-		assert( n->class = AST_NODECLASS_TYPEINI_ASSIGN )
-		exprTB(dimensions,0) = n->l
-		n->l = NULL  '' so we can astDelTree() the TYPEINI without free'ing the bounds expressions
-
-		'' ubound
+	'' REDIM takes the expressions. Delete only the initializer nodes.
+	n = bounds->l
+	while( n <> NULL )
+		n->l = NULL
 		n = n->r
-		assert( n->class = AST_NODECLASS_TYPEINI_ASSIGN )
-		exprTB(dimensions,1) = n->l
-		n->l = NULL  '' ditto
-
-		n = n->r
-		dimensions += 1
-	loop while( n )
-
-	assert( dimensions = symbGetArrayDimensions( fld ) )
-
-	'' Delete the TYPEINI (but not the bounds expressions), no longer needed
-	astDelTree( boundstypeini )
-
-	'' Build the REDIM CALL with the bounds expressions
-	function = rtlArrayRedim( astNewNIDXARRAY( astBuildVarField( this_, fld ) ), dimensions, exprTB(), FALSE, (not symbGetDontInit( fld )) )
+	wend
+	astDelTree( bounds )
+	return rtlArrayRedim( astNewNIDXARRAY( astBuildVarField( this_, fld ) ), dimensions, exprTB(), FALSE, (not symbGetDontInit( fld )) )
 end function
 
 private function hCallFieldCtors _
 	( _
-		byval parent as FBSYMBOL ptr, _
-		byval proc as FBSYMBOL ptr _
+		byref parent as FBSYMBOL, _
+		byref proc as FBSYMBOL _
 	) as ASTNODE ptr
 
 	dim as FBSYMBOL ptr fld = any, this_ = any
@@ -2040,20 +2127,20 @@ private function hCallFieldCtors _
 	dim as longint semantic_operation
 
 	tree = NULL
-	this_ = symbGetParamVar( symbGetProcHeadParam( proc ) )
+	this_ = symbGetParamVar( symbGetProcHeadParam( @proc ) )
 
 	'' For all real fields, excluding...
 	''  - other members like procedures,
 	''  - the base field if any; it's initialized separately already
 	''  - fake dynamic array fields
-	fld = symbGetCompSymbTb( parent ).head
+	fld = symbGetCompSymbTb( @parent ).head
 	while( fld )
 
 		if( symbIsField( fld ) ) then
-			if( fld <> parent->udt.base ) then
+			if( fld <> parent.udt.base ) then
 				'' part of an union?
 				if( symbGetIsUnionField( fld ) ) then
-					semantic_operation = fbSemanticModelObjectOperationBegin("union-initialization", parent, fld)
+					semantic_operation = fbSemanticModelObjectOperationBegin("union-initialization", @parent, fld)
 					semantic_tree = hClearUnionFields( this_, fld, @fld )
 					fbSemanticModelObjectOperationEnd(semantic_operation, semantic_tree, "built")
 					tree = astNewLINK( tree, semantic_tree, AST_LINK_RETURN_NONE )
@@ -2062,15 +2149,15 @@ private function hCallFieldCtors _
 				else
 					'' not initialized?
 					if( symbGetTypeIniTree( fld ) = NULL ) then
-						semantic_operation = fbSemanticModelObjectOperationBegin("field-initialization", parent, fld, NULL, 0)
+						semantic_operation = fbSemanticModelObjectOperationBegin("field-initialization", @parent, fld, NULL, 0)
 						semantic_tree = hCallFieldCtor( this_, fld )
 					elseif( symbIsDynamic( fld ) ) then
-						semantic_operation = fbSemanticModelObjectOperationBegin("field-initialization", parent, fld, NULL, 1)
+						semantic_operation = fbSemanticModelObjectOperationBegin("field-initialization", @parent, fld, NULL, 1)
 						semantic_tree = hInitDynamicArrayField( this_, fld )
 					else
 						'' Note: flushing the field's TYPEINI against the whole "THIS" instance,
 						'' not against "THIS.thefield", because the TYPEINI contains absolute offsets.
-						semantic_operation = fbSemanticModelObjectOperationBegin("field-initialization", parent, fld, NULL, 2)
+						semantic_operation = fbSemanticModelObjectOperationBegin("field-initialization", @parent, fld, NULL, 2)
 						semantic_tree = astTypeIniFlush( astBuildVarField( this_ ), _
 						                   astTypeIniClone( symbGetTypeIniTree( fld ) ), FALSE, AST_OPOPT_ISINI )
 					end if
@@ -2078,11 +2165,11 @@ private function hCallFieldCtors _
 					tree = astNewLINK( tree, semantic_tree, AST_LINK_RETURN_NONE )
 				end if
 			else
-				semantic_operation = fbSemanticModelObjectOperationBegin("field-exclusion", parent, fld, NULL, 1)
+				semantic_operation = fbSemanticModelObjectOperationBegin("field-exclusion", @parent, fld, NULL, 1)
 				fbSemanticModelObjectOperationEnd(semantic_operation, NULL, "skipped")
 			end if
 		else
-			semantic_operation = fbSemanticModelObjectOperationBegin("field-exclusion", parent, fld, NULL, 0)
+			semantic_operation = fbSemanticModelObjectOperationBegin("field-exclusion", @parent, fld, NULL, 0)
 			fbSemanticModelObjectOperationEnd(semantic_operation, NULL, "skipped")
 		end if
 
@@ -2094,15 +2181,15 @@ end function
 
 private function hCallBaseCtor _
 	( _
-		byval parent as FBSYMBOL ptr, _
-		byval proc as FBSYMBOL ptr _
+		byref parent as FBSYMBOL, _
+		byref proc as FBSYMBOL _
 	) as ASTNODE ptr
 
 	dim as ASTNODE ptr initree = any
 	dim as FBSYMBOL ptr base_ = any, this_ = any, subtype = any, defctor = any
 
-	base_ = parent->udt.base
-	dim as longint semantic_operation = fbSemanticModelObjectOperationBegin("base-initialization", parent, base_)
+	base_ = parent.udt.base
+	dim as longint semantic_operation = fbSemanticModelObjectOperationBegin("base-initialization", @parent, base_)
 
 	'' No base UDT? Then there's nothing to do.
 	if( base_ = NULL ) then
@@ -2111,12 +2198,12 @@ private function hCallBaseCtor _
 		exit function
 	end if
 
-	this_ = symbGetParamVar( symbGetProcHeadParam( proc ) )
+	this_ = symbGetParamVar( symbGetProcHeadParam( @proc ) )
 
 	'' Do we have a BASE() ctorcall/initializer?
-	initree = proc->proc.ext->base_initree
+	initree = proc.proc.ext->base_initree
 	if( initree ) then
-		proc->proc.ext->base_initree = NULL
+		proc.proc.ext->base_initree = NULL
 		fbSemanticModelObjectOperationChoice("base-init", "explicit")
 		dim as ASTNODE ptr semantic_tree = astTypeIniFlush( astBuildVarField( this_ ), initree, FALSE, AST_OPOPT_ISINI )
 		fbSemanticModelObjectOperationEnd(semantic_operation, semantic_tree, iif(semantic_tree = NULL, "empty", "built"))
@@ -2154,6 +2241,10 @@ private function hInitVptr _
 		byval parent as FBSYMBOL ptr, _
 		byval proc as FBSYMBOL ptr _
 	) as ASTNODE ptr
+	if( (parent = NULL) orelse (proc = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
 	dim as longint semantic_operation = fbSemanticModelObjectOperationBegin("vptr-initialization", parent)
 
@@ -2164,7 +2255,12 @@ private function hInitVptr _
 	end if
 
 	'' The vtable must be present/known for this
-	assert( parent->udt.ext->vtable )
+	if( (parent->udt.ext = NULL) orelse (parent->udt.ext->vtable = NULL) orelse _
+	    (symbGetProcHeadParam( proc ) = NULL) ) then
+		fbSemanticModelObjectOperationEnd(semantic_operation, NULL, "empty")
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 	fbSemanticModelObjectOperationSymbolChoice("vptr-table", parent->udt.ext->vtable)
 
 	var this_ = symbGetParamVar( symbGetProcHeadParam( proc ) )
@@ -2182,17 +2278,25 @@ private function hInitVptr _
 end function
 
 private sub hCallCtors( byval n as ASTNODE ptr, byval sym as FBSYMBOL ptr )
+	if( (sym = NULL) orelse (symbGetHashtb( sym ) = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as ASTNODE ptr tree = any
 	dim as FBSYMBOL ptr parent = any
 
 	parent = symbGetNamespace( sym )
+	if( (parent = NULL) orelse (symbGetProcHeadParam( sym ) = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as longint semantic_operation = fbSemanticModelObjectOperationBegin("constructor-initialization", parent)
 
 	'' 1. base ctor (will set vtable ptr according to base)
-	tree = hCallBaseCtor( parent, sym )
+	tree = hCallBaseCtor( *parent, *sym )
 
 	'' 2. fields (each field will be constructed, or initialized, or cleared unless =ANY was used on it)
-	tree = astNewLINK( tree, hCallFieldCtors( parent, sym ), AST_LINK_RETURN_NONE )
+	tree = astNewLINK( tree, hCallFieldCtors( *parent, *sym ), AST_LINK_RETURN_NONE )
 
 	'' 3. vtable ptr (to point to this class's vtable instead of the base's)
 	tree = astNewLINK( tree, hInitVptr( parent, sym ), AST_LINK_RETURN_NONE )
@@ -2216,6 +2320,10 @@ private function hBuildFieldDtor _
 	'' Keep one field-destruction builder for ordinary epilogues and private
 	'' cleanup of an unfinished object. This builds a tree without appending
 	'' it to the source procedure; the caller owns its placement and lifetime.
+	if( fld = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit function
+	end if
 	dim as ASTNODE ptr tree = NULL
 	assert( symbIsDescriptor( fld ) = FALSE )
 	assert( symbIsRef( fld ) = FALSE )
@@ -2269,13 +2377,13 @@ end sub
 
 private sub hCallFieldDtors _
 	( _
-		byval parent as FBSYMBOL ptr, _
-		byval proc as FBSYMBOL ptr _
+		byref parent as FBSYMBOL, _
+		byref proc as FBSYMBOL _
 	)
 
 	dim as FBSYMBOL ptr fld = any, this_ = any
 
-	this_ = symbGetParamVar( symbGetProcHeadParam( proc ) )
+	this_ = symbGetParamVar( symbGetProcHeadParam( @proc ) )
 
 	'' For each field (in inverse order)
 	''  - excluding non-field members (e.g. methods)
@@ -2284,11 +2392,11 @@ private sub hCallFieldDtors _
 	''    array fields by calling ERASE on the fake dynamic array field,
 	''    for which astNewARG() will automagically pass the descriptor.
 	''  - excluding references (nothing to clean-up)
-	fld = symbGetCompSymbTb( parent ).tail
+	fld = symbGetCompSymbTb( @parent ).tail
 	while( fld )
 
 		if( symbIsField( fld ) ) then
-			if( (not symbIsDescriptor( fld )) and (fld <> parent->udt.base) and (not symbIsRef( fld )) ) then
+			if( (not symbIsDescriptor( fld )) and (fld <> parent.udt.base) and (not symbIsRef( fld )) ) then
 				hCallFieldDtor( this_, fld )
 			end if
 		end if
@@ -2323,14 +2431,14 @@ end sub
 
 private sub hCallBaseDtor _
 	( _
-		byval parent as FBSYMBOL ptr, _
-		byval proc as FBSYMBOL ptr _
+		byref parent as FBSYMBOL, _
+		byref proc as FBSYMBOL _
 	)
 
 	dim as FBSYMBOL ptr base_ = any, dtor = any, this_ = any
 
-	base_ = parent->udt.base
-	dim as longint semantic_operation = fbSemanticModelObjectOperationBegin("base-destruction", parent, base_)
+	base_ = parent.udt.base
+	dim as longint semantic_operation = fbSemanticModelObjectOperationBegin("base-destruction", @parent, base_)
 
 	'' No base UDT? Then there's nothing to do.
 	if( base_ = NULL ) then
@@ -2367,23 +2475,31 @@ private sub hCallBaseDtor _
 		exit sub
 	end if
 
-	this_ = symbGetParamVar( symbGetProcHeadParam( proc ) )
+	this_ = symbGetParamVar( symbGetProcHeadParam( @proc ) )
 	dim as ASTNODE ptr semantic_tree = astAdd( astBuildDtorCall( symbGetSubtype( base_ ), _
 	        astBuildVarField( this_, base_ ), TRUE ) )
 	fbSemanticModelObjectOperationEnd(semantic_operation, semantic_tree, iif(semantic_tree = NULL, "empty", "built"))
 end sub
 
 private sub hCallDtors( byval proc as FBSYMBOL ptr )
+	if( (proc = NULL) orelse (symbGetHashtb( proc ) = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as FBSYMBOL ptr parent = any
 
 	parent = symbGetNamespace( proc )
+	if( (parent = NULL) orelse (symbGetProcHeadParam( proc ) = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	dim as longint semantic_operation = fbSemanticModelObjectOperationBegin("complete-destruction", parent)
 
 	'' 1st) fields dtors
-	hCallFieldDtors( parent, proc )
+	hCallFieldDtors( *parent, *proc )
 
 	'' 2nd) base dtor
-	hCallBaseDtor( parent, proc )
+	hCallBaseDtor( *parent, *proc )
 	fbSemanticModelObjectOperationEnd(semantic_operation, NULL, "complete")
 
 end sub
@@ -2496,7 +2612,7 @@ function astProcAddStaticInstance _
 		dtorlist = xcallocate( len( TLIST ) )
 		parser.currproc->proc.ext->statdtor = dtorlist
 
-		listInit( dtorlist, 16, len( FB_DTORWRAPPER ), LIST_FLAGS_NOCLEAR )
+		listInit( dtorlist, DTOR_POOL_NODES, len( FB_DTORWRAPPER ), LIST_FLAGS_NOCLEAR )
 	end if
 
 	''

@@ -141,19 +141,19 @@ function astNewDEREF _
 	n->l = l    '' Can be NULL e.g. if it was a constant
 	n->ptr.ofs = ofs
 
-	function = n
+	return n
 end function
 
-function astLoadDEREF( byval n as ASTNODE ptr ) as IRVREG ptr
+function astLoadDEREF( byref n as ASTNODE ) as IRVREG ptr
 	dim as ASTNODE ptr l = any
 	dim as IRVREG ptr v1 = any, vp = any, vr = NULL
 
-	l = n->l
+	l = n.l
 	'' no index? can happen with absolute addresses + ptr typecasting
 	if( l = NULL ) then
 		if( ast.doemit ) then
-			vr = irAllocVRPTR( astGetFullType( n ), n->subtype, n->ptr.ofs, NULL )
-			vr->vector = n->vector
+			vr = irAllocVRPTR( n.dtype, n.subtype, n.ptr.ofs, NULL )
+			vr->vector = n.vector
 		end if
 		return vr
 	end if
@@ -167,19 +167,19 @@ function astLoadDEREF( byval n as ASTNODE ptr ) as IRVREG ptr
 			(typeGetClass(v1->dtype) <> FB_DATACLASS_INTEGER) or _
 			(typeGetSize(v1->dtype) <> env.pointersize) ) then
 
-			vp = irAllocVREG( typeAddrOf( astGetFullType( n ) ), n->subtype )
+			vp = irAllocVREG( typeAddrOf( n.dtype ), n.subtype )
 			irEmitADDR( AST_OP_DEREF, v1, vp )
 		else
 			vp = v1
 		end if
 
-		vr = irAllocVRPTR( astGetFullType( n ), n->subtype, n->ptr.ofs, vp )
-		vr->vector = n->vector
+		vr = irAllocVRPTR( n.dtype, n.subtype, n.ptr.ofs, vp )
+		vr->vector = n.vector
 	end if
 
 	astDelNode( l )
 
-	function = vr
+	return vr
 end function
 
 '' end of ast/nodes/ast-node-ptr.bas

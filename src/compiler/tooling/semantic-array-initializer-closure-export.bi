@@ -1,5 +1,8 @@
 '' Project: FreeBASIC compiler semantic observations
 '' File: tooling/semantic-array-initializer-closure-export.bi
+'' The module owns the element count until it writes the closing record. The
+'' parser retains the initializer trees.
+'' Private implementation include for semantic-expressions.bas.
 '' Purpose: Own counted original array-element coverage for one synchronous module.
 '' Responsibilities: Reset state and emit one independent full-mode closure header.
 '' This file intentionally does NOT contain: initializer role inference, AST ownership or code generation.

@@ -29,6 +29,7 @@
 #include once "support/containers/list.bi"
 #include once "backend/ir.bi"
 #include once "support/strings/dstr.bi"
+#include once "crt/mem.bi"
 
 '':::::
 function symbAddConst _
@@ -39,6 +40,10 @@ function symbAddConst _
 		byval value as FBVALUE ptr, _
 		byval attrib as FB_SYMBATTRIB _
 	) as FBSYMBOL ptr
+	if( value = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
 	dim as FBSYMBOL ptr sym = any
 
@@ -70,6 +75,10 @@ function symbReuseOrAddConst _
 		byval value as FBVALUE ptr, _
 		byval attrib as FB_SYMBATTRIB _
 	) as FBSYMBOL ptr
+	if( value = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
 	function = NULL
 
@@ -100,11 +109,9 @@ function symbReuseOrAddConst _
 				is_same = (value->s = sym->val.s)
 
 			case FB_DATATYPE_SINGLE, FB_DATATYPE_DOUBLE
-				'' Doing byte-by-byte comparison, instead of comparing floats,
-				'' as float comparisons are unreliable
-				assert( sizeof( value->f   ) = sizeof( ulongint ) )
-				assert( sizeof( sym->val.f ) = sizeof( ulongint ) )
-				is_same = (*cptr( ulongint ptr, @value->f ) = *cptr( ulongint ptr, @sym->val.f ))
+				'' Compare the stored bits so signed zero and NaN payloads
+				'' remain distinct. Both operands use FBVALUE.f storage.
+				is_same = (memcmp( @value->f, @sym->val.f, sizeof( FBVALUE.f ) ) = 0)
 
 			case else
 				assert( typeGetClass( dtype ) = FB_DATACLASS_INTEGER )
@@ -160,8 +167,6 @@ private function hAllocIntOrFloatConst _
 	static as zstring * FB_MAXINTNAMELEN+1 id
 	dim as FBARRAYDIM dTB(0)
 
-	function = NULL
-
 	id = "{fbnc}"
 	id += svalue
 
@@ -182,7 +187,7 @@ private function hAllocIntOrFloatConst _
 	s->var_.littext = ZstrAllocate( len( svalue ) )
 	*s->var_.littext = svalue
 
-	function = s
+	return s
 end function
 
 function symbAllocFloatConst( byval value as double, byval dtype as integer ) as FBSYMBOL ptr
@@ -211,8 +216,6 @@ function symbAllocStrConst _
 	static as zstring * FB_MAXINTNAMELEN+1 id, id_alias
 	static as FBARRAYDIM dTB(0)
 	dim as FBSYMBOL ptr s = any
-
-	function = NULL
 
 	'' the strlength passed isn't the real one because it doesn't
 	'' take into acount the escape characters
@@ -248,7 +251,7 @@ function symbAllocStrConst _
 	s->var_.littext = ZstrAllocate( internalstrlen )
 	*s->var_.littext = *sname
 
-	function = s
+	return s
 end function
 
 function symbAllocWStrConst _
@@ -260,8 +263,6 @@ function symbAllocWStrConst _
 	static as zstring * FB_MAXINTNAMELEN+1 id, id_alias
 	static as FBARRAYDIM dTB(0)
 	dim as FBSYMBOL ptr s = any
-
-	function = NULL
 
 	'' the strlength passed isn't the real one because it doesn't
 	'' take into acount the escape characters
@@ -306,7 +307,7 @@ function symbAllocWStrConst _
 	s->var_.littextw = WstrAllocate( internalstrlen )
 	*s->var_.littextw = *sname
 
-	function = s
+	return s
 end function
 
 sub symbDelConst( byval s as FBSYMBOL ptr )
@@ -319,9 +320,15 @@ sub symbDelConst( byval s as FBSYMBOL ptr )
 end sub
 
 function symbGetConstValueAsStr( byval s as FBSYMBOL ptr ) as string
+	if( s = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return ""
+	end if
 	select case( symbGetType( s ) )
 	case FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_FIXSTR, FB_DATATYPE_CHAR
-		function = *symbGetConstStr( s )->var_.littext
+		var lit = symbGetConstStr( s )
+		if( lit = NULL ) then return ""
+		function = *symbGetVarLitText( lit )
 
 	case FB_DATATYPE_DOUBLE
 		function = str( symbGetConstFloat( s ) )
@@ -339,13 +346,43 @@ function symbGetConstValueAsStr( byval s as FBSYMBOL ptr ) as string
 end function
 
 function symbCloneConst( byval sym as FBSYMBOL ptr ) as FBSYMBOL ptr
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 	'' no need to make a copy of fbvalue.str, if it's a literal,
 	'' it will be a non-local var
 	function = symbAddConst( NULL, symbGetType( sym ), symbGetSubtype( sym ), _
 	                         symbGetConstVal( sym ), symbGetAttrib( sym ) )
 end function
 
+const CONST_HEX_DIGITS_PER_BYTE = 2
+
+private function hUnicodeEscape( byval ch as ulong ) as string
+	'' The lexer accepts four hexadecimal digits for a UTF-16 unit or
+	'' eight for a complete supplementary code point on a UTF-32 host.
+	if( ch > &hFFFFul ) then return $"\U" + hex( ch, sizeof( ulong ) * CONST_HEX_DIGITS_PER_BYTE )
+	return $"\u" + hex( ch, sizeof( ushort ) * CONST_HEX_DIGITS_PER_BYTE )
+end function
+
+private function hNeedsLiteralEscape( byval ch as uinteger ) as integer
+	'' Keep ordinary text short enough to rescan even when the literal
+	'' contains a line break. Escape backslashes in the !"" form too.
+	select case ch
+	case 0, CHAR_CR, CHAR_LF, CHAR_QUOTE, CHAR_RSLASH, FB_INTSCAPECHAR
+		return TRUE
+	end select
+	return FALSE
+end function
+
+'' __FB_EVAL__ returns source that the lexer will read again. Double
+'' quotes inside a raw literal. Use escapes for line breaks and embedded
+'' nulls because neither can appear directly inside a physical token.
 function symbGetConstStrAsStr( byval s as FBSYMBOL ptr ) as zstring ptr
+	if( s = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return @""
+	end if
 
 	assert( (symbGetType( s ) = FB_DATATYPE_CHAR) _
 	        or (symbGetType( s ) = FB_DATATYPE_WCHAR) )
@@ -358,14 +395,23 @@ function symbGetConstStrAsStr( byval s as FBSYMBOL ptr ) as zstring ptr
 	if( symbGetType( s ) <> FB_DATATYPE_WCHAR ) then
 		dim textlen as integer
 		dim text as zstring ptr = hUnescape( symbGetVarLitText( s ), textlen )
-		if( len(*text) <> textlen ) then
+		if( (len(*text) <> textlen) orelse (instr( *text, any !"\r\n" ) <> 0) ) then
 			DZStrConcatAssign( res, "!" + QUOTE )
 			for i as integer = 0 to textlen - 1
-				DZStrConcatAssign( res, $"\x" & hex( cast( ulong, (*text)[i] ), 2 ) )
+				var ch = (*text)[i]
+				if( hNeedsLiteralEscape( ch ) ) then
+					DZStrConcatAssign( res, $"\x" & hex( ch, CONST_HEX_DIGITS_PER_BYTE ) )
+				else
+					DZStrConcatAssignC( res, ch )
+				end if
 			next
 		else
 			DZStrConcatAssign( res, "$" + QUOTE )
-			DZStrConcatAssign( res, text )
+			if( instr( *text, QUOTE ) ) then
+				DZStrConcatAssign( res, hReplace( text, QUOTE, QUOTE + QUOTE ) )
+			else
+				DZStrConcatAssign( res, text )
+			end if
 		end if
 		DZStrConcatAssign( res, QUOTE )
 
@@ -375,16 +421,7 @@ function symbGetConstStrAsStr( byval s as FBSYMBOL ptr ) as zstring ptr
 		dim text as wstring ptr = hUnescapeW( symbGetVarLitTextW( s ), textlen )
 		DZStrConcatAssign( res, "!" + QUOTE )
 		for i as integer = 0 to textlen - 1
-			'' Only a UTF-32 host code unit can require the eight-digit form.
-			#if sizeof(wstring) = 4
-			if( cast( ulong, (*text)[i] ) >= &h10000ul ) then
-				DZStrConcatAssign( res, $"\U" & hex( cast( ulong, (*text)[i] ), 8 ) )
-			else
-			#endif
-				DZStrConcatAssign( res, $"\u" & hex( cast( ulong, (*text)[i] ), 4 ) )
-			#if sizeof(wstring) = 4
-			end if
-			#endif
+			DZStrConcatAssign( res, hUnicodeEscape( culng( (*text)[i] ) ) )
 		next
 		DZStrConcatAssign( res, QUOTE )
 	end if
@@ -394,6 +431,10 @@ function symbGetConstStrAsStr( byval s as FBSYMBOL ptr ) as zstring ptr
 end function
 
 function symbGetConstStrAsWstr( byval s as FBSYMBOL ptr ) as wstring ptr
+	if( s = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return @wstr( "" )
+	end if
 
 	assert( (symbGetType( s ) = FB_DATATYPE_CHAR) _
 	        or (symbGetType( s ) = FB_DATATYPE_WCHAR) )
@@ -406,22 +447,23 @@ function symbGetConstStrAsWstr( byval s as FBSYMBOL ptr ) as wstring ptr
 	if( symbGetType( s ) = FB_DATATYPE_WCHAR ) then
 		dim textlen as integer
 		dim text as wstring ptr = hUnescapeW( symbGetVarLitTextW( s ), textlen )
-		if( len(*text) <> textlen ) then
+		if( (len(*text) <> textlen) orelse (instr( *text, any wstr( !"\r\n" ) ) <> 0) ) then
 			DWStrConcatAssign( res, "!" + QUOTE )
 			for i as integer = 0 to textlen - 1
-				#if sizeof(wstring) = 4
-				if( cast( ulong, (*text)[i] ) >= &h10000ul ) then
-					DWStrConcatAssign( res, $"\U" & hex( cast( ulong, (*text)[i] ), 8 ) )
+				var ch = culng( (*text)[i] )
+				if( hNeedsLiteralEscape( ch ) ) then
+					DWStrConcatAssign( res, hUnicodeEscape( ch ) )
 				else
-				#endif
-					DWStrConcatAssign( res, $"\u" & hex( cast( ulong, (*text)[i] ), 4 ) )
-				#if sizeof(wstring) = 4
+					DWStrConcatAssignC( res, ch )
 				end if
-				#endif
 			next
 		else
 			DWStrConcatAssign( res, "$" + QUOTE )
-			DWStrConcatAssign( res, text )
+			if( instr( *text, wstr( QUOTE ) ) ) then
+				DWStrConcatAssign( res, hReplaceW( text, wstr( QUOTE ), wstr( QUOTE + QUOTE ), textlen ) )
+			else
+				DWStrConcatAssign( res, text )
+			end if
 		end if
 		DWStrConcatAssign( res, QUOTE )
 
@@ -432,7 +474,7 @@ function symbGetConstStrAsWstr( byval s as FBSYMBOL ptr ) as wstring ptr
 		DWStrConcatAssign( res, "!" + QUOTE )
 		for i as integer = 0 to textlen - 1
 			'' A narrow source byte always fits in a four-digit escape.
-			DWStrConcatAssign( res, $"\u" & hex( cast( ulong, (*text)[i] ), 4 ) )
+			DWStrConcatAssign( res, hUnicodeEscape( (*text)[i] ) )
 		next
 		DWStrConcatAssign( res, QUOTE )
 	end if

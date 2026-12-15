@@ -1241,6 +1241,7 @@ send_source_tree() {
 		--exclude='./.build*' \
 		--exclude='./OMA' \
 		--exclude='./OMA_old' \
+		--exclude='./local_build_scripts' \
 		--exclude='./win95' \
 		--exclude='./winCE' \
 		--exclude='./remote_probe_temp' \

@@ -182,6 +182,8 @@ int fb_gfx3_input_platform_gamepad_motion(FB_GFX3_INPUT_STATE *input,
 int fb_gfx3_input_platform_gamepad_replace(FB_GFX3_INPUT_STATE *input,
 	int device_id, int connected, ssize_t buttons, const float *axis,
 	float left_trigger, float right_trigger, ssize_t dpad);
+int fb_gfx3_input_platform_gamepad_remove(FB_GFX3_INPUT_STATE *input,
+	int device_id);
 int fb_gfx3_input_platform_gamepad_key(FB_GFX3_INPUT_STATE *input,
 	int device_id, ssize_t button, ssize_t dpad, int pressed);
 int fb_gfx3_input_gamepad_snapshot(FB_GFX3_INPUT_STATE *input, ssize_t index,

@@ -51,7 +51,7 @@ sub parserLetEnd
 end sub
 
 function hIsAssignToken( byval token as integer ) as integer
-	function = (token = FB_TK_ASSIGN) or (token = FB_TK_DBLEQ)
+	function = (token = FB_TK_ASSIGN) orelse (token = FB_TK_DBLEQ)
 end function
 
 function cAssignToken( ) as integer
@@ -66,7 +66,6 @@ end function
 function cOperator( byval is_overload as integer ) as integer
 	dim as integer op = any, tk = any
 
-	function = INVALID
 	op = INVALID
 
 	tk = lexGetToken( )
@@ -99,7 +98,7 @@ function cOperator( byval is_overload as integer ) as integer
 	     FB_TK_FOR, FB_TK_STEP, FB_TK_NEXT
 
 		if( is_overload = FALSE ) then
-			exit function
+			return INVALID
 		end if
 
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
@@ -163,7 +162,7 @@ function cOperator( byval is_overload as integer ) as integer
 
 		return op
 	case else
-		exit function
+		return INVALID
 	end select
 
 	lexSkipToken( LEXCHECK_POST_SUFFIX )
@@ -178,7 +177,7 @@ function cOperator( byval is_overload as integer ) as integer
 		op = astGetOpSelfVer( op )
 	end if
 
-	function = op
+	return op
 end function
 
 sub cAssignment( byval l as ASTNODE ptr, byval source_start as LEX_LOCATION ptr )
@@ -372,7 +371,7 @@ private function hAssignFromField _
 		fbSemanticModelRecordLetInputs(semantic_inputs, expr, fld, num, semantic_operator, *semantic_destination)
 	end if
 
-	function = expr
+	return expr
 
 end function
 
@@ -388,8 +387,6 @@ function cAssignmentOrPtrCall _
 	dim as integer ismult = FALSE
 	dim as ASTNODE ptr expr = any
 	dim as FBSYMBOL ptr fld = any
-
-	function = FALSE
 
 	'' not LET?
 	if( lexGetToken( ) <> FB_TK_LET ) then
@@ -413,7 +410,7 @@ function cAssignmentOrPtrCall _
 		'' are not just noconv casts.
 		if( astSkipNoConvCAST( expr ) <> astSkipCASTs( expr ) ) then
 			errReport( FB_ERRMSG_INVALIDDATATYPES )
-			exit function
+			return FALSE
 		end if
 
 		return cAssignmentOrPtrCallEx( expr )
@@ -432,7 +429,7 @@ function cAssignmentOrPtrCall _
 
 	if( cCompStmtIsAllowed( FB_CMPSTMT_MASK_CODE ) = FALSE ) then
 		hSkipStmt( )
-		exit function
+		return FALSE
 	end if
 
 	'' LET | '('
@@ -454,7 +451,8 @@ function cAssignmentOrPtrCall _
 
 	'' multiple..
 	dim as integer exprcnt = 0
-	dim as integer semantic_full = fbSemanticModelFullEnabled( ), semantic_slot = 0
+	dim as integer semantic_full = fbSemanticModelFullEnabled( )
+	dim as integer semantic_slot = 0
 	dim as LEX_LOCATION semantic_destinations()
 	if( semantic_full ) then redim semantic_destinations(0 to 15)
 
@@ -555,7 +553,7 @@ function cAssignmentOrPtrCall _
 			listDelNode( @parser.stmt.let.list, node )
 		loop
 
-		exit function
+		return FALSE
 	end if
 
 	'' proc call?
@@ -593,7 +591,7 @@ function cAssignmentOrPtrCall _
 				if( semantic_full ) then semantic_destination = @semantic_destinations(exprcnt - 1)
 				expr = hAssignFromField( fld, node->expr, tmp, exprcnt, semantic_operator, semantic_destination )
 				if( expr = NULL ) then
-					exit function
+					return FALSE
 				end if
 
 				tree = astNewLINK( tree, expr, AST_LINK_RETURN_NONE )
@@ -609,7 +607,7 @@ function cAssignmentOrPtrCall _
 	'' that may need to be destroyed
 	astAdd( tree )
 
-	function = TRUE
+	return TRUE
 end function
 
 '' end of parser/statements/parser-assignment.bas

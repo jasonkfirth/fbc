@@ -416,13 +416,17 @@ if [ "$SKIP_EXAMPLEAGEDDON" -eq 0 ]; then
 fi
 
 if [ "$SKIP_OMA" -eq 0 ]; then
-	msg "building, packaging, and launch-qualifying the OMA corpus"
-	oma_arguments=( --stability 15 )
-	if [ "$RESUME_TESTS" -eq 1 ]; then
-		oma_arguments+=( --resume )
+	oma_runner="$ROOT_REAL/local_build_scripts/wince/run-oma-games.sh"
+	if [ -f "$oma_runner" ]; then
+		msg "building, packaging, and launch-qualifying the OMA corpus"
+		oma_arguments=( --stability 15 )
+		if [ "$RESUME_TESTS" -eq 1 ]; then
+			oma_arguments+=( --resume )
+		fi
+		run bash "$oma_runner" "${oma_arguments[@]}"
+	else
+		msg "skipping the OMA corpus because the local runner is missing"
 	fi
-	run "$ROOT_REAL/build_scripts/wince/run-oma-games.sh" \
-		"${oma_arguments[@]}"
 fi
 
 msg "Windows CE ARM release workflow completed"

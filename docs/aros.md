@@ -255,7 +255,7 @@ and Markdown reports, guest logs, and resumable state are written below
 Build and package every OMA or OpenSlicks source tree present in the workspace:
 
 ```sh
-./build_scripts/aros-build-oma-games.sh \
+./local_build_scripts/aros-build-oma-games.sh \
   --targets x86_64,m68k,arm
 ```
 
@@ -267,7 +267,7 @@ matrix.
 Launch-qualify the built games with:
 
 ```sh
-./build_scripts/aros-run-oma-games.sh \
+./local_build_scripts/aros-run-oma-games.sh \
   --targets x86_64,m68k,arm --skip-build
 ```
 

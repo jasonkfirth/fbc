@@ -88,8 +88,14 @@ def main() -> int:
                         text = cfile.read_text()
                         assert re.search(r'const int32\s*\*\s*READONLY_TARGET;',text), 'pointee qualifiers must survive aggregate storage'
                         if version=='candidate':
-                            assert not re.search(r'^\s*struct\s+[A-Za-z0-9_$]+\s+vr\$\d+\s*=\s*GET_AGGREGATE\(',text,re.M)
-                            assert re.search(r'^\s*vr\$\d+\s*=\s*GET_AGGREGATE\(',text,re.M)
+                            # A jump may cross the declaration, so every aggregate
+                            # call must be a separate assignment. Accept both
+                            # spellings of a compiler-generated virtual register.
+                            vreg = r'(?:fb_c_vreg_|vr\$)\d+'
+                            call = r'\s*=\s*GET_AGGREGATE\('
+                            assert not re.search(r'^\s*struct\s+[\w$]+\s+' + vreg + call,text,re.M)
+                            assignments = re.findall(r'^\s*' + vreg + call,text,re.M)
+                            assert assignments and len(assignments) == len(re.findall(call,text))
                         for optimization in ('O0','O2'):
                             warnings = (audit.GCC_WARNINGS+['-fno-diagnostics-show-caret'] if backend=='gcc'
                                         else ['-Weverything','-fno-caret-diagnostics'])

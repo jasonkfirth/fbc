@@ -43,7 +43,6 @@ enum FB_ERRMSG
 	FB_ERRMSG_EXPECTEDTO
 	FB_ERRMSG_EXPECTEDNEXT
 	FB_ERRMSG_EXPECTEDVAR
-	FB_ERRMSG_EXPECTEDIDENTIFIER        = FB_ERRMSG_EXPECTEDVAR
 	FB_ERRMSG_EXPECTEDMINUS
 	FB_ERRMSG_EXPECTEDCOMMA
 	FB_ERRMSG_SYNTAXERROR
@@ -374,6 +373,9 @@ enum FB_ERRMSG
 	FB_ERRMSGS
 end enum
 
+'' Keep the legacy spelling as an alias, not a separate enum value.
+const FB_ERRMSG_EXPECTEDIDENTIFIER = FB_ERRMSG_EXPECTEDVAR
+
 '' -------------------------------------------------------------------------
 '' Warning identities
 '' -------------------------------------------------------------------------
@@ -472,7 +474,7 @@ declare sub errPushParamLocation _
 	( _
 		byval proc as FBSYMBOL_ ptr, _
 		byval tk as integer, _
-		byval paramindex as integer, _
+		byval paramnum as integer, _
 		byval paramid as const zstring ptr _
 	)
 declare sub errPopParamLocation( )
@@ -518,16 +520,16 @@ declare sub errReportWarnEx _
 declare sub errReportParam _
 	( _
 		byval proc as FBSYMBOL_ ptr, _
-		byval pnum as integer, _
-		byval pid as const zstring ptr, _
+		byval paramnum as integer, _
+		byval paramid as const zstring ptr, _
 		byval msgnum as integer _
 	)
 
 declare sub errReportParamWarn _
 	( _
 		byval proc as FBSYMBOL_ ptr, _
-		byval pnum as integer, _
-		byval pid as const zstring ptr, _
+		byval paramnum as integer, _
+		byval paramid as const zstring ptr, _
 		byval msgnum as integer _
 	)
 

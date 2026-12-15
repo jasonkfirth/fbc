@@ -50,10 +50,16 @@ models without those receipts report the encoding unavailable.
 `-semantic-extra-facts <list>` requests additional full-model source
 observations. The comma-separated names are `hints`, `declarators`, `keywords`,
 `macro-access`, `includes`, `builtins`, `literal-groups`, `preprocessor`,
-`initializers`, `type-shapes` and `native-bytes`; `all` requests all eleven. Repeated options accumulate requests.
+`initializers`, `type-shapes`, `native-bytes` and `numeric-conversions`.
+The `all` option requests all twelve. Repeated options accumulate requests.
 The complete request `none` clears them. Names are case-insensitive, surrounding
 spaces are ignored, and unknown names or empty list fields are rejected before
 the request is changed. No extra group is enabled by default.
+
+In a full model, `numeric-conversions` enables the `source-numeric-conversions`
+and `source-numeric-truth-inputs` capabilities. When supplying an external
+bundle, the caller must request the groups its consumer needs at export time.
+A reader cannot add missing observations to a completed bundle.
 
 The groups publish identifier type-hint inputs and completion counts; native
 declarator membership and formal-list closure; parser-consumed keyword origins;
@@ -1062,7 +1068,16 @@ includes are not dependencies. At 5,000 paths, dependency completeness becomes
 zero; consumers validating source-backed facts must not treat omissions as
 unrelated files. Root modules remain M records only when their stage commits.
 
-Each module buffer is limited to 1.75 GiB, symbols to one million per module,
+The exporter stages complete records in a 4 MiB memory window. A single
+larger record can grow the window. Completed windows spill to one private
+journal beside the output. The last expression remains in memory until
+the parser finishes refining it. A successful module copies only its own
+journal prefix and remaining window to the staged output. A restart or
+failed module discards both and rolls back the string dictionary. The
+journal is reused between modules and removed at close. Allow temporary
+disk space for the largest module in addition to the staged sidecar.
+
+Each module is limited to 1.75 GiB of staged records, symbols to one million per module,
 model-wide symbol identity IDs to 4,718,592 per model, nodes to 4,718,592 per
 model, expressions/bindings/implicit calls to one million per model, and details
 to 83,886,080 per model. The strict linter and independent reader default to a
@@ -1110,13 +1125,14 @@ the compiler reuses an existing signature. The unused preliminary header and
 its formals receive canonical-symbol relationships to that selected signature
 and its corresponding formals. Their unfinished ABI metadata is not exported.
 
-Run `make compiler-semantic-corpus-test` to export the maintained OMA native
+With the OMA runner in `local_build_scripts/`, run
+`make compiler-semantic-corpus-test` to export the maintained OMA native
 programs with GCC, LLVM, and Clang. The corpus runner freezes the compiler,
 headers, BASIC inputs, and independent validator, validates each full/compact model and physical range,
 checks every translation unit and dependency, and compares full/compact expression
 facts. It also requires byte-identical backend emission with export disabled,
 full, and compact. This is an emission and semantic audit, not a gameplay test.
-For retained artifacts, run `build_scripts/test-compiler-semantic-corpus.py`
+For retained artifacts, run `local_build_scripts/test-compiler-semantic-corpus.py`
 with `--fbc bin/fbc --output <new-directory>`; `--backend` and `--program` select
 smaller runs.
 
@@ -4936,6 +4952,12 @@ observation did not mark an input identity or source interval missing. An
 unavailable status stays explicit; consumers must not infer completeness from
 the presence of some EX rows. IIf inputs use H records rather than EX operation
 records, so their count has a separate capability and receipt.
+
+An ordinary pointer field assignment can be parsed outside an expression
+range. Its optional receiver observation adds no operand to the statement.
+Skipping that observation leaves the coverage of a macro such as
+`p->flags Or= 1` intact. A missing required operand still makes coverage
+unavailable, so readers can request expanded source when needed.
 
 These additive receipts let compiler-backed rules distinguish an empty parsed
 input set from an incomplete export. They add no AST code and change no parsing,

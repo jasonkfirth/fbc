@@ -75,10 +75,10 @@ function cComment _
 		end if
 
 		lex.ctx->reclevel -= 1
-		function = TRUE
+		return TRUE
 
 	case else
-		function = FALSE
+		return FALSE
 	end select
 
 end function

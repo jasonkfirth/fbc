@@ -43,7 +43,8 @@ function cLabel as integer
 	dim as LEX_LOCATION statement_source = lexGetCurrentLocation( )
 	dim as integer statement_errors = errGetCount( )
 	dim as longint statement = 0
-	dim as integer statement_token = lexGetToken( ), statement_class = lexGetClass( )
+	dim as integer statement_token = lexGetToken( )
+	dim as integer statement_class = lexGetClass( )
 	dim as FBSYMBOL ptr l = NULL
 	dim as FBSYMCHAIN ptr chain_ = any
 	dim as LEX_LOCATION semantic_site = lexGetCurrentLocation( )

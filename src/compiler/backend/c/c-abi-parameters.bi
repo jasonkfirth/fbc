@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-abi-parameters.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Express ignored formal parameters required by a calling contract.
 	Responsibilities: Own per-output names and check unused parameters against
 	the complete emitted procedure body.
@@ -73,9 +74,9 @@ end sub
 private sub hCAbiInit( )
 	hCAbiFinish( )
 	'' Match the existing procedure pool block size; the pools grow as needed.
-	listInit(@c_abi_procs, 32, sizeof(CABIPROC), LIST_FLAGS_CLEAR)
-	listInit(@c_abi_params, 32, sizeof(CABIPARAM), LIST_FLAGS_CLEAR)
-	hashInit(@c_abi_names, 128, FALSE) '' Chained buckets do not cap procedure count.
+	listInit(@c_abi_procs, C_POOL_NODES, sizeof(CABIPROC), LIST_FLAGS_CLEAR)
+	listInit(@c_abi_params, C_POOL_NODES, sizeof(CABIPARAM), LIST_FLAGS_CLEAR)
+	hashInit(@c_abi_names, C_PROC_HASH_BUCKETS, FALSE) '' Chained buckets do not cap procedure count.
 	c_abi_ready = TRUE
 end sub
 
@@ -157,6 +158,7 @@ private function hCAbiFind _
 	  byval begin_at as uinteger, byval needle as const ubyte ptr, _
 	  byval needle_length as uinteger, byref found as uinteger ) as integer
 
+	if( (buffer = NULL) orelse (needle = NULL) ) then return FALSE
 	if( begin_at > size orelse needle_length = 0 ) then return FALSE
 	if( needle_length > size - begin_at ) then return FALSE
 	var last = size - needle_length
@@ -187,6 +189,8 @@ private function hCAbiHasReference _
 	  byval body_first as uinteger, byval identifier as const ubyte ptr, _
 	  byval name_length as uinteger ) as integer
 
+	if( (buffer = NULL) orelse (identifier = NULL) orelse (name_length = 0) ) then return FALSE
+	if( body_first > body_last ) then return FALSE
 	'' Short C ABI names must not match parts of unrelated identifiers.
 	'' Strings and comments may conservatively retain a name; they cannot
 	'' cause a required parameter name to be removed.
@@ -214,7 +218,7 @@ private sub hCAbiRemoveDebugRetention(byval identifier as const zstring ptr)
 	var param = entry->parameters
 	while( param <> NULL )
 		assert(param->insert_at >= cuint(position - 1 + len(marker)))
-		param->insert_at -= len(marker)
+		param->insert_at -= cuint(len(marker))
 		param = param->next_param
 	wend
 	header = left(header, position - 1) + mid(header, position + len(marker))
@@ -222,6 +226,8 @@ private sub hCAbiRemoveDebugRetention(byval identifier as const zstring ptr)
 end sub
 
 private sub hCAbiPrepare( byval buffer as const ubyte ptr, byval size as uinteger )
+	if( (buffer = NULL) orelse (size = 0) ) then exit sub
+
 	dim as uinteger search_at = 0
 	var entry = c_abi_definitions
 	while( entry <> NULL )
@@ -248,8 +254,8 @@ private sub hCAbiPrepare( byval buffer as const ubyte ptr, byval size as uintege
 				case asc("#")
 					'' Debug emission can reset the source line between a named
 					'' header and its brace. Skip only the directive we emit.
-					if( size - body_first < 6 ) then exit while
-					if( memcmp(buffer + body_first, strptr("#line "), 6) <> 0 ) then exit while
+					if( size - body_first < len("#line ") ) then exit while
+					if( memcmp(buffer + body_first, strptr("#line "), len("#line ")) <> 0 ) then exit while
 					while( body_first < size )
 						if( buffer[body_first] = asc(!"\n") ) then exit while
 						body_first += 1
@@ -336,12 +342,19 @@ end sub
 
 private function hCAbiWriteChunk( byval buffer as const ubyte ptr, byval size as uinteger ) as integer
 	if( size = 0 ) then return TRUE
+	if( buffer = NULL ) then return FALSE
 	return (put(#env.outf.num, , *buffer, size) = 0)
 end function
 
 private function hCAbiWriteOutput _
 	( byval buffer as const ubyte ptr, byval size as uinteger ) as integer
 
+	'' Even an empty module must close outstanding semantic signatures.
+	if( size = 0 ) then
+		if( c_abi_ready ) then hCAbiSemanticHeaders( )
+		return TRUE
+	end if
+	if( buffer = NULL ) then return FALSE
 	if( c_abi_ready = FALSE ) then
 		return hCAbiWriteChunk(buffer, size)
 	end if
@@ -373,7 +386,7 @@ private function hCAbiWriteOutput _
 						ignored_index += 1
 						var text = " enum { fb_c_abi_ignored_" + str(ignored_index) + _
 							" = sizeof(&" + *param->name + ") };"
-						if( hCAbiWriteChunk(cptr(const ubyte ptr, strptr(text)), len(text)) = FALSE ) then return FALSE
+						if( hCAbiWriteChunk(cptr(const ubyte ptr, strptr(text)), cuint(len(text))) = FALSE ) then return FALSE
 					end if
 					param = param->next_param
 				wend
@@ -388,7 +401,7 @@ private function hCAbiWriteOutput _
 			if( hCAbiWriteChunk(buffer + cursor, position - cursor) = FALSE ) then return FALSE
 			if( hCAbiWriteChunk(cptr(const ubyte ptr, strptr(C_ABI_C23_BEGIN)), len(C_ABI_C23_BEGIN)) = FALSE ) then return FALSE
 			var unnamed_header = hCAbiUnnamedHeader(entry)
-			if( hCAbiWriteChunk(cptr(const ubyte ptr, strptr(unnamed_header)), len(unnamed_header)) = FALSE ) then return FALSE
+			if( hCAbiWriteChunk(cptr(const ubyte ptr, strptr(unnamed_header)), cuint(len(unnamed_header))) = FALSE ) then return FALSE
 			if( hCAbiWriteChunk(cptr(const ubyte ptr, strptr(C_ABI_C23_ELSE)), len(C_ABI_C23_ELSE)) = FALSE ) then return FALSE
 			if( hCAbiWriteChunk(buffer + position, header_length) = FALSE ) then return FALSE
 			if( hCAbiWriteChunk(cptr(const ubyte ptr, strptr(C_ABI_C23_END)), len(C_ABI_C23_END)) = FALSE ) then return FALSE
@@ -401,7 +414,7 @@ private function hCAbiWriteOutput _
 				while( param <> NULL )
 					if( param->emit_unused ) then
 						var text = "(void)" + *param->name + ";" + NEWLINE
-						if( hCAbiWriteChunk(cptr(const ubyte ptr, strptr(text)), len(text)) = FALSE ) then return FALSE
+						if( hCAbiWriteChunk(cptr(const ubyte ptr, strptr(text)), cuint(len(text))) = FALSE ) then return FALSE
 					end if
 					param = param->next_param
 				wend

@@ -99,6 +99,8 @@ Environment:
   ANDROID_CMDLINE_TOOLS_URL
                       Android command line tools zip URL
   JAVA_RUNTIME_URL    Portable Windows JDK zip URL
+  ANDROID_SDK_ROOT    Existing SDK/NDK cache to reuse with --skip-sdk
+  JAVA_RUNTIME_ROOT   Existing portable Java runtime to reuse
 EOF
 }
 
@@ -347,10 +349,10 @@ if [ -z "$HOST_TRIPLET" ]; then
 	HOST_TRIPLET="x86_64-w64-mingw32"
 fi
 
-SDKROOT="$BUILDROOT/android-sdk"
+SDKROOT="${ANDROID_SDK_ROOT:-$BUILDROOT/android-sdk}"
 CMDLINE_ROOT="$SDKROOT/cmdline-tools/latest"
 SDKMANAGER="$CMDLINE_ROOT/bin/sdkmanager.bat"
-JAVA_ROOT="$BUILDROOT/java"
+JAVA_ROOT="${JAVA_RUNTIME_ROOT:-$BUILDROOT/java}"
 WORKTREE="$WORKROOT/android"
 STAGEDIR="$STAGEROOT/fbc-android"
 DISTNAME="FreeBASIC-${FBVERSION}-fbc-android"

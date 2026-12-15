@@ -841,7 +841,7 @@ declare function emitPUSH _
 
 declare function emitPOP _
 	( _
-		byval svreg as IRVREG ptr _
+		byval dvreg as IRVREG ptr _
 	) as EMIT_NODE ptr
 
 declare function emitPUSHUDT _
@@ -883,14 +883,14 @@ declare function emitSTKCLEAR _
 declare function emitDBGLineBegin _
 	( _
 		byval proc as FBSYMBOL ptr, _
-		byval ex as integer, _
+		byval lnum as integer, _
 		byval filename as zstring ptr _
 	) as EMIT_NODE ptr
 
 declare function emitDBGLineEnd _
 	( _
 		byval proc as FBSYMBOL ptr, _
-		byval ex as integer _
+		byval lnum as integer _
 	) as EMIT_NODE ptr
 
 declare function emitDBGScopeBegin _

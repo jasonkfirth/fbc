@@ -1,6 +1,7 @@
 /'
 	Project: FreeBASIC C backend
 	File: backend/c/c-format-locals.bi
+	Private implementation include for ir-hlc.bas.
 	Purpose: Retain literal format contracts through private pointer bindings.
 	Responsibilities: Check complete-body storage uses, track direct stores within
 	a basic block and retain closed IIF format choices beside the evaluated pointer.
@@ -45,13 +46,13 @@ end sub
 
 private sub hCFormatLocalsInit()
 	hCFormatLocalsFinish()
-	listInit(@c_format_locals, 16, sizeof(CFORMATLOCAL), LIST_FLAGS_CLEAR)
+	listInit(@c_format_locals, C_LOCAL_LIST_NODES, sizeof(CFORMATLOCAL), LIST_FLAGS_CLEAR)
 	c_format_locals_ready = TRUE
 	c_format_local_value_emitted = FALSE
 end sub
 
 private function hCFormatLocalFind(byval sym as FBSYMBOL ptr) as CFORMATLOCAL ptr
-	if( sym = NULL or c_format_locals_ready = FALSE ) then return NULL
+	if( sym = NULL orelse c_format_locals_ready = FALSE ) then return NULL
 	var entry = cptr(CFORMATLOCAL ptr, listGetHead(@c_format_locals))
 	while( entry <> NULL )
 		if( entry->sym = sym andalso *entry->identifier = hGetCId(sym) ) then return entry
@@ -64,6 +65,7 @@ private function hCFormatLocalParameter(byval param as FBSYMBOL ptr) as integer
 	if( param = NULL orelse param->class <> FB_SYMBCLASS_PARAM ) then return FALSE
 	if( symbGetParamMode(param) <> FB_PARAMMODE_BYVAL ) then return FALSE
 	var proc = symbGetParent(param)
+	if( proc = NULL orelse symbIsProc(proc) = FALSE ) then return FALSE
 	if( symbGetProcMode(proc) <> FB_FUNCMODE_CDECL ) then return FALSE
 	if( symbGetIsParsed(proc) or symbGetIsFuncPtr(proc) ) then return FALSE
 	var identifier = symbGetMangledName(proc)
@@ -96,7 +98,7 @@ end function
 
 private function hCFormatLocalCandidate(byval sym as FBSYMBOL ptr) as integer
 	if( sym = NULL orelse symbIsVar(sym) = FALSE ) then return FALSE
-	if( symbIsLocal(sym) = FALSE or symbIsParamVar(sym) or symbIsRef(sym) ) then return FALSE
+	if( symbIsLocal(sym) = FALSE orelse symbIsParamVar(sym) orelse symbIsRef(sym) ) then return FALSE
 	if( (sym->attrib and (FB_SYMBATTRIB_STATIC or FB_SYMBATTRIB_SHARED or _
 	    FB_SYMBATTRIB_PUBLIC or FB_SYMBATTRIB_COMMON or FB_SYMBATTRIB_EXTERN or _
 	    FB_SYMBATTRIB_IMPORT or FB_SYMBATTRIB_FUNCRESULT or FB_SYMBATTRIB_DESCRIPTOR)) <> 0 ) then return FALSE
@@ -147,25 +149,30 @@ private function hCFormatAstChoices(byval n as ASTNODE ptr, _
 	if( index < 0 ) then return FALSE
 	var param = symbGetProcHeadParam(n->sym)
 	for i as integer = 1 to index
+		if( param = NULL ) then return FALSE
 		param = symbGetNext(param)
 	next
+	if( param = NULL ) then return FALSE
+	var plural_param = symbGetNext(param)
+	if( plural andalso plural_param = NULL ) then return FALSE
 	var arg = n->r
 	while( arg <> NULL )
 		if( arg->sym = param ) then first = hCFormatAstLiteral(arg->l)
-		if( plural andalso arg->sym = symbGetNext(param) ) then second = hCFormatAstLiteral(arg->l)
+		if( plural andalso arg->sym = plural_param ) then second = hCFormatAstLiteral(arg->l)
 		arg = arg->r
 	wend
 	return first <> NULL andalso (plural = FALSE orelse second <> NULL)
 end function
 
 private sub hCFormatIifCollect(byval n as ASTNODE ptr)
+	if( n = NULL ) then exit sub
 	if( n->class <> AST_NODECLASS_IIF orelse hCFormatLocalCandidate(n->sym) = FALSE ) then exit sub
 	if( symbIsTemp(n->sym) = FALSE orelse hCFormatLocalFind(n->sym) <> NULL ) then exit sub
 	if( n->l = NULL orelse n->l->class <> AST_NODECLASS_VAR ) then exit sub
 	if( n->l->sym <> n->sym or n->l->var_.ofs <> 0 ) then exit sub
-	if( n->r = NULL orelse n->r->r = NULL ) then exit sub
+	if( n->r = NULL ) then exit sub
 	var branches = n->r->r
-	if( branches->class <> AST_NODECLASS_LINK ) then exit sub
+	if( branches = NULL orelse branches->class <> AST_NODECLASS_LINK ) then exit sub
 	dim as FBSYMBOL ptr choices(0 to 3)
 	for i as integer = 0 to 1
 		var branch = iif(i = 0, branches->l, branches->r)
@@ -189,23 +196,25 @@ private sub hCFormatIifCollect(byval n as ASTNODE ptr)
 	next
 end sub
 
-private function hCFormatIifOnlyUses(byval n as ASTNODE ptr, byval owner as ASTNODE ptr) as integer
+private function hCFormatIifOnlyUses(byval n as ASTNODE ptr, byref owner as ASTNODE) as integer
 	if( n = NULL ) then return TRUE
-	if( n->sym = owner->sym ) then
-		if( n <> owner and n <> owner->l and n->class <> AST_NODECLASS_DECL ) then
-			var branches = owner->r->r
+	if( n->sym = owner.sym ) then
+		if( n <> @owner andalso n <> owner.l andalso n->class <> AST_NODECLASS_DECL ) then
+			if( owner.r = NULL ) then return FALSE
+			var branches = owner.r->r
+			if( branches = NULL orelse branches->l = NULL orelse branches->r = NULL ) then return FALSE
 			if( n <> branches->l->l and n <> branches->r->l ) then return FALSE
 		end if
 	end if
 	if( n->class = AST_NODECLASS_CALL ) then
-		if( n->call.tmpres = owner->sym ) then return FALSE
+		if( n->call.tmpres = owner.sym ) then return FALSE
 		var item = n->call.strtail
 		while( item <> NULL )
-			if( item->sym = owner->sym or hCReadOnlyLocalContains(item->srctree, owner->sym) ) then return FALSE
+			if( item->sym = owner.sym orelse hCReadOnlyLocalContains(item->srctree, owner.sym) ) then return FALSE
 			item = item->prev
 		wend
-		if( hCReadOnlyLocalContains(n->call.profbegin, owner->sym) ) then return FALSE
-		if( hCReadOnlyLocalContains(n->call.profend, owner->sym) ) then return FALSE
+		if( hCReadOnlyLocalContains(n->call.profbegin, owner.sym) ) then return FALSE
+		if( hCReadOnlyLocalContains(n->call.profend, owner.sym) ) then return FALSE
 	end if
 	return hCFormatIifOnlyUses(n->l, owner) andalso hCFormatIifOnlyUses(n->r, owner)
 end function
@@ -244,6 +253,7 @@ end function
 
 private function hCFormatCopyOnlyUses(byval n as ASTNODE ptr, _
 	byval source as FBSYMBOL ptr, byval destination as FBSYMBOL ptr) as integer
+	if( n = NULL ) then return TRUE
 	if( hCReadOnlyLocalCheck(n, source) ) then return TRUE
 	'' The destination has already passed complete-body validation. Copying
 	'' into that binding exposes neither the source slot nor a writable alias.
@@ -285,7 +295,7 @@ end sub
 
 private sub hCFormatLocalsBegin(byval first as ASTNODE ptr)
 	hCFormatLocalsClear()
-	if( c_format_locals_ready = FALSE or c_abi_body_complete = FALSE ) then exit sub
+	if( c_format_locals_ready = FALSE orelse c_abi_body_complete = FALSE ) then exit sub
 	'' Implicit IIF slots have their own complete-use proof in debug builds.
 	'' Ordinary source bindings still use the scalar storage-analysis gate.
 	var n = first
@@ -302,7 +312,7 @@ private sub hCFormatLocalsBegin(byval first as ASTNODE ptr)
 			'' exposure, pointee write or opaque operation rejects the binding.
 			var valid = FALSE
 			if( entry->iif_owner <> NULL ) then
-				valid = hCFormatIifOnlyUses(n, entry->iif_owner)
+				valid = hCFormatIifOnlyUses(n, *entry->iif_owner)
 			else
 				valid = hCReadOnlyLocalCheck(n, entry->sym)
 			end if
@@ -332,7 +342,7 @@ private sub hCFormatLocalsInvalidate(byval translations_only as integer)
 	if( c_format_locals_ready = FALSE ) then exit sub
 	var entry = cptr(CFORMATLOCAL ptr, listGetHead(@c_format_locals))
 	while( entry <> NULL )
-		if( translations_only = FALSE or entry->translated ) then
+		if( translations_only = FALSE orelse entry->translated ) then
 			entry->literal = NULL
 			entry->plural = NULL
 			entry->translated = FALSE
@@ -371,13 +381,13 @@ private function hCFormatLocalLiteral(byval value as EXPRNODE ptr, _
 	return entry->literal
 end function
 
-private sub hCFormatLocalStore(byval vr as IRVREG ptr, byval value as EXPRNODE ptr)
-	if( vr->typ = IR_VREGTYPE_REG ) then exit sub
-	if( vr->typ <> IR_VREGTYPE_VAR or vr->ofs <> 0 or vr->vidx <> NULL ) then
+private sub hCFormatLocalStore(byref vr as IRVREG, byval value as EXPRNODE ptr)
+	if( vr.typ = IR_VREGTYPE_REG ) then exit sub
+	if( vr.typ <> IR_VREGTYPE_VAR orelse vr.ofs <> 0 orelse vr.vidx <> NULL ) then
 		hCFormatLocalsInvalidate()
 		exit sub
 	end if
-	var entry = hCFormatLocalFind(vr->sym)
+	var entry = hCFormatLocalFind(vr.sym)
 	if( entry = NULL ) then exit sub
 	dim as FBSYMBOL ptr plural
 	dim as integer translated
@@ -385,7 +395,7 @@ private sub hCFormatLocalStore(byval vr as IRVREG ptr, byval value as EXPRNODE p
 	'' Complete-body validation admits only the two assignments owned by
 	'' this IIF. Its result contract survives the labels used for lowering.
 	if( entry->choice_count <> 0 ) then exit sub
-	if( entry->translation_only and translated = FALSE ) then literal = NULL
+	if( entry->translation_only andalso translated = FALSE ) then literal = NULL
 	entry->literal = literal
 	entry->plural = plural
 	entry->translated = translated

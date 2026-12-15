@@ -35,23 +35,26 @@ type FB_MANGLEABBR
 	subtype         as FBSYMBOL ptr
 end type
 
+'' Longest prefix is "label$". A native counter fits in 20 unsigned
+'' decimal digits, or 16 hex digits, even on 64-bit targets.
+const MAX_LABEL_DIGITS = 20
 type FB_MANGLECTX
 	flist               as TFLIST                   '' of FB_MANGLEABBR
 	cnt                 as integer
 
-	tempstr             as zstring * 6 + 10 + 1
-	uniqueidcount       as integer
-	uniquelabelcount    as integer
-	profilelabelcount   as integer
+	tempstr             as zstring * (len( "label$" ) + MAX_LABEL_DIGITS + 1)
+	uniqueidcount       as uinteger
+	uniquelabelcount    as uinteger
+	profilelabelcount   as uinteger
 	localudtcount       as integer
 	varcount            as integer
 end type
 
 const FB_INITMANGARGS = 96
 
-declare function hDoCppMangling( byval sym as FBSYMBOL ptr ) as integer
-declare sub hMangleProc( byval sym as FBSYMBOL ptr )
-declare sub hMangleVariable( byval sym as FBSYMBOL ptr )
+declare function hDoCppMangling( byref sym as FBSYMBOL ) as integer
+declare sub hMangleProc( byref sym as FBSYMBOL )
+declare sub hMangleVariable( byref sym as FBSYMBOL )
 declare sub hGetProcParamsTypeCode _
 	( _
 		byref mangled as string, _
@@ -128,8 +131,9 @@ function symbMakeProfileLabelName( ) as zstring ptr
 end function
 
 function symbGetDBGName( byval sym as FBSYMBOL ptr ) as zstring ptr
+	if( sym = NULL ) then return NULL
 	'' GDB will demangle the symbols automatically
-	if( hDoCppMangling( sym ) ) then
+	if( hDoCppMangling( *sym ) ) then
 		select case as const symbGetClass( sym )
 		'' but UDT's, they shouldn't include any mangling at all..
 		case FB_SYMBCLASS_ENUM, FB_SYMBCLASS_STRUCT, _
@@ -150,44 +154,48 @@ function symbGetDBGName( byval sym as FBSYMBOL ptr ) as zstring ptr
 
 	'' Respect ALIAS for array descriptor types, to avoid exposing their
 	'' internal mangling
-	if( symbIsStruct( sym ) and symbIsDescriptor( sym ) ) then
+	if( symbIsStruct( sym ) andalso symbIsDescriptor( sym ) ) then
 		if( sym->id.alias ) then
 			return sym->id.alias
 		end if
 	end if
 
 	'' no mangling, return as-is
-	function = sym->id.name
+	return sym->id.name
 end function
 
 sub symbSetName( byval s as FBSYMBOL ptr, byval name_ as zstring ptr )
-	dim as integer slen = any
+	if( s = NULL ) then exit sub
+	if( s->id.name = name_ ) then exit sub
 
-	'' assuming only params will change names, no mangling reseted
-
-	if( s->id.name <> NULL ) then
-		poolDelItem( @symb.namepool, s->id.name ) 'ZstrFree( s->id.name )
+	'' Parameter names do not affect mangling. Copy before releasing the
+	'' old pool entry so the new spelling may refer to the old string.
+	dim as zstring ptr replacement = NULL
+	if( name_ <> NULL ) then
+		dim as integer slen = len( *name_ )
+		if( slen > 0 ) then
+			replacement = poolNewItem( @symb.namepool, slen + 1 )
+			*replacement = *name_
+		end if
 	end if
-
-	slen = len( *name_ )
-	if( slen = 0 ) then
-		s->id.name = NULL
-	else
-		s->id.name = poolNewItem( @symb.namepool, slen + 1 ) 'ZStrAllocate( slen )
-		*s->id.name = *name_
-	end if
+	if( s->id.name <> NULL ) then poolDelItem( @symb.namepool, s->id.name )
+	s->id.name = replacement
 end sub
 
-private sub symbSetMangledId( byval sym as FBSYMBOL ptr, byref mangled as string )
-	assert( sym->id.mangled = NULL )
-	sym->id.mangled = ZStrAllocate( len( mangled ) )
-	*sym->id.mangled = mangled
+private sub symbSetMangledId( byref sym as FBSYMBOL, byref mangled as string )
+	assert( sym.id.mangled = NULL )
+	sym.id.mangled = ZStrAllocate( len( mangled ) )
+	*sym.id.mangled = mangled
 end sub
 
 private sub hMangleUdtId( byref mangled as string, byval sym as FBSYMBOL ptr )
 	dim as integer arraydtype = any
 	dim as FBSYMBOL ptr arraysubtype = any
 
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	'' Itanium C++ ABI: All identifiers are encoded as:
 	'' <length><id>
 
@@ -228,7 +236,7 @@ private sub hMangleUdtId( byref mangled as string, byval sym as FBSYMBOL ptr )
 	'' The dimension count and arraydtype must be encoded in the
 	'' name mangling, because FB allows overloading based on that.
 	''
-	if( symbIsStruct( sym ) and symbIsDescriptor( sym ) ) then
+	if( symbIsStruct( sym ) andalso symbIsDescriptor( sym ) ) then
 		mangled += "I" '' begin of template argument list
 
 		symbGetDescTypeArrayDtype( sym, arraydtype, arraysubtype )
@@ -238,37 +246,42 @@ private sub hMangleUdtId( byref mangled as string, byval sym as FBSYMBOL ptr )
 	end if
 end sub
 
-private sub hObserveAsmName( byval sym as FBSYMBOL ptr )
-	if( (env.clopt.backend <> FB_BACKEND_GAS) and (env.clopt.backend <> FB_BACKEND_GAS64) ) then exit sub
-	if( sym->id.mangled = NULL ) then exit sub
-	if( fbSemanticModelObjectNameNeeded(sym) = FALSE ) then exit sub
-	var identifier = *sym->id.mangled
-	fbSemanticModelEmissionName(sym, iif(env.clopt.backend = FB_BACKEND_GAS, "gas", "gas64"), identifier)
-	if( sym->class = FB_SYMBCLASS_VAR ) then
-		if( symbIsLocal(sym) and (symbIsStatic(sym) = FALSE) ) then
-			fbSemanticModelEmissionName(sym, "object", "", "none", "automatic-storage")
+private sub hObserveAsmName( byref sym as FBSYMBOL )
+	if( (env.clopt.backend <> FB_BACKEND_GAS) andalso (env.clopt.backend <> FB_BACKEND_GAS64) ) then exit sub
+	if( sym.id.mangled = NULL ) then exit sub
+	if( fbSemanticModelObjectNameNeeded(@sym) = FALSE ) then exit sub
+	var identifier = *sym.id.mangled
+	fbSemanticModelEmissionName(@sym, iif(env.clopt.backend = FB_BACKEND_GAS, "gas", "gas64"), identifier)
+	if( sym.class = FB_SYMBCLASS_VAR ) then
+		if( symbIsLocal(@sym) andalso (symbIsStatic(@sym) = FALSE) ) then
+			fbSemanticModelEmissionName(@sym, "object", "", "none", "automatic-storage")
 			exit sub
 		end if
-		if( symbIsThreadLocal(sym) ) then
-			fbSemanticModelEmissionName(sym, "object", "", "unavailable", "backend-tls")
+		if( symbIsThreadLocal(@sym) ) then
+			fbSemanticModelEmissionName(@sym, "object", "", "unavailable", "backend-tls")
 			exit sub
 		end if
 	end if
 	'' The x86 assembler quotes fastcall names containing @. Those outer
 	'' quotes are syntax; escaped or otherwise quoted aliases remain unknown.
-	if( (left(identifier, 1) = chr(34)) and (right(identifier, 1) = chr(34)) and (len(identifier) > 1) ) then
-		identifier = mid(identifier, 2, len(identifier) - 2)
+	const QUOTE_CHAR = CHAR_QUOTE
+	const QUOTE_PAIR = 2
+	dim as integer nchars = len( identifier )
+	if( (nchars >= QUOTE_PAIR) andalso (identifier[0] = QUOTE_CHAR) andalso _
+	    (identifier[nchars - 1] = QUOTE_CHAR) ) then
+		identifier = mid( identifier, 2, nchars - QUOTE_PAIR )
 	end if
-	if( (instr(identifier, chr(34)) > 0) or (instr(identifier, chr(92)) > 0) ) then
-		fbSemanticModelEmissionName(sym, "object", "", "unavailable", "assembler-quoted")
+	if( (instr( identifier, chr( QUOTE_CHAR ) ) > 0) orelse (instr( identifier, "\" ) > 0) ) then
+		fbSemanticModelEmissionName(@sym, "object", "", "unavailable", "assembler-quoted")
 	else
-		fbSemanticModelEmissionName(sym, "object", identifier)
+		fbSemanticModelEmissionName(@sym, "object", identifier)
 	end if
 end sub
 
 function symbGetMangledName( byval sym as FBSYMBOL ptr ) as zstring ptr
+	if( sym = NULL ) then return NULL
 	if( sym->id.mangled ) then
-		hObserveAsmName(sym)
+		hObserveAsmName( *sym )
 		return sym->id.mangled
 	end if
 
@@ -276,7 +289,7 @@ function symbGetMangledName( byval sym as FBSYMBOL ptr ) as zstring ptr
 
 	select case as const( symbGetClass( sym ) )
 	case FB_SYMBCLASS_PROC
-		hMangleProc( sym )
+		hMangleProc( *sym )
 	case FB_SYMBCLASS_ENUM, FB_SYMBCLASS_STRUCT, FB_SYMBCLASS_FWDREF, _
 	     FB_SYMBCLASS_CLASS, FB_SYMBCLASS_NAMESPACE
 		dim as string mangled
@@ -285,9 +298,9 @@ function symbGetMangledName( byval sym as FBSYMBOL ptr ) as zstring ptr
 		if( hIsNested( sym ) ) then
 			mangled += "E"
 		end if
-		symbSetMangledId( sym, mangled )
+		symbSetMangledId( *sym, mangled )
 	case FB_SYMBCLASS_VAR
-		hMangleVariable( sym )
+		hMangleVariable( *sym )
 	case else
 		return sym->id.alias
 	end select
@@ -304,8 +317,8 @@ function symbGetMangledName( byval sym as FBSYMBOL ptr ) as zstring ptr
 
 	'' Observe the completed backend spelling, after native period replacement.
 	'' The observer never requests a name for an otherwise unused declaration.
-	hObserveAsmName(sym)
-	function = sym->id.mangled
+	hObserveAsmName( *sym )
+	return sym->id.mangled
 end function
 
 '' Reset the abbreviation list.
@@ -342,7 +355,7 @@ private function hAbbrevFind _
 		n = flistGetNext( n )
 	loop
 
-	function = -1
+	return -1
 end function
 
 '' Add qualified/non-built-in type to lookup table for substitution/compression
@@ -367,33 +380,26 @@ private function hAbbrevAdd _
 end function
 
 private sub hAbbrevGet( byref mangled as string, byval idx as integer )
-	const ABBREV_DIGIT_MAX_INDEX = 10
-	const ABBREV_LETTER_MAX_INDEX = 33
-	const ABBREV_LETTER_INDEX_OFFSET = 11
+	'' The Itanium C++ ABI spells the first substitution S_. Later
+	'' substitutions use the previous index in uppercase base 36.
+	const ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	const RADIX = len( ALPHABET )
+	static as const zstring * (RADIX + 1) digits = ALPHABET
+	'' Base 36 needs no more space than hex, two digits per byte.
+	const MAX_DIGITS = sizeof(integer) * 2
 
 	mangled += "S"
-
-	'' abbreviation index   mangling
-	''   0                    S_
-	''   1                    S0_
-	''   2                    S1_
-	'' etc.
-
 	if( idx > 0 ) then
-		if( idx <= ABBREV_DIGIT_MAX_INDEX ) then
-			mangled += chr( asc( "0" ) + (idx - 1) )
-		elseif( idx <= ABBREV_LETTER_MAX_INDEX ) then
-			mangled += chr( asc( "A" ) + (idx - ABBREV_LETTER_INDEX_OFFSET) )
-		else
-			'' 2 digits are enough for 333 abbreviations
-			mangled += chr( idx \ ABBREV_LETTER_MAX_INDEX )
-			idx mod= ABBREV_LETTER_MAX_INDEX
-			if( idx <= ABBREV_DIGIT_MAX_INDEX ) then
-				mangled += chr( asc( "0" ) + (idx - 1) )
-			elseif( idx <= ABBREV_LETTER_MAX_INDEX ) then
-				mangled += chr( asc( "A" ) + (idx - ABBREV_LETTER_INDEX_OFFSET) )
-			end if
-		end if
+		dim as zstring * (MAX_DIGITS + 1) sequence = any
+		sequence[MAX_DIGITS] = 0
+		dim as integer first = MAX_DIGITS
+		idx -= 1
+		do
+			first -= 1
+			sequence[first] = digits[idx mod RADIX]
+			idx \= RADIX
+		loop while( idx > 0 )
+		mangled += *(@sequence + first)
 	end if
 
 	mangled += "_"
@@ -523,7 +529,7 @@ function hMangleBuiltInType _
 	}
 
 	assert( typecodes(dtype) <> NULL )
-	function = typecodes(dtype)
+	return typecodes(dtype)
 end function
 
 sub symbMangleType _
@@ -531,7 +537,7 @@ sub symbMangleType _
 		byref mangled as string, _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr, _
-		byval options as FB_MANGLEOPT = FB_MANGLEOPT_NONE _
+		byval options as FB_MANGLEOPT _
 	)
 
 	dim as FBSYMBOL ptr ns = any
@@ -593,7 +599,7 @@ sub symbMangleType _
 		mangled += "P"
 
 		if( symbGetValistType( dtype, subtype ) = FB_CVA_LIST_BUILTIN_VOID_POINTER ) then
-			dtype = typeSetMangleDt( typeDeref( dtype ), 0 )
+			dtype = typeUnsetMangleDt( typeDeref( dtype ) )
 		else
 			dtype = typeDeref( dtype )
 		end if
@@ -624,7 +630,7 @@ sub symbMangleType _
 					else
 						mangled += "P"
 					end if
-					dtype = typeSetMangleDt( dtype, 0 )
+					dtype = typeUnsetMangleDt( dtype )
 
 				case FB_CVA_LIST_BUILTIN_AARCH64, FB_CVA_LIST_BUILTIN_ARM
 					'' on arm and aarch targets, __builtin_va_list actually
@@ -632,7 +638,7 @@ sub symbMangleType _
 					'' identifier of "St"
 
 					mangled += "St"
-					dtype = typeSetMangleDt( dtype, 0 )
+					dtype = typeUnsetMangleDt( dtype )
 
 				end select
 			end if
@@ -708,6 +714,10 @@ sub symbMangleType _
 end sub
 
 sub symbMangleParam( byref mangled as string, byval param as FBSYMBOL ptr )
+	if( param = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	select case as const( symbGetParamMode( param ) )
 	case FB_PARAMMODE_BYVAL
 		symbMangleType( mangled, param->typ, param->subtype )
@@ -744,20 +754,20 @@ private function hAddUnderscore( ) as integer
 	end select
 end function
 
-private function hDoCppMangling( byval sym as FBSYMBOL ptr ) as integer
+private function hDoCppMangling( byref sym as FBSYMBOL ) as integer
 	'' C++?
-	if( symbGetMangling( sym ) = FB_MANGLING_CPP ) then
+	if( symbGetMangling( @sym ) = FB_MANGLING_CPP ) then
 		return TRUE
 	end if
 
 	'' RTL or exclude parent?
-	if( (symbGetStats( sym ) and (FB_SYMBSTATS_RTL or FB_SYMBSTATS_EXCLPARENT)) <> 0 ) then
+	if( (symbGetStats( @sym ) and (FB_SYMBSTATS_RTL or FB_SYMBSTATS_EXCLPARENT)) <> 0 ) then
 		return FALSE
 	end if
 
 	'' extern "rtlib"? disable cpp mangling
-	if( (symbGetMangling( sym ) = FB_MANGLING_RTLIB) _
-	    andalso (sym->id.alias <> NULL) ) then
+	if( (symbGetMangling( @sym ) = FB_MANGLING_RTLIB) _
+	    andalso (sym.id.alias <> NULL) ) then
 
 		select case env.clopt.backend
 		case FB_BACKEND_GCC, FB_BACKEND_CLANG
@@ -770,25 +780,25 @@ private function hDoCppMangling( byval sym as FBSYMBOL ptr ) as integer
 			''   - default constructor / copy constructor
 			''   - default assignment operator
 			''   - default complete destructor / deleting constructor
-			if( (symbGetAttrib( sym ) and (FB_SYMBATTRIB_INTERNAL)) = 0 ) then
+			if( (symbGetAttrib( @sym ) and (FB_SYMBATTRIB_INTERNAL)) = 0 ) then
 				return FALSE
 			end if
 		end select
 	end if
 
 	'' inside a namespace or class?
-	if( symbGetNamespace( sym ) <> @symbGetGlobalNamespc( ) ) then
+	if( symbGetNamespace( @sym ) <> @symbGetGlobalNamespc( ) ) then
 		return TRUE
 	end if
 
-	if( sym->class = FB_SYMBCLASS_PROC ) then
+	if( sym.class = FB_SYMBCLASS_PROC ) then
 		'' overloaded? (this will handle operators too)
-		if( symbIsOverloaded( sym ) ) then
+		if( symbIsOverloaded( @sym ) ) then
 			return TRUE
 		end if
 	end if
 
-	function = FALSE
+	return FALSE
 end function
 
 private sub hMangleNamespace _
@@ -799,16 +809,27 @@ private sub hMangleNamespace _
 		byval isconst as integer _
 	)
 
-	static as FBSYMBOL ptr nsStk(0 to FB_MAXNAMESPCRECLEVEL-1)
-	dim as integer tos = any
+	if( (ns = NULL) orelse (ns = @symbGetGlobalNamespc( )) ) then exit sub
 
-	if( ns = NULL ) then
-		exit sub
-	end if
-
-	if( ns = @symbGetGlobalNamespc( ) ) then
-		exit sub
-	end if
+	'' A method can have an owning UDT inside all FB_MAXNAMESPCRECLEVEL
+	'' namespaces. Bound the whole parent chain by the scope limit.
+	'' Keep it local because hashing can recursively mangle another type.
+	dim as FBSYMBOL ptr parents(0 to FB_MAXSCOPEDEPTH-1)
+	dim as integer count = 0
+	dim as FBSYMBOL ptr parent = ns
+	while( parent <> @symbGetGlobalNamespc( ) )
+		if( (parent = NULL) orelse (symbGetHashtb( parent ) = NULL) ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			exit sub
+		end if
+		if( count > ubound( parents ) ) then
+			errReport( FB_ERRMSG_RECLEVELTOODEEP )
+			exit sub
+		end if
+		parents(count) = parent
+		count += 1
+		parent = symbGetNamespace( parent )
+	wend
 
 	if( dohashing ) then
 		'' Just add the abbreviation for this if not yet done
@@ -819,36 +840,23 @@ private sub hMangleNamespace _
 		symbMangleType( unused, symbGetFullType( ns ), ns )
 	end if
 
-	'' create a stack
-	tos = -1
-	do
-		tos += 1
-		nsStk(tos) = ns
-		ns = symbGetNamespace( ns )
-	loop until( ns = @symbGetGlobalNamespc( ) )
-
-	'' return the chain starting from base parent
+	'' Encode the outermost namespace first.
 	mangled += "N"
-	if( isconst ) then
-		mangled += "K"
-	end if
-	do
-		ns = nsStk(tos)
-		hMangleUdtId( mangled, ns )
-		tos -= 1
-	loop until( tos < 0 )
+	if( isconst ) then mangled += "K"
+	for i as integer = count - 1 to 0 step -1
+		hMangleUdtId( mangled, parents(i) )
+	next
 end sub
 
-private sub hMangleVariable( byval sym as FBSYMBOL ptr )
+private sub hMangleVariable( byref sym as FBSYMBOL )
 	'' local optimization for 'id' allocation - it's always initialized by logic below
 	static as string id
 
 	dim as string mangled
-	dim as zstring ptr p = any
 	dim as integer docpp = any, isglobal = any
 
 	'' local? no mangling
-	if( sym->scope > FB_MAINSCOPE ) then
+	if( sym.scope > FB_MAINSCOPE ) then
 		docpp = FALSE
 	else
 		docpp = hDoCppMangling( sym )
@@ -856,7 +864,7 @@ private sub hMangleVariable( byval sym as FBSYMBOL ptr )
 
 	'' prefix
 	'' public global/static?
-	if( sym->attrib and (FB_SYMBATTRIB_PUBLIC or FB_SYMBATTRIB_EXTERN or _
+	if( sym.attrib and (FB_SYMBATTRIB_PUBLIC or FB_SYMBATTRIB_EXTERN or _
 	                     FB_SYMBATTRIB_SHARED or FB_SYMBATTRIB_COMMON or _
 	                     FB_SYMBATTRIB_STATIC) ) then
 
@@ -874,7 +882,7 @@ private sub hMangleVariable( byval sym as FBSYMBOL ptr )
 		case FB_COMPTARGET_WIN32, FB_COMPTARGET_CYGWIN
 			'' Import address table symbols follow the target's PE ABI.
 			'' 32-bit C names have a leading underscore; Win64 names do not.
-			if( symbIsImport( sym ) ) then
+			if( symbIsImport( @sym ) ) then
 				if( env.pointersize = 8 ) then
 					mangled += "__imp_"
 				else
@@ -889,9 +897,9 @@ private sub hMangleVariable( byval sym as FBSYMBOL ptr )
 			'' namespaces, but not globals from the toplevel namespace.
 			mangled += "_Z"
 
-			if( sym->stats and FB_SYMBSTATS_RTTITABLE ) then
+			if( sym.stats and FB_SYMBSTATS_RTTITABLE ) then
 				mangled += "TS"
-			elseif( sym->stats and FB_SYMBSTATS_VTABLE ) then
+			elseif( sym.stats and FB_SYMBSTATS_VTABLE ) then
 				mangled += "TV"
 			end if
 		end if
@@ -904,28 +912,28 @@ private sub hMangleVariable( byval sym as FBSYMBOL ptr )
 
 	'' namespace
 	if( docpp ) then
-		hMangleNamespace( mangled, symbGetNamespace( sym ), FALSE, FALSE )
+		hMangleNamespace( mangled, symbGetNamespace( @sym ), FALSE, FALSE )
 	end if
 
 	'' class (once static member variables are added)
 
 	'' rtti/vtables don't have an id, their mangled name is just the prefixes
 	'' plus the parent UDT namespace(s), all done above already
-	if( sym->stats and (FB_SYMBSTATS_RTTITABLE or FB_SYMBSTATS_VTABLE) ) then
+	if( sym.stats and (FB_SYMBSTATS_RTTITABLE or FB_SYMBSTATS_VTABLE) ) then
 		id = ""
 	'' id
-	elseif( sym->stats and FB_SYMBSTATS_HASALIAS ) then
+	elseif( sym.stats and FB_SYMBSTATS_HASALIAS ) then
 		'' Explicit var ALIAS given, overriding the default id
-		id = *sym->id.alias
+		id = *sym.id.alias
 	else
 		'' shared, public, extern or inside a ns?
-		isglobal = ((sym->attrib and (FB_SYMBATTRIB_PUBLIC or FB_SYMBATTRIB_EXTERN or _
+		isglobal = ((sym.attrib and (FB_SYMBATTRIB_PUBLIC or FB_SYMBATTRIB_EXTERN or _
 		                              FB_SYMBATTRIB_SHARED or FB_SYMBATTRIB_COMMON)) <> 0)
 
-		if( isglobal or docpp ) then
+		if( isglobal orelse docpp ) then
 			'' BASIC? use the upper-cased name
-			if( symbGetMangling( sym ) = FB_MANGLING_BASIC ) then
-				id = *sym->id.name
+			if( symbGetMangling( @sym ) = FB_MANGLING_BASIC ) then
+				id = *sym.id.name
 
 				''
 				'' Use the same non-FB identifier marker for every
@@ -939,12 +947,12 @@ private sub hMangleVariable( byval sym as FBSYMBOL ptr )
 				end select
 			'' else, the case-sensitive name saved in the alias..
 			else
-				id = *sym->id.alias
+				id = *sym.id.alias
 			end if
 
 			'' suffixed?
-			if( symbIsSuffixed( sym ) ) then
-				id += *hMangleBuiltInType( symbGetType( sym ) )
+			if( symbIsSuffixed( @sym ) ) then
+				id += *hMangleBuiltInType( symbGetType( @sym ) )
 				select case env.clopt.backend
 				case FB_BACKEND_GCC, FB_BACKEND_CLANG, _
 				     FB_BACKEND_GAS, FB_BACKEND_GAS64, FB_BACKEND_LLVM
@@ -958,22 +966,22 @@ private sub hMangleVariable( byval sym as FBSYMBOL ptr )
 				'' so they need a unique name. Other statics are
 				'' still emitted locally, so they can keep their
 				'' own name, like other local vars.
-				if( symbIsStatic( sym ) and symbHasDtor( sym ) ) then
+				if( symbIsStatic( @sym ) andalso symbHasDtor( @sym ) ) then
 					id = *symbUniqueId( )
 				else
-					if( symbGetMangling( sym ) = FB_MANGLING_BASIC ) then
+					if( symbGetMangling( @sym ) = FB_MANGLING_BASIC ) then
 						'' BASIC mangling, use the upper-cased name
-						id = *sym->id.name
+						id = *sym.id.name
 
 						'' Using '$' to prevent collision with C keywords etc.
 						'' ('$' isn't allowed as part of FB ids)
 						id += "$"
 
 						'' Type suffix?
-						if( symbIsSuffixed( sym ) ) then
+						if( symbIsSuffixed( @sym ) ) then
 							'' Encode the type to prevent collisions with other variables
 							'' using the same base id but different type suffix.
-							id += *hMangleBuiltInType( symbGetType( sym ) )
+							id += *hMangleBuiltInType( symbGetType( @sym ) )
 							id += "$"
 						end if
 
@@ -983,58 +991,37 @@ private sub hMangleVariable( byval sym as FBSYMBOL ptr )
 						'' while locals from procedures start at level 1,
 						'' but that's ok as long as globals aren't suffixed with
 						'' a level at all.
-						id += str( sym->scope )
+						id += str( sym.scope )
 					else
 						'' Use the case-sensitive name saved in the alias
-						id = *sym->id.alias
+						id = *sym.id.alias
 					end if
 				end if
-			case FB_BACKEND_LLVM
-				if( symbGetMangling( sym ) = FB_MANGLING_BASIC ) then
+			case FB_BACKEND_LLVM, FB_BACKEND_GAS64
+				if( symbGetMangling( @sym ) = FB_MANGLING_BASIC ) then
 					'' BASIC mangling, use the upper-cased name
-					id = *sym->id.name
+					id = *sym.id.name
 
 					'' Type suffix?
-					if( symbIsSuffixed( sym ) ) then
-						id += *hMangleBuiltInType( symbGetType( sym ) )
+					if( symbIsSuffixed( @sym ) ) then
+						id += *hMangleBuiltInType( symbGetType( @sym ) )
 					end if
 
-					'' Make the symbol unique - LLVM IR doesn't have scopes.
+					'' Both backends need unique names across sibling scopes.
 					'' (appending the scope level wouldn't be enough due to
 					'' conflicts between sibling scopes)
 					id += "." + str( ctx.varcount )
 					ctx.varcount += 1
-				elseif( symbIsStatic( sym ) ) then
-					'' LLVM emits local statics at module scope, where separate
+				elseif( symbIsStatic( @sym ) ) then
+					'' Both backends emit local statics at module scope, where separate
 					'' procedures cannot share the same C or C++ variable name.
 					id = *symbUniqueId( )
 				else
 					'' Use the case-sensitive name saved in the alias
-					id = *sym->id.alias
-				end if
-			case FB_BACKEND_GAS64
-				if( symbGetMangling( sym ) = FB_MANGLING_BASIC ) then
-					'' BASIC mangling, use the upper-cased name
-					id = *sym->id.name
-
-					'' Type suffix?
-					if( symbIsSuffixed( sym ) ) then
-						id += *hMangleBuiltInType( symbGetType( sym ) )
-					end if
-
-					'' Make the symbol unique - gas doesn't have scopes.
-					'' (appending the scope level wouldn't be enough due to
-					'' conflicts between sibling scopes)
-					id += "." + str( ctx.varcount )
-					ctx.varcount += 1
-				elseif( symbIsStatic( sym ) ) then
-					id = *symbUniqueId( )
-				else
-					'' Use the case-sensitive name saved in the alias
-					id = *sym->id.alias
+					id = *sym.id.alias
 				end if
 			case else '' ASM backend
-				if( symbIsStatic( sym ) ) then
+				if( symbIsStatic( @sym ) ) then
 					id = *symbUniqueId( )
 				else
 					id = *irProcGetFrameRegName( )
@@ -1053,7 +1040,7 @@ private sub hMangleVariable( byval sym as FBSYMBOL ptr )
 
 	if( docpp ) then
 		'' nested? (namespace or class)
-		if( hIsNested( sym ) ) then
+		if( hIsNested( @sym ) ) then
 			mangled += "E"
 		end if
 	end if
@@ -1082,7 +1069,7 @@ private sub hGetProcParamsTypeCode _
 		'' created by symbAddProcPtrFromFunction() when calling a
 		'' virtual method through the procedure pointer in the vtable.
 		''
-		if( is_real_proc and symbIsInstanceParam( param ) ) then
+		if( is_real_proc andalso symbIsInstanceParam( param ) ) then
 			param = symbGetParamNext( param )
 		end if
 	end if
@@ -1104,198 +1091,204 @@ end sub
 private function hGetUnaryOperatorName( byval op as integer ) as const zstring ptr
 	select case as const op
 	case AST_OP_NOT
-		function = @"co"
+		return @"co"
 
 	case AST_OP_NEG
-		function = @"ng"
+		return @"ng"
 
 	case AST_OP_PLUS
-		function = @"ps"
+		return @"ps"
 
 	case AST_OP_ABS
-		function = @"v13abs"
+		return @"v13abs"
 
 	case AST_OP_FIX
-		function = @"v13fix"
+		return @"v13fix"
 
 	case AST_OP_FRAC
-		function = @"v14frac"
+		return @"v14frac"
 
 	case AST_OP_LEN
-		function = @"v13len"
+		return @"v13len"
 
 	case AST_OP_SGN
-		function = @"v13sgn"
+		return @"v13sgn"
 
 	case AST_OP_FLOOR
-		function = @"v13int"
+		return @"v13int"
 
 	case AST_OP_EXP
-		function = @"v13exp"
+		return @"v13exp"
 
 	case AST_OP_LOG
-		function = @"v13log"
+		return @"v13log"
 
 	case AST_OP_SIN
-		function = @"v13sin"
+		return @"v13sin"
 
 	case AST_OP_ASIN
-		function = @"v14asin"
+		return @"v14asin"
 
 	case AST_OP_COS
-		function = @"v13cos"
+		return @"v13cos"
 
 	case AST_OP_ACOS
-		function = @"v14acos"
+		return @"v14acos"
 
 	case AST_OP_TAN
-		function = @"v13tan"
+		return @"v13tan"
 
 	case AST_OP_ATAN
-		function = @"v13atn"
+		return @"v13atn"
 
 	case AST_OP_SQRT
-		function = @"v13sqr"
+		return @"v13sqr"
 
+	case else
+		return NULL
 	end select
 end function
 
 private function hGetArithmeticOperatorName( byval op as integer ) as const zstring ptr
 	select case as const op
 	case AST_OP_ASSIGN
-		function = @"aS"
+		return @"aS"
 
 	case AST_OP_ADD
-		function = @"pl"
+		return @"pl"
 
 	case AST_OP_ADD_SELF
-		function = @"pL"
+		return @"pL"
 
 	case AST_OP_SUB
-		function = @"mi"
+		return @"mi"
 
 	case AST_OP_SUB_SELF
-		function = @"mI"
+		return @"mI"
 
 	case AST_OP_MUL
-		function = @"ml"
+		return @"ml"
 
 	case AST_OP_MUL_SELF
-		function = @"mL"
+		return @"mL"
 
 	case AST_OP_DIV
-		function = @"dv"
+		return @"dv"
 
 	case AST_OP_DIV_SELF
-		function = @"dV"
+		return @"dV"
 
 	case AST_OP_INTDIV
-		function = @"v24idiv"
+		return @"v24idiv"
 
 	case AST_OP_INTDIV_SELF
-		function = @"v28selfidiv"
+		return @"v28selfidiv"
 
 	case AST_OP_MOD
-		function = @"rm"
+		return @"rm"
 
 	case AST_OP_MOD_SELF
-		function = @"rM"
+		return @"rM"
 
 	case AST_OP_SHL
-		function = @"ls"
+		return @"ls"
 
 	case AST_OP_SHL_SELF
-		function = @"lS"
+		return @"lS"
 
 	case AST_OP_SHR
-		function = @"rs"
+		return @"rs"
 
 	case AST_OP_SHR_SELF
-		function = @"rS"
+		return @"rS"
 
 	case AST_OP_POW
-		function = @"v23pow"
+		return @"v23pow"
 
 	case AST_OP_POW_SELF
-		function = @"v27selfpow"
+		return @"v27selfpow"
 
 	case AST_OP_CONCAT
-		function = @"v23cat"
+		return @"v23cat"
 
 	case AST_OP_CONCAT_SELF
-		function = @"v27selfcat"
+		return @"v27selfcat"
 
+	case else
+		return NULL
 	end select
 end function
 
 private function hGetLogicalOperatorName( byval op as integer ) as const zstring ptr
 	select case as const op
 	case AST_OP_AND
-		function = @"an"
+		return @"an"
 
 	case AST_OP_AND_SELF
-		function = @"aN"
+		return @"aN"
 
 	case AST_OP_OR
-		function = @"or"
+		return @"or"
 
 	case AST_OP_OR_SELF
-		function = @"oR"
+		return @"oR"
 
 	'' Note: The ANDALSO/ORELSE operators can't currently be
 	'' overloaded, much less the self versions
 	case AST_OP_ANDALSO
-		function = @"aa"
+		return @"aa"
 
 	case AST_OP_ANDALSO_SELF
-		function = @"aA" '' FB-specific
+		return @"aA" '' FB-specific
 
 	case AST_OP_ORELSE
-		function = @"oo"
+		return @"oo"
 
 	case AST_OP_ORELSE_SELF
-		function = @"oO" '' FB-specific
+		return @"oO" '' FB-specific
 
 	case AST_OP_XOR
-		function = @"eo"
+		return @"eo"
 
 	case AST_OP_XOR_SELF
-		function = @"eO"
+		return @"eO"
 
 	case AST_OP_EQV
-		function = @"v23eqv"
+		return @"v23eqv"
 
 	case AST_OP_EQV_SELF
-		function = @"v27selfeqv"
+		return @"v27selfeqv"
 
 	case AST_OP_IMP
-		function = @"v23imp"
+		return @"v23imp"
 
 	case AST_OP_IMP_SELF
-		function = @"v27selfimp"
+		return @"v27selfimp"
 
 	case AST_OP_EQ
-		function = @"eq"
+		return @"eq"
 
 	case AST_OP_GT
-		function = @"gt"
+		return @"gt"
 
 	case AST_OP_LT
-		function = @"lt"
+		return @"lt"
 
 	case AST_OP_NE
-		function = @"ne"
+		return @"ne"
 
 	case AST_OP_GE
-		function = @"ge"
+		return @"ge"
 
 	case AST_OP_LE
-		function = @"le"
+		return @"le"
 
+	case else
+		return NULL
 	end select
 end function
 
-private function hGetOperatorName( byval proc as FBSYMBOL ptr ) as const zstring ptr
+private function hGetOperatorName( byref proc as FBSYMBOL ) as const zstring ptr
 	dim as integer op
 	''
 	'' Most operators follow the "Operator Encodings" section of the
@@ -1308,81 +1301,83 @@ private function hGetOperatorName( byval proc as FBSYMBOL ptr ) as const zstring
 	'' where <num-args> is the operand count as a single decimal
 	'' digit, and <length> is the length of <name>.
 	''
-	op = symbGetProcOpOvl( proc )
+	op = symbGetProcOpOvl( @proc )
 	select case as const op
 	case AST_OP_ASSIGN, AST_OP_ADD, AST_OP_ADD_SELF, AST_OP_SUB, AST_OP_SUB_SELF, _
 	     AST_OP_MUL, AST_OP_MUL_SELF, AST_OP_DIV, AST_OP_DIV_SELF, AST_OP_INTDIV, _
 	     AST_OP_INTDIV_SELF, AST_OP_MOD, AST_OP_MOD_SELF, AST_OP_SHL, AST_OP_SHL_SELF, _
 	     AST_OP_SHR, AST_OP_SHR_SELF, AST_OP_POW, AST_OP_POW_SELF, AST_OP_CONCAT, _
 	     AST_OP_CONCAT_SELF
-		function = hGetArithmeticOperatorName( op )
+		return hGetArithmeticOperatorName( op )
 
 	case AST_OP_AND, AST_OP_AND_SELF, AST_OP_OR, AST_OP_OR_SELF, AST_OP_ANDALSO, _
 	     AST_OP_ANDALSO_SELF, AST_OP_ORELSE, AST_OP_ORELSE_SELF, AST_OP_XOR, _
 	     AST_OP_XOR_SELF, AST_OP_EQV, AST_OP_EQV_SELF, AST_OP_IMP, AST_OP_IMP_SELF, _
 	     AST_OP_EQ, AST_OP_GT, AST_OP_LT, AST_OP_NE, AST_OP_GE, AST_OP_LE
-		function = hGetLogicalOperatorName( op )
+		return hGetLogicalOperatorName( op )
 
 	case AST_OP_NOT, AST_OP_NEG, AST_OP_PLUS, AST_OP_ABS, AST_OP_FIX, AST_OP_FRAC, _
 	     AST_OP_LEN, AST_OP_SGN, AST_OP_FLOOR, AST_OP_EXP, AST_OP_LOG, AST_OP_SIN, _
 	     AST_OP_ASIN, AST_OP_COS, AST_OP_ACOS, AST_OP_TAN, AST_OP_ATAN, AST_OP_SQRT
-		function = hGetUnaryOperatorName( op )
+		return hGetUnaryOperatorName( op )
 
 	case AST_OP_NEW, AST_OP_NEW_SELF
-		function = @"nw"
+		return @"nw"
 
 	case AST_OP_NEW_VEC, AST_OP_NEW_VEC_SELF
-		function = @"na"
+		return @"na"
 
 	case AST_OP_DEL, AST_OP_DEL_SELF
-		function = @"dl"
+		return @"dl"
 
 	case AST_OP_DEL_VEC, AST_OP_DEL_VEC_SELF
-		function = @"da"
+		return @"da"
 
 	case AST_OP_DEREF
-		function = @"de"
+		return @"de"
 
 	case AST_OP_FLDDEREF
-		function = @"pt"
+		return @"pt"
 
 	case AST_OP_PTRINDEX
-		function = @"ix"
+		return @"ix"
 
 	case AST_OP_ADDROF
-		function = @"ad"
+		return @"ad"
 
 	case AST_OP_FOR
 		'' operator T.for( [ as T ] )
-		if( symbGetProcParams( proc ) = 2 ) then
-			function = @"v13for"
+		if( symbGetProcParams( @proc ) = 2 ) then
+			return @"v13for"
 		else
-			assert( symbGetProcParams( proc ) = 1 )
-			function = @"v03for"
+			assert( symbGetProcParams( @proc ) = 1 )
+			return @"v03for"
 		end if
 
 	case AST_OP_STEP
 		'' operator T.step( [ as T ] )
-		if( symbGetProcParams( proc ) = 2 ) then
-			function = @"v14step"
+		if( symbGetProcParams( @proc ) = 2 ) then
+			return @"v14step"
 		else
-			assert( symbGetProcParams( proc ) = 1 )
-			function = @"v04step"
+			assert( symbGetProcParams( @proc ) = 1 )
+			return @"v04step"
 		end if
 
 	case AST_OP_NEXT
 		'' operator T.next( as T [ , as T ] )
-		if( symbGetProcParams( proc ) = 3 ) then
-			function = @"v24next"
+		if( symbGetProcParams( @proc ) = 3 ) then
+			return @"v24next"
 		else
-			assert( symbGetProcParams( proc ) = 2 )
-			function = @"v14next"
+			assert( symbGetProcParams( @proc ) = 2 )
+			return @"v14next"
 		end if
 
+	case else
+		return NULL
 	end select
 end function
 
-private sub hMangleProc( byval sym as FBSYMBOL ptr )
+private sub hMangleProc( byref sym as FBSYMBOL )
 	dim as string mangled
 	dim as integer length = any, docpp = any, add_stdcall_suffix = any
 	dim as integer quote_mangled_name = false
@@ -1392,7 +1387,7 @@ private sub hMangleProc( byval sym as FBSYMBOL ptr )
 	docpp = hDoCppMangling( sym )
 
 	if( irUsesClangCCompiler() ) then
-		if( len( irGetBuiltinLibcName( sym ) ) > 0 ) then
+		if( len( irGetBuiltinLibcName( @sym ) ) > 0 ) then
 			'' Clang requires direct calls to its builtin identifiers. Emit an
 			'' ordinary declaration with a libc assembler alias so the same
 			'' symbol also works in function pointers and static initializers.
@@ -1403,9 +1398,9 @@ private sub hMangleProc( byval sym as FBSYMBOL ptr )
 
 	if( ((env.clopt.backend = FB_BACKEND_GCC) or _
 	     (env.clopt.backend = FB_BACKEND_CLANG)) andalso _
-	    (symbGetMangling(sym) = FB_MANGLING_CDECL) andalso _
-	    ((sym->stats and FB_SYMBSTATS_HASALIAS) <> 0) andalso _
-	    (left(*sym->id.alias, 10) <> "__builtin_") ) then
+	    (symbGetMangling(@sym) = FB_MANGLING_CDECL) andalso _
+	    ((sym.stats and FB_SYMBSTATS_HASALIAS) <> 0) andalso _
+	    (left(*sym.id.alias, len( "__builtin_" )) <> "__builtin_") ) then
 		'' Distinct BASIC declarations may intentionally share a C ABI symbol
 		'' with different pointer types. Give each declaration its own C name;
 		'' ir-hlc attaches the exact external name as an assembler alias.
@@ -1420,20 +1415,14 @@ private sub hMangleProc( byval sym as FBSYMBOL ptr )
 	'' * only on x86, since these calling conventions matter there only
 	'' * only for ASM/LLVM backends, but not for the C backend, because gcc
 	''   will do it already
-	add_stdcall_suffix = ((sym->proc.mode = FB_FUNCMODE_STDCALL) or _
-	                     ((sym->proc.mode = FB_FUNCMODE_FASTCALL) and _
-	                     ((env.clopt.target = FB_COMPTARGET_WIN32) or _
-	                      (env.clopt.target = FB_COMPTARGET_CYGWIN) or _
-	                      (env.clopt.target = FB_COMPTARGET_XBOX)))) and _
-	                     (fbGetCpuFamily( ) = FB_CPUFAMILY_X86) and _
-	                     ((env.clopt.backend <> FB_BACKEND_GCC) and _
-	                     (env.clopt.backend <> FB_BACKEND_CLANG))
+	add_stdcall_suffix = FALSE
 	select case env.clopt.target
 	case FB_COMPTARGET_WIN32, FB_COMPTARGET_CYGWIN, FB_COMPTARGET_XBOX
-	case else
-		'' ELF and Mach-O use the ordinary name for stdcall too. Their C
-		'' calling-convention attribute does not add a Windows @N suffix.
-		add_stdcall_suffix = FALSE
+		add_stdcall_suffix = ((sym.proc.mode = FB_FUNCMODE_STDCALL) orelse _
+		                      (sym.proc.mode = FB_FUNCMODE_FASTCALL)) andalso _
+		                     (fbGetCpuFamily( ) = FB_CPUFAMILY_X86) andalso _
+		                     (env.clopt.backend <> FB_BACKEND_GCC) andalso _
+		                     (env.clopt.backend <> FB_BACKEND_CLANG)
 	end select
 
 	'' LLVM: @ prefix for global symbols
@@ -1464,7 +1453,7 @@ private sub hMangleProc( byval sym as FBSYMBOL ptr )
 
 	'' Win32 underscore prefix
 	if( hAddUnderscore( ) or (escape_mangled_name and env.underscoreprefix) ) then
-		if( sym->proc.mode = FB_FUNCMODE_FASTCALL ) then
+		if( sym.proc.mode = FB_FUNCMODE_FASTCALL ) then
 			select case( env.clopt.target )
 			case FB_COMPTARGET_WIN32, FB_COMPTARGET_CYGWIN, FB_COMPTARGET_XBOX
 				mangled += "@"
@@ -1478,64 +1467,64 @@ private sub hMangleProc( byval sym as FBSYMBOL ptr )
 
 	'' C++ prefix
 	'' global overloaded operators need the prefix
-	if( docpp or symbIsOperator( sym ) ) then
+	if( docpp orelse symbIsOperator( @sym ) ) then
 		mangled += "_Z"
 	end if
 
 	'' namespace or class
 	if( docpp ) then
-		hMangleNamespace( mangled, symbGetNamespace( sym ), TRUE, symbIsConstant( sym ) )
+		hMangleNamespace( mangled, symbGetNamespace( @sym ), TRUE, symbIsConstant( @sym ) )
 	end if
 
 	'' id
-	if( (sym->stats and FB_SYMBSTATS_HASALIAS) <> 0 ) then
+	if( (sym.stats and FB_SYMBSTATS_HASALIAS) <> 0 ) then
 		'' Explicit proc ALIAS given, overriding the default id
 		'' (even for constructors, operators and properties)
 		'' id length (C++ only)
 		if( docpp ) then
-			mangled += str( len( *sym->id.alias ) )
+			mangled += str( len( *sym.id.alias ) )
 		end if
 		'' id
-		mangled += *sym->id.alias
-	elseif( symbIsOperator( sym ) ) then
-		if( symbGetProcOpOvl( sym ) = AST_OP_CAST ) then
+		mangled += *sym.id.alias
+	elseif( symbIsOperator( @sym ) ) then
+		if( symbGetProcOpOvl( @sym ) = AST_OP_CAST ) then
 			mangled += "cv"
 			'' mangle the return type
-			symbMangleType( mangled, symbGetFullType( sym ), symbGetSubtype( sym ) )
+			symbMangleType( mangled, symbGetFullType( @sym ), symbGetSubtype( @sym ) )
 		else
 			mangled += *hGetOperatorName( sym )
 		end if
-	elseif( symbIsConstructor( sym ) ) then
+	elseif( symbIsConstructor( @sym ) ) then
 		mangled += "C1"
-	elseif( symbIsDestructor0( sym ) ) then
+	elseif( symbIsDestructor0( @sym ) ) then
 		mangled += "D0"
-	elseif( symbIsDestructor1( sym ) ) then
+	elseif( symbIsDestructor1( @sym ) ) then
 		mangled += "D1"
 	else
-		if( symbGetMangling( sym ) = FB_MANGLING_BASIC ) then
+		if( symbGetMangling( @sym ) = FB_MANGLING_BASIC ) then
 			'' BASIC, use the upper-cased name
-			id = sym->id.name
+			id = sym.id.name
 		else
 			'' use the case-sensitive name saved in the alias
-			id = sym->id.alias
+			id = sym.id.alias
 		end if
 
 		'' id length (C++ only)
 		if( docpp ) then
 			length = len( *id )
-			if( symbIsProperty( sym ) ) then
-				length += 7  '' __get__ or __set__ (see below)
+			if( symbIsProperty( @sym ) ) then
+				length += len( "__get__" )  '' __set__ has the same length
 			end if
 			mangled += str( length )
 		end if
 
 		'' id
 		mangled += *id
-		if( symbIsProperty( sym ) ) then
+		if( symbIsProperty( @sym ) ) then
 			'' custom property mangling,
 			'' since the base id is the same for setters/getters
 			'' GET?
-			if( symbGetType( sym ) = FB_DATATYPE_VOID ) then
+			if( symbGetType( @sym ) = FB_DATATYPE_VOID ) then
 				mangled += "__set__"
 			else
 				mangled += "__get__"
@@ -1544,18 +1533,18 @@ private sub hMangleProc( byval sym as FBSYMBOL ptr )
 	end if
 
 	'' params
-	if( docpp orelse (symbIsOperator( sym ) andalso _
-	    ((sym->stats and FB_SYMBSTATS_HASALIAS) = 0)) ) then
+	if( docpp orelse (symbIsOperator( @sym ) andalso _
+	    ((sym.stats and FB_SYMBSTATS_HASALIAS) = 0)) ) then
 		'' nested? (namespace or class)
-		if( docpp andalso hIsNested( sym ) ) then
+		if( docpp andalso hIsNested( @sym ) ) then
 			mangled += "E"
 		end if
-		hGetProcParamsTypeCode( mangled, sym, TRUE )
+		hGetProcParamsTypeCode( mangled, @sym, TRUE )
 	end if
 
 	'' @N win32 stdcall suffix
 	if( add_stdcall_suffix ) then
-		mangled += "@" + str( symbProcCalcStdcallSuffixN( sym ) )
+		mangled += "@" + str( symbProcCalcStdcallSuffixN( @sym ) )
 	end if
 
 	'' close the quoted name if needed

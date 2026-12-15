@@ -87,8 +87,8 @@ doc/**/*.exe
 /doc/manual/updatelinks
 maketests-log/
 obj/
-# Local game corpora sometimes live beside this source tree. They are not
-# inputs to compiler package builds.
+# Keep local game corpora and their build scripts out of compiler packages.
+/local_build_scripts/
 /OMA/
 /OMA_old/
 package-root/

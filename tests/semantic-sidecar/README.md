@@ -245,16 +245,13 @@ in all three export modes. On glibc it poisons fresh allocations to expose
 reads beyond initialized text. It also checks a static wide-string initializer.
 `make compiler-semantic-self-test` applies the export checks to the native
 compiler modules selected by Make; `make compiler-semantic-corpus-test` applies
-them to the maintained OMA programs.
+them to the maintained OMA programs when the runner is in `local_build_scripts/`.
 
 Corpus regressions check thousands of sibling procedure prototypes, metadata
 for temporary scopes used by default UDT arguments, and source columns after
 legacy bytes or malformed UTF-8. Valid UTF-8 still uses UTF-16 editor columns.
-`make compiler-semantic-projects-test` captures GCC build controls for registered
-external projects before comparing disabled, full, and compact export. Supply
-its corpus/compiler/output arguments through `COMPILER_SEMANTIC_PROJECTS_FLAGS`,
-or replay an existing `--snapshot`; see the
-[external corpus audit](../../docs/fb-corpus-semantic-audit.md).
+The [external corpus audit](../../docs/fb-corpus-semantic-audit.md) records the
+GCC build controls and export comparisons from the October 2026 audit.
 
 The sufficiency fixture distinguishes compiler-selected formals from omitted
 default arguments and source-typed calls from calls retained after constant
@@ -854,5 +851,79 @@ Their tests cover copied storage, initialized buffer selection, source heads,
 disabled/probe paths, declared bounds and fail-closed event exhaustion. Generated
 C and objects stay in test scratch. These context receipts do not complete the
 remaining compile-time AST/token association or general semantic-model scope.
+
+## Strict semantic lint of the compiler on Win64
+
+From the compiler checkout, capture the native build settings using the
+same Make executable, toolchain and flags as the compiler build. The query
+uses Make's selected source list, including target-specific replacements.
+For example, in a configured MSYS shell:
+
+```sh
+mkdir -p build/compiler-lint
+make --no-print-directory -s DEPFILES= compiler-lint-configuration > build/compiler-lint/current.log
+```
+
+Run the controller with 64-bit Windows Python 3.11 or newer and matching
+compiler and linter executables. Start with one worker on a busy machine.
+This PowerShell example selects the whole graph and permits two concurrent
+units. Each unit uses one linter worker. A single-threaded fblint build
+can avoid the extra cost of string locks in this configuration.
+The runner requests `-semantic-type-abi stable-v1` when available, matching
+fblint's secondary queries. The native type numbers in newer compilers
+shifted when the two 128-bit integer types were added. Mixing the two
+encodings can make valid forward-declared array elements fail validation.
+
+```powershell
+python build_scripts/lint-compiler-sources.py --resource-status
+python build_scripts/lint-compiler-sources.py --compiler .\bin\fbc.exe `
+    --linter C:\fblint\fb_linter.exe --configuration build/compiler-lint/current.log `
+    --output build/compiler-lint/run --jobs 2 --timeout 5400 `
+    --unit-memory-mib backend/c/ir-hlc.bas=5376 `
+    --unit-memory-mib backend/gas64/ir-gas64.bas=3584 `
+    --unit-memory-mib tooling/semantic-model.bas=4608
+```
+
+* The timeout applies to each stage of each compiler unit. A cold Win64
+  check of the C backend took about 70 minutes and peaked at 4,761 MiB
+  of job commit, including secondary queries. Its larger allowance above
+  leaves other units at the default. Check headroom before starting.
+* The default is one job. Each worker uses a Windows job object with a
+  3 GiB commit limit shared by the compiler, linter and any secondary
+  compiler queries. Use `--worker-memory-mib` to set a different limit.
+  Admission considers both free physical memory and available commit.
+  The controller stops under pressure and leaves completed units resumable.
+* Each worker keeps one temporary bundle at a time. The runner removes
+  its scratch directory even after a timeout. A persistent cache of secondary
+  queries is optional (`--semantic-cache`). The output folder contains
+  per-unit JSONL logs, `results.json` and deduplicated `findings.json`.
+  Each finding lists the Make units that produced it. Use `warnings_by_rule`
+  for the distinct warning counts across completed units. Incomplete analyses
+  remain in the per-unit logs and do not contribute to these counts.
+  Use one controller per output directory. A source change invalidates
+  every recorded unit that read it, including through shared headers.
+* For outliers, repeat `--unit-memory-mib backend/c/ir-hlc.bas=6144`
+  with each unit and its ceiling. Other jobs retain `--worker-memory-mib`.
+  The controller reserves each job's full ceiling from the initial pool
+  until that job finishes. It can fill remaining space with smaller jobs.
+* A linter with `--show-semantic-sources` reports the verified FILE inventory
+  of the bundle. Older builds use a separate streaming decode. Both paths
+  rehash the files before accepting or reusing a result.
+* Repeat the same invocation to resume. Add `--retry-failed` to rerun
+  units with operational failures. Change the output directory after changing
+  tools, controller or build configuration. Repeat `--unit` with paths
+  relative to `src/compiler` for focused checks.
+* Strict lint uses `--fail-on-warning`. Exit status is zero only when all
+  selected Make roots have current complete analyses and **every** root is
+  free of errors and warnings. A focused check alone cannot certify the tree.
+  The controller keeps existing line suppressions and reports informational
+  findings separately.
+* In `results.json`, `complete` measures analysis coverage and `strict_passed`
+  measures the warning-free gate. For individual records, `analysis_complete`
+  permits reuse and `passed` requires a clean result. A completed unit with
+  warnings stays in `coverage.with_diagnostics` and contributes to
+  `findings.json`. Repeating the command preserves its failing status until
+  a changed input triggers a new analysis. Incomplete units never contribute
+  to the deduplicated findings, but their original logs remain available.
 
 <!-- end of README.md -->
