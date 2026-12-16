@@ -527,6 +527,11 @@ typedef struct FB_GFX3_OPENGL_STATE {
 	uint32_t client_height;
 	uint64_t submitted_sequence;
 	uint64_t completed_sequence;
+	/* Render-thread diagnostics for independent glyph and packed PUT runs. */
+	uint64_t direct_glyphs;
+	uint64_t direct_glyph_dispatches;
+	uint64_t packed_blits;
+	uint64_t packed_blit_draws;
 	/*
 		A CPU-only control batch has no GL operation to fence. Its sequence
 		becomes complete after every older GL fence has retired.

@@ -72,6 +72,11 @@ typedef struct FB_GFX3_VULKAN_RUNTIME {
 		share one call when command-buffer batching is enabled.
 	*/
 	uint64_t queue_submit_count;
+	/* Render-thread diagnostics for disjoint compute dispatches. */
+	uint64_t direct_glyphs;
+	uint64_t direct_glyph_dispatches;
+	uint64_t direct_blits;
+	uint64_t direct_blit_dispatches;
 	int windowed;
 	int initialized;
 } FB_GFX3_VULKAN_RUNTIME;

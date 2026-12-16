@@ -6,6 +6,7 @@
  */
 
 #include "gfx3_vulkan_private.h"
+#include "../gfx3_schedule.h"
 
 #if defined(HOST_WIN32) || defined(HOST_LINUX) || defined(HOST_ANDROID) || defined(HOST_DARWIN)
 
@@ -173,6 +174,7 @@ static int vulkan_surface_blit_single(FB_GFX3_VULKAN_RUNTIME *runtime,
 	blit_command->dimensions[0] = source->width;
 	blit_command->dimensions[1] = destination->width;
 	blit_command->dimensions[2] = destination->height;
+	blit_command->dimensions[3] = 0u;
 	result = fb_gfx3_vk_begin_commands(implementation);
 	if (result != FB_GFX3_OK)
 		goto cleanup;
@@ -1551,6 +1553,11 @@ int fb_gfx3_vulkan_surface_blit_batch(FB_GFX3_VULKAN_RUNTIME *runtime,
 	FB_GFX3_VK_WRITE_DESCRIPTOR_SET descriptor_writes[
 		FB_GFX3_VK_BLIT_BATCH_LIMIT * 3];
 	uint32_t group_count_x[FB_GFX3_VK_BLIT_BATCH_LIMIT];
+	FB_GFX3_DRAW_BAND band = { 0 };
+	uint32_t largest_groups = 0;
+	uint64_t total_groups = 0;
+	size_t dispatch_count;
+	int direct = TRUE;
 	size_t operation_count = 0;
 	size_t index;
 	size_t command_size;
@@ -1697,9 +1704,18 @@ int fb_gfx3_vulkan_surface_blit_batch(FB_GFX3_VULKAN_RUNTIME *runtime,
 		/* Reserved until winner submission replaces command zero with its origin. */
 		prepared_commands[operation_count].dimensions[3] =
 			((width != original_width) || (height != original_height)) ? 1u : 0u;
-		if (operation_count < FB_GFX3_VK_BLIT_BATCH_LIMIT) {
-			group_count_x[operation_count] =
-				((uint32_t)pixel_count_size - 1u) / 64u + 1u;
+		{
+			/* vulkan_blit.comp assigns 64 consecutive pixels per workgroup. */
+			uint32_t groups = ((uint32_t)pixel_count_size - 1u) / 64u + 1u;
+
+			if (direct && !fb_gfx3_band_add(&band, visible_left, visible_top,
+			    visible_right, visible_bottom))
+				direct = FALSE;
+			if (groups > largest_groups)
+				largest_groups = groups;
+			total_groups += groups;
+			if (operation_count < FB_GFX3_VK_BLIT_BATCH_LIMIT)
+				group_count_x[operation_count] = groups;
 		}
 		operation_count++;
 	}
@@ -1708,18 +1724,33 @@ int fb_gfx3_vulkan_surface_blit_batch(FB_GFX3_VULKAN_RUNTIME *runtime,
 		goto cleanup;
 	}
 	command_size = operation_count * sizeof(*commands);
-	result = vulkan_surface_blit_winner_submit(runtime, implementation,
-		destination_storage, source_storage, prepared_commands,
-		operation_count);
-	if (result != FB_GFX3_UNSUPPORTED)
-		goto cleanup;
-	result = vulkan_surface_blit_tile_submit(runtime, implementation,
-		destination_storage, source_storage, prepared_commands, operation_count);
-	if (result != FB_GFX3_UNSUPPORTED)
-		goto cleanup;
-	if (operation_count > FB_GFX3_VK_BLIT_BATCH_LIMIT) {
-		result = FB_GFX3_UNSUPPORTED;
-		goto cleanup;
+	/*
+		One descriptor spans the entire disjoint run. Each dispatch row owns
+		one PUT, including its destination reads for XOR and blending. Vulkan
+		guarantees 65535 groups per axis. Avoid wasting more than half the
+		groups padding short rows to the size of an unusually large sprite.
+	*/
+	if (direct && (largest_groups <= 65535u) && (operation_count <= 65535u) &&
+	    ((uint64_t)largest_groups * operation_count <= total_groups * 2u)) {
+		dispatch_count = 1u;
+		group_count_x[0] = largest_groups;
+	} else {
+		direct = FALSE;
+		result = vulkan_surface_blit_winner_submit(runtime, implementation,
+			destination_storage, source_storage, prepared_commands,
+			operation_count);
+		if (result != FB_GFX3_UNSUPPORTED)
+			goto cleanup;
+		result = vulkan_surface_blit_tile_submit(runtime, implementation,
+			destination_storage, source_storage, prepared_commands, operation_count);
+		if (result != FB_GFX3_UNSUPPORTED)
+			goto cleanup;
+		if ((operation_count > FB_GFX3_VK_BLIT_BATCH_LIMIT) ||
+		    (largest_groups > 65535u)) {
+			result = FB_GFX3_UNSUPPORTED;
+			goto cleanup;
+		}
+		dispatch_count = operation_count;
 	}
 	/*
 		The next command slot is the one fb_gfx3_vk_begin_commands() will select.
@@ -1734,23 +1765,19 @@ int fb_gfx3_vulkan_surface_blit_batch(FB_GFX3_VULKAN_RUNTIME *runtime,
 		result = FB_GFX3_FAILED;
 		goto cleanup;
 	}
-	if (slot->blit_command_buffer.buffer == 0) {
-		result = fb_gfx3_vk_buffer_allocation_create(implementation,
-			&slot->blit_command_buffer,
-			(uint64_t)FB_GFX3_VK_BLIT_BATCH_LIMIT * sizeof(*commands),
-			FB_GFX3_VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-			FB_GFX3_VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-			FB_GFX3_VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, TRUE);
-		if (result != FB_GFX3_OK)
-			goto cleanup;
-	}
+	result = fb_gfx3_vk_host_buffer_ensure(implementation,
+		&slot->blit_command_buffer, (uint64_t)sizeof(*commands) *
+		((operation_count > FB_GFX3_VK_BLIT_BATCH_LIMIT) ?
+		 FB_GFX3_VK_BLIT_TILE_BATCH_LIMIT : FB_GFX3_VK_BLIT_BATCH_LIMIT));
+	if (result != FB_GFX3_OK)
+		goto cleanup;
 	commands = (FB_GFX3_VULKAN_BLIT_COMMAND *)
 		slot->blit_command_buffer.mapped;
 	memcpy(commands, prepared_commands,
 		operation_count * sizeof(prepared_commands[0]));
 	memset(buffer_info, 0, sizeof(buffer_info));
 	memset(descriptor_writes, 0, sizeof(descriptor_writes));
-	for (index = 0; index < operation_count; index++) {
+	for (index = 0; index < dispatch_count; index++) {
 		size_t write_index = index * 3;
 
 		buffer_info[write_index].buffer = destination_storage->storage.buffer;
@@ -1759,7 +1786,7 @@ int fb_gfx3_vulkan_surface_blit_batch(FB_GFX3_VULKAN_RUNTIME *runtime,
 		buffer_info[write_index + 1].range = source_storage->storage.size;
 		buffer_info[write_index + 2].buffer = slot->blit_command_buffer.buffer;
 		buffer_info[write_index + 2].offset = index * sizeof(*commands);
-		buffer_info[write_index + 2].range = sizeof(*commands);
+		buffer_info[write_index + 2].range = direct ? command_size : sizeof(*commands);
 		descriptor_writes[write_index].structure_type =
 			FB_GFX3_VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 		descriptor_writes[write_index].destination_set =
@@ -1783,7 +1810,7 @@ int fb_gfx3_vulkan_surface_blit_batch(FB_GFX3_VULKAN_RUNTIME *runtime,
 		goto cleanup;
 	/* The selected slot has completed before its descriptor sets are rewritten. */
 	implementation->update_descriptor_sets(implementation->device,
-		(uint32_t)(operation_count * 3), descriptor_writes, 0, NULL);
+		(uint32_t)(dispatch_count * 3), descriptor_writes, 0, NULL);
 	fb_gfx3_vk_record_buffer_barrier(implementation, slot->blit_command_buffer.buffer,
 		command_size, FB_GFX3_VK_ACCESS_HOST_WRITE_BIT,
 		FB_GFX3_VK_ACCESS_SHADER_READ_BIT, FB_GFX3_VK_PIPELINE_STAGE_HOST_BIT,
@@ -1801,7 +1828,7 @@ int fb_gfx3_vulkan_surface_blit_batch(FB_GFX3_VULKAN_RUNTIME *runtime,
 		FB_GFX3_VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 	implementation->command_bind_pipeline(implementation->command_buffer,
 		FB_GFX3_VK_PIPELINE_BIND_POINT_COMPUTE, implementation->blit_pipeline);
-	for (index = 0; index < operation_count; index++) {
+	for (index = 0; index < dispatch_count; index++) {
 		FB_GFX3_VK_DESCRIPTOR_SET descriptor_set =
 			implementation->submission_slots[
 			implementation->active_submission_slot].descriptor_sets[index];
@@ -1811,7 +1838,11 @@ int fb_gfx3_vulkan_surface_blit_batch(FB_GFX3_VULKAN_RUNTIME *runtime,
 			implementation->compute_pipeline_layout, 0, 1, &descriptor_set, 0,
 			NULL);
 		implementation->command_dispatch(implementation->command_buffer,
-			group_count_x[index], 1, 1);
+			group_count_x[index], direct ? (uint32_t)operation_count : 1u, 1);
+		if (direct) {
+			runtime->direct_blits += operation_count;
+			runtime->direct_blit_dispatches++;
+		}
 		fb_gfx3_vk_record_buffer_barrier(implementation,
 			destination_storage->storage.buffer,
 			destination_storage->storage.size,

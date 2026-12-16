@@ -391,6 +391,15 @@ static void opengl_shutdown(FB_GFX3_BACKEND *backend)
 	if ((backend == NULL) || (backend->state == NULL))
 		return;
 	state = (FB_GFX3_OPENGL_STATE *)backend->state;
+	if ((state->direct_glyphs != 0) || (state->packed_blits != 0)) {
+		fb_gfx3_log_write(state->logger, FB_GFX3_LOG_INFO,
+			"OpenGL direct glyphs: %llu in %llu dispatches, "
+			"packed blits: %llu in %llu draws",
+			(unsigned long long)state->direct_glyphs,
+			(unsigned long long)state->direct_glyph_dispatches,
+			(unsigned long long)state->packed_blits,
+			(unsigned long long)state->packed_blit_draws);
+	}
 	if (state->gl.finish != NULL)
 		state->gl.finish();
 	while (state->first_fence != NULL)

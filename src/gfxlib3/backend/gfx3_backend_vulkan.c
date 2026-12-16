@@ -2304,6 +2304,14 @@ static void vulkan_backend_shutdown(FB_GFX3_BACKEND *backend)
 		"completed runtime operations",
 		(unsigned long long)state->runtime.queue_submit_count,
 		(unsigned long long)state->runtime.completed_submission_count);
+	if ((state->runtime.direct_glyphs != 0) || (state->runtime.direct_blits != 0)) {
+		fb_gfx3_log_write(state->logger, FB_GFX3_LOG_INFO,
+			"Vulkan direct dispatches: %llu glyphs in %llu, %llu blits in %llu",
+			(unsigned long long)state->runtime.direct_glyphs,
+			(unsigned long long)state->runtime.direct_glyph_dispatches,
+			(unsigned long long)state->runtime.direct_blits,
+			(unsigned long long)state->runtime.direct_blit_dispatches);
+	}
 	fb_gfx3_vulkan_runtime_close(&state->runtime);
 	if ((state->platform_vtable != NULL) &&
 	    (state->platform_vtable->destroy != NULL))
@@ -2895,9 +2903,9 @@ static int vulkan_backend_execute(FB_GFX3_BACKEND *backend,
 			}
 		}
 		/*
-			Only adjacent PUT operations with identical surface handles can share
-			a submission. The runtime owns one descriptor set per ordered dispatch
-			in a submission slot, bounded to the documented 256-entry capacity.
+			PUTs with matching surface handles can share a dispatch when the
+			runtime proves their writes disjoint. It also owns ordered replay
+			for runs which need to see earlier writes.
 		*/
 		if (command->type == FB_GFX3_COMMAND_CLEAR) {
 			execute_count = vulkan_backend_clear_batch_count(commands + index,

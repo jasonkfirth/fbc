@@ -7,6 +7,7 @@
 
 #include "gfx3_vulkan_private.h"
 #include "../gfx3_ellipse.h"
+#include "../gfx3_schedule.h"
 
 #if defined(HOST_WIN32) || defined(HOST_LINUX) || defined(HOST_ANDROID) || defined(HOST_DARWIN)
 
@@ -426,6 +427,19 @@ int fb_gfx3_vulkan_surface_glyphs(FB_GFX3_VULKAN_RUNTIME *runtime,
 	}
 	if (!have_work)
 		return FB_GFX3_OK;
+	/*
+		Zero columns selects one workgroup per glyph. This avoids both the
+		host tile lists and the shader's search for the owner of each pixel.
+		The validated records still carry all clipping and background state.
+	*/
+	if (fb_gfx3_glyphs_disjoint(glyphs, glyph_count)) {
+		first_tile_x = 0;
+		first_tile_y = 0;
+		tiles_x = 0;
+		tiles_y = 0;
+		tile_count = 0;
+		goto upload_glyphs;
+	}
 	tiles_x = last_tile_x - first_tile_x + 1u;
 	tiles_y = last_tile_y - first_tile_y + 1u;
 	if ((tiles_x == 0u) || (tiles_y == 0u) ||
@@ -547,6 +561,7 @@ int fb_gfx3_vulkan_surface_glyphs(FB_GFX3_VULKAN_RUNTIME *runtime,
 			}
 		}
 	}
+upload_glyphs:
 	/*
 		Reserve the maximum glyph and index capacities on first use. The range
 		buffer follows the surface dimensions, so subsequent packets on the same
@@ -573,14 +588,16 @@ int fb_gfx3_vulkan_surface_glyphs(FB_GFX3_VULKAN_RUNTIME *runtime,
 		&slot->glyph_command_buffer, command_capacity);
 	if (result != FB_GFX3_OK)
 		goto cleanup;
-	result = fb_gfx3_vk_host_buffer_ensure(implementation,
-		&slot->glyph_range_buffer, range_capacity);
-	if (result != FB_GFX3_OK)
-		goto cleanup;
-	result = fb_gfx3_vk_host_buffer_ensure(implementation,
-		&slot->glyph_index_buffer, index_capacity);
-	if (result != FB_GFX3_OK)
-		goto cleanup;
+	if (tiles_x != 0u) {
+		result = fb_gfx3_vk_host_buffer_ensure(implementation,
+			&slot->glyph_range_buffer, range_capacity);
+		if (result != FB_GFX3_OK)
+			goto cleanup;
+		result = fb_gfx3_vk_host_buffer_ensure(implementation,
+			&slot->glyph_index_buffer, index_capacity);
+		if (result != FB_GFX3_OK)
+			goto cleanup;
+	}
 	command_buffer = &slot->glyph_command_buffer;
 	range_buffer = &slot->glyph_range_buffer;
 	index_buffer = &slot->glyph_index_buffer;
@@ -596,10 +613,12 @@ int fb_gfx3_vulkan_surface_glyphs(FB_GFX3_VULKAN_RUNTIME *runtime,
 	command->tile_grid[2] = tiles_x;
 	command->tile_grid[3] = tiles_y;
 	memcpy(command->glyph, glyphs, glyph_bytes);
-	memcpy(range_buffer->mapped, tile_ranges,
-		(size_t)tile_count * 2u * sizeof(tile_ranges[0]));
-	memcpy(index_buffer->mapped, tile_indices,
-		(size_t)index_count * sizeof(tile_indices[0]));
+	if (tiles_x != 0u) {
+		memcpy(range_buffer->mapped, tile_ranges,
+			(size_t)tile_count * 2u * sizeof(tile_ranges[0]));
+		memcpy(index_buffer->mapped, tile_indices,
+			(size_t)index_count * sizeof(tile_indices[0]));
+	}
 	result = fb_gfx3_vk_begin_commands(implementation);
 	if (result != FB_GFX3_OK)
 		goto cleanup;
@@ -609,10 +628,16 @@ int fb_gfx3_vulkan_surface_glyphs(FB_GFX3_VULKAN_RUNTIME *runtime,
 	buffer_info[0].range = storage->storage.size;
 	buffer_info[1].buffer = command_buffer->buffer;
 	buffer_info[1].range = command_size;
-	buffer_info[2].buffer = range_buffer->buffer;
-	buffer_info[2].range = (uint64_t)tile_count * 2u * sizeof(tile_ranges[0]);
-	buffer_info[3].buffer = index_buffer->buffer;
-	buffer_info[3].range = (uint64_t)index_count * sizeof(tile_indices[0]);
+	if (tiles_x == 0u) {
+		/* Statically used descriptors must be valid even on an untaken branch. */
+		buffer_info[2] = buffer_info[1];
+		buffer_info[3] = buffer_info[1];
+	} else {
+		buffer_info[2].buffer = range_buffer->buffer;
+		buffer_info[2].range = (uint64_t)tile_count * 2u * sizeof(tile_ranges[0]);
+		buffer_info[3].buffer = index_buffer->buffer;
+		buffer_info[3].range = (uint64_t)index_count * sizeof(tile_indices[0]);
+	}
 	for (index = 0u; index < 4u; ++index) {
 		descriptor_writes[index].structure_type =
 			FB_GFX3_VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -627,20 +652,12 @@ int fb_gfx3_vulkan_surface_glyphs(FB_GFX3_VULKAN_RUNTIME *runtime,
 	}
 	implementation->update_descriptor_sets(implementation->device, 4u,
 		descriptor_writes, 0u, NULL);
-	fb_gfx3_vk_record_buffer_barrier(implementation, command_buffer->buffer,
-		command_size, FB_GFX3_VK_ACCESS_HOST_WRITE_BIT,
-		FB_GFX3_VK_ACCESS_SHADER_READ_BIT, FB_GFX3_VK_PIPELINE_STAGE_HOST_BIT,
-		FB_GFX3_VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-	fb_gfx3_vk_record_buffer_barrier(implementation, range_buffer->buffer,
-		(uint64_t)tile_count * 2u * sizeof(tile_ranges[0]),
-		FB_GFX3_VK_ACCESS_HOST_WRITE_BIT,
-		FB_GFX3_VK_ACCESS_SHADER_READ_BIT, FB_GFX3_VK_PIPELINE_STAGE_HOST_BIT,
-		FB_GFX3_VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-	fb_gfx3_vk_record_buffer_barrier(implementation, index_buffer->buffer,
-		(uint64_t)index_count * sizeof(tile_indices[0]),
-		FB_GFX3_VK_ACCESS_HOST_WRITE_BIT,
-		FB_GFX3_VK_ACCESS_SHADER_READ_BIT, FB_GFX3_VK_PIPELINE_STAGE_HOST_BIT,
-		FB_GFX3_VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+	for (index = 1u; index < ((tiles_x == 0u) ? 2u : 4u); index++) {
+		fb_gfx3_vk_record_buffer_barrier(implementation, buffer_info[index].buffer,
+			buffer_info[index].range, FB_GFX3_VK_ACCESS_HOST_WRITE_BIT,
+			FB_GFX3_VK_ACCESS_SHADER_READ_BIT, FB_GFX3_VK_PIPELINE_STAGE_HOST_BIT,
+			FB_GFX3_VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+	}
 	fb_gfx3_vk_record_buffer_barrier(implementation, storage->storage.buffer,
 		storage->storage.size, FB_GFX3_VK_ACCESS_MEMORY_READ_BIT |
 		FB_GFX3_VK_ACCESS_MEMORY_WRITE_BIT, FB_GFX3_VK_ACCESS_SHADER_WRITE_BIT,
@@ -653,8 +670,14 @@ int fb_gfx3_vulkan_surface_glyphs(FB_GFX3_VULKAN_RUNTIME *runtime,
 		FB_GFX3_VK_PIPELINE_BIND_POINT_COMPUTE,
 		implementation->compute_pipeline_layout, 0u, 1u,
 		&implementation->compute_descriptor_set, 0u, NULL);
-	implementation->command_dispatch(implementation->command_buffer,
-		tiles_x, tiles_y, 1u);
+	if (tiles_x == 0u) {
+		implementation->command_dispatch(implementation->command_buffer,
+			glyph_count, 1u, 1u);
+		runtime->direct_glyphs += glyph_count;
+		runtime->direct_glyph_dispatches++;
+	} else
+		implementation->command_dispatch(implementation->command_buffer,
+			tiles_x, tiles_y, 1u);
 	fb_gfx3_vk_record_buffer_barrier(implementation, storage->storage.buffer,
 		storage->storage.size, FB_GFX3_VK_ACCESS_SHADER_WRITE_BIT,
 		FB_GFX3_VK_ACCESS_MEMORY_READ_BIT | FB_GFX3_VK_ACCESS_MEMORY_WRITE_BIT,

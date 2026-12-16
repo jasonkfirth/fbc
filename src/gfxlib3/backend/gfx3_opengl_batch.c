@@ -6,6 +6,7 @@
  */
 
 #include "gfx3_opengl_private.h"
+#include "../gfx3_schedule.h"
 
 #if (defined(HOST_WIN32) || defined(HOST_LINUX)) && !defined(DISABLE_OPENGL)
 
@@ -321,6 +322,7 @@ int fb_gfx3_gl_glyph_batch(FB_GFX3_OPENGL_STATE *state,
 	uint32_t total = 0u;
 	uint32_t command_index;
 	uint32_t glyph_index = 0u;
+	uint32_t maximum_height = 0u;
 	uint32_t first_tile_x;
 	uint32_t first_tile_y;
 	uint32_t last_tile_x;
@@ -407,6 +409,8 @@ int fb_gfx3_gl_glyph_batch(FB_GFX3_OPENGL_STATE *state,
 				goto done;
 			}
 			glyphs[glyph_index++] = *glyph;
+			if (glyph->height > maximum_height)
+				maximum_height = glyph->height;
 			last_x = (int64_t)glyph->x + glyph->width - 1u;
 			last_y = (int64_t)glyph->y + glyph->height - 1u;
 			if ((last_x < clip.x1) || (last_y < clip.y1) ||
@@ -434,6 +438,20 @@ int fb_gfx3_gl_glyph_batch(FB_GFX3_OPENGL_STATE *state,
 	    (resolve_y1 > resolve_y2)) {
 		result = FB_GFX3_OK;
 		goto done;
+	}
+	/*
+		Zero tile columns tells the shader to address glyphs directly. Each
+		column of 8 by 8 workgroups covers one glyph, including the second
+		half of a tall font. Overlapping text still uses ordered tile lists.
+	*/
+	if ((total <= state->maximum_compute_groups_x) &&
+	    fb_gfx3_glyphs_disjoint(glyphs, total)) {
+		first_tile_x = 0u;
+		first_tile_y = 0u;
+		tiles_x = 0u;
+		groups_x = total;
+		groups_y = (maximum_height - 1u) / FB_GFX3_OPENGL_GLYPH_TILE_SIZE + 1u;
+		goto dispatch_glyphs;
 	}
 	first_tile_x = (uint32_t)resolve_x1 / FB_GFX3_OPENGL_GLYPH_TILE_SIZE;
 	first_tile_y = (uint32_t)resolve_y1 / FB_GFX3_OPENGL_GLYPH_TILE_SIZE;
@@ -556,11 +574,8 @@ int fb_gfx3_gl_glyph_batch(FB_GFX3_OPENGL_STATE *state,
 			}
 		}
 	}
-	state->gl.bind_buffer(GL_SHADER_STORAGE_BUFFER, state->blit_batch_buffer);
-	state->gl.buffer_data(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)glyph_bytes,
-		glyphs, GL_STREAM_DRAW);
-	state->gl.bind_buffer_base(GL_SHADER_STORAGE_BUFFER, 2,
-		state->blit_batch_buffer);
+	groups_x = tiles_x;
+	groups_y = tiles_y;
 	state->gl.bind_buffer(GL_SHADER_STORAGE_BUFFER,
 		state->blit_tile_range_buffer);
 	state->gl.buffer_data(GL_SHADER_STORAGE_BUFFER,
@@ -575,6 +590,18 @@ int fb_gfx3_gl_glyph_batch(FB_GFX3_OPENGL_STATE *state,
 		tile_indices, GL_STREAM_DRAW);
 	state->gl.bind_buffer_base(GL_SHADER_STORAGE_BUFFER, 4,
 		state->blit_tile_index_buffer);
+
+dispatch_glyphs:
+	state->gl.bind_buffer(GL_SHADER_STORAGE_BUFFER, state->blit_batch_buffer);
+	state->gl.buffer_data(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)glyph_bytes,
+		glyphs, GL_STREAM_DRAW);
+	state->gl.bind_buffer_base(GL_SHADER_STORAGE_BUFFER, 2,
+		state->blit_batch_buffer);
+	if (tiles_x == 0u) {
+		/* Keep both unused read-only blocks bound to valid storage. */
+		state->gl.bind_buffer_base(GL_SHADER_STORAGE_BUFFER, 3, state->blit_batch_buffer);
+		state->gl.bind_buffer_base(GL_SHADER_STORAGE_BUFFER, 4, state->blit_batch_buffer);
+	}
 	state->gl.use_program(state->glyph_batch_program);
 	state->gl.bind_image_texture(0, destination->texture, 0, GL_FALSE, 0,
 		GL_READ_WRITE, GL_R32UI);
@@ -586,14 +613,16 @@ int fb_gfx3_gl_glyph_batch(FB_GFX3_OPENGL_STATE *state,
 	state->gl.uniform_1ui(state->glyph_batch_tiles_x_location, tiles_x);
 	state->gl.uniform_1ui(state->glyph_batch_mask_location,
 		fb_gfx3_gl_color_mask(destination->depth));
-	groups_x = tiles_x;
-	groups_y = tiles_y;
 	state->gl.memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
 		GL_SHADER_STORAGE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
 	state->gl.dispatch_compute(groups_x, groups_y, 1);
 	state->gl.memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
 		GL_SHADER_STORAGE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
 	result = fb_gfx3_gl_check_error(state, "ordered glyph tile dispatch");
+	if (tiles_x == 0u) {
+		state->direct_glyphs += total;
+		state->direct_glyph_dispatches++;
+	}
 
 done:
 	free(tile_indices);
@@ -1002,6 +1031,10 @@ uint32_t fb_gfx3_gl_primitive_batch_count(
 static int opengl_blit_batch_winner_ensure(FB_GFX3_OPENGL_STATE *state,
 	const FB_GFX3_OPENGL_SURFACE *destination, int reset_generation)
 {
+	FB_GFX3_OPENGL_SURFACE winner;
+	FB_GFX3_RECT full;
+	int result;
+
 	if ((state->blit_batch_winner_texture != 0) &&
 	    (state->blit_batch_winner_width == destination->width) &&
 	    (state->blit_batch_winner_height == destination->height) &&
@@ -1022,6 +1055,24 @@ static int opengl_blit_batch_winner_ensure(FB_GFX3_OPENGL_STATE *state,
 		state->gl.delete_textures(1, &state->blit_batch_winner_texture);
 		state->blit_batch_winner_texture = 0;
 		return FB_GFX3_OUT_OF_MEMORY;
+	}
+	/*
+		glTexStorage2D leaves the contents undefined. A stale high bit wins
+		imageAtomicMax against every new generation and silently drops points.
+		Clear once on allocation, including size changes and generation wrap.
+	*/
+	winner = *destination;
+	winner.texture = state->blit_batch_winner_texture;
+	winner.depth = 32;
+	full.x1 = 0;
+	full.y1 = 0;
+	full.x2 = (int32_t)winner.width - 1;
+	full.y2 = (int32_t)winner.height - 1;
+	result = fb_gfx3_gl_dispatch_clear(state, &winner, &full, 0u, 0u);
+	if (result != FB_GFX3_OK) {
+		state->gl.delete_textures(1, &state->blit_batch_winner_texture);
+		state->blit_batch_winner_texture = 0;
+		return result;
 	}
 	state->blit_batch_winner_width = destination->width;
 	state->blit_batch_winner_height = destination->height;
@@ -2231,6 +2282,8 @@ int fb_gfx3_gl_blits(FB_GFX3_OPENGL_STATE *state,
 			payload->blit + run_start, run_end - run_start);
 		if (result != FB_GFX3_OK)
 			break;
+		state->packed_blits += run_end - run_start;
+		state->packed_blit_draws++;
 		run_start = run_end;
 	}
 	fb_gfx3_resource_release(state->resources, command->target);

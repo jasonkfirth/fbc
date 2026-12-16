@@ -36,7 +36,10 @@ not depend on GPU types or the private backend state layouts.
 
 The `api` entry point and `compat` state interpret the BASIC operation.
 `core/gfx3_context.c` builds validated command payloads and serializes producer
-submissions. `core/gfx3_command.c` owns queue and completion synchronization.
+submissions. Before sequence assignment, `core/gfx3_schedule.c` finds
+independent draws and groups them for the OpenGL and Vulkan batch builders.
+It also checks whether glyphs and PUTs can safely share a direct dispatch.
+`core/gfx3_command.c` owns queue and completion synchronization.
 `core/gfx3_renderer.c` drains commands in order, runs the selected backend on
 its owning thread, and releases or fails pending waiters during shutdown.
 

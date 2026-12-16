@@ -59,14 +59,26 @@ layout(set = 0, binding = 4, std430) readonly buffer TileIndices
 
 void main(void)
 {
-	uvec2 tile_position = glyph_commands.tile_grid.xy + gl_WorkGroupID.xy;
-	ivec2 position = ivec2((tile_position * 16u) + gl_LocalInvocationID.xy);
-	uint tile = gl_WorkGroupID.y * glyph_commands.tile_grid.z +
-		gl_WorkGroupID.x;
-	uvec2 range = tile_ranges.ranges[tile];
+	/* Zero columns selects one workgroup per independent glyph. */
+	bool direct = glyph_commands.tile_grid.z == 0u;
+	ivec2 position;
+	uvec2 range;
 	uint color = 0u;
 	bool write_pixel = false;
 
+	if (direct) {
+		uint index = gl_WorkGroupID.x;
+		uvec4 format = glyph_commands.glyphs[index].format;
+		if (any(greaterThanEqual(gl_LocalInvocationID.xy, format.xy)))
+			return;
+		position = glyph_commands.glyphs[index].position + ivec2(gl_LocalInvocationID.xy);
+		range = uvec2(index, 1u);
+	} else {
+		uvec2 tile_position = glyph_commands.tile_grid.xy + gl_WorkGroupID.xy;
+		position = ivec2((tile_position * 16u) + gl_LocalInvocationID.xy);
+		uint tile = gl_WorkGroupID.y * glyph_commands.tile_grid.z + gl_WorkGroupID.x;
+		range = tile_ranges.ranges[tile];
+	}
 	if ((uint(position.x) >= glyph_commands.surface.x) ||
 		(uint(position.y) >= glyph_commands.surface.y) ||
 		(position.x < glyph_commands.clip.x) ||
@@ -75,7 +87,7 @@ void main(void)
 		(position.y > glyph_commands.clip.w))
 		return;
 	for (uint offset = 0u; offset < range.y; ++offset) {
-		uint glyph_index = tile_indices.indices[range.x + offset];
+		uint glyph_index = direct ? range.x : tile_indices.indices[range.x + offset];
 		if (glyph_index >= glyph_commands.surface.w)
 			continue;
 		Glyph glyph = glyph_commands.glyphs[glyph_index];

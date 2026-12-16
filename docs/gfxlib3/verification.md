@@ -5180,4 +5180,39 @@ reported `read=0` and `download=0` throughout; one-second windows spent
 batch reduces render cost substantially, while forced full redraw remains well
 below a high-frame-rate target.
 
+## 2026-12-15 dependency scheduling on Win64
+
+The single-threaded and multithreaded Win64 archives built without compiler
+warnings. All 23 embedded Vulkan modules passed `spirv-val` for Vulkan 1.0.
+Only the ordinary blit and glyph modules changed.
+
+`schedule-smoke.bas` passed on NVIDIA OpenGL and on Vulkan with the RTX 2060
+and Intel UHD 630. Each frame grouped 512 alternating tiles into two runs
+and 32 glyphs interleaved with point writes into one direct dispatch.
+The separate 2,048-tile atlas took one draw or dispatch. Both captured images
+matched all 65,536 pixels. Clipped and overlapping glyphs, a source overwrite
+between samples and an overlapping XOR also passed.
+
+The same multithreaded fixture ran three times with each archive on the
+NVIDIA adapter. The baseline used the gfxlib3 sources from `985baae3f`.
+The table gives median elapsed time for ten frames including readback,
+after one warmup frame. The atlas and overlap checks are outside the timer.
+
+| Backend | Baseline | Scheduled |
+| --- | ---: | ---: |
+| OpenGL | 139.4 ms | 47.6 ms |
+| Vulkan | 1,945.9 ms | 104.8 ms |
+
+Across the full fixture, all three Vulkan comparisons went from 805 to 35
+`vkQueueSubmit` calls. These timings describe the alternating-source test
+on this machine. A game that already draws from a single atlas can have
+much less submission overhead to remove.
+
+The infrastructure checks passed with both Vulkan device selections.
+The bootstrap sequence-wait test passed with its three-operation batch
+setting. Thirteen existing graphics smoke tests passed on each desktop
+backend, including mixed primitive order, clipping, GPU surfaces, console
+fonts and page capture. OpenSlicks' deterministic runner passed 4,004 checks
+on each backend with its bundled track collections.
+
 <!-- end of verification.md -->

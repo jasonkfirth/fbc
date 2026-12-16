@@ -36,20 +36,26 @@ layout(set = 0, binding = 1, std430) readonly buffer SourcePixels
 	uint pixels[];
 } source_pixels;
 
-layout(set = 0, binding = 2, std430) readonly buffer BlitCommand
+struct BlitCommand
 {
 	ivec4 source_rect; /* x, y, width, height */
 	ivec4 clip;
 	ivec4 destination; /* x, y, source surface width, destination width */
 	uvec4 format;      /* depth, mode, alpha, logical color mask */
-} blit_command;
+	uvec4 dimensions;  /* retain the host's 80-byte batch stride */
+};
 
-bool blend_pixel(uint source, uint destination, out uint result_color)
+layout(set = 0, binding = 2, std430) readonly buffer BlitCommands
 {
-	uint depth = blit_command.format.x;
-	uint mode = blit_command.format.y;
-	uint operation_alpha = blit_command.format.z;
-	uint mask = blit_command.format.w;
+	BlitCommand commands[];
+} blits;
+
+bool blend_pixel(uvec4 format, uint source, uint destination, out uint result_color)
+{
+	uint depth = format.x;
+	uint mode = format.y;
+	uint operation_alpha = format.z;
+	uint mask = format.w;
 	uint alpha;
 	uint srb;
 	uint sga;
@@ -174,6 +180,8 @@ bool blend_pixel(uint source, uint destination, out uint result_color)
 
 void main(void)
 {
+	/* Only proven disjoint writes may share a dispatch. A single PUT uses y=0. */
+	BlitCommand blit_command = blits.commands[gl_WorkGroupID.y];
 	uint index = gl_GlobalInvocationID.x;
 	uint width = uint(blit_command.source_rect.z);
 	uint height = uint(blit_command.source_rect.w);
@@ -199,7 +207,7 @@ void main(void)
 	old_destination = destination_pixels.pixels[
 		(uint(destination_position.y) *
 		uint(blit_command.destination.w)) + uint(destination_position.x)];
-	if (blend_pixel(source, old_destination, result_color))
+	if (blend_pixel(blit_command.format, source, old_destination, result_color))
 		destination_pixels.pixels[(uint(destination_position.y) *
 			uint(blit_command.destination.w)) +
 			uint(destination_position.x)] = result_color;

@@ -935,7 +935,8 @@ static int null_glyphs(FB_GFX3_NULL_STATE *state, FB_GFX3_COMMAND *command)
 			for (column_index = 0u; column_index < glyph->width;
 			     ++column_index) {
 				int64_t x = (int64_t)glyph->x + column_index;
-				uint32_t bit = 0x80u >> column_index;
+				/* The public bitmap and both GPU backends put bit zero at left. */
+				uint32_t bit = 1u << column_index;
 
 				if ((x < clip.x1) || (x > clip.x2))
 					continue;
@@ -1623,7 +1624,8 @@ static int null_probe(FB_GFX3_BACKEND_CAPS *caps)
 
 	memset(caps, 0, sizeof(*caps));
 	caps->abi_version = FB_GFX3_BACKEND_ABI_VERSION;
-	caps->features = FB_GFX3_FEATURE_INDEXED_SURFACES;
+	caps->features = FB_GFX3_FEATURE_INDEXED_SURFACES |
+		FB_GFX3_FEATURE_PACKED_GLYPHS;
 	caps->max_surface_width = 16384;
 	caps->max_surface_height = 16384;
 	caps->max_batch_commands = 4096;

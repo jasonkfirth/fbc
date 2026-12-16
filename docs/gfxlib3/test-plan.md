@@ -771,6 +771,36 @@ failure cannot erase preceding evidence. Android diagnostics must be filtered
 by the live package process ID; old logcat records from an earlier package are
 not test failures.
 
+## Draw dependencies and GPU dispatch counts
+
+Run `tests/gfx3/infrastructure.c` for command order, source lifetimes, hard
+boundaries, and a pairwise check of overlapping sprite writes. The public
+API workload in `tests/gfx3/schedule-smoke.bas` also needs a real GPU.
+Leave `FBGFX3_VULKAN_BATCH_SIZE` unset to test the default limit of eight.
+Link against the rebuilt library. For example, from the checkout root on
+Win64 with the default build directory, use
+
+```powershell
+$env:FBGFX3_PROFILE = '1'
+foreach ($api in 'OPENGL', 'VULKAN') {
+    .\bin\fbc.exe -mt -gfx3 -i inc -p lib/freebasic/win64 -d "GFX3_${api}_TEST" tests/gfx3/schedule-smoke.bas -x build/schedule-smoke.exe
+    if ($LASTEXITCODE) { throw "Build failed for $api" }
+    .\build\schedule-smoke.exe
+    if ($LASTEXITCODE) { throw "Schedule check failed for $api" }
+}
+```
+
+Require `GFX3_SCHEDULE_PASS` and check the initialized backend in each log.
+The 256 by 256 capture checks all 65,536 pixels. Each frame has 512 tiles
+alternating between two sources and 32 letters interleaved with markers.
+With a single drain per frame, expect two map draws or dispatches and one
+direct glyph dispatch. The counters include one warmup and ten measured
+frames. Three later PUTs test source changes and overlap. The clipped
+overlapping glyphs must retain their original order. A final map samples
+four regions of one atlas in 2,048 PUTs. Expect one additional draw or
+direct dispatch and another full image comparison. The elapsed time
+includes readback of the timed frames and has no pass threshold.
+
 ## OpenSlicks application workload
 
 Use the checked-in profiler after changing screen-surface blits, point

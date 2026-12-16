@@ -736,8 +736,11 @@ optional radial lines.
 
 Built-in PUT modes use a storage-buffer compute pipeline with destination,
 source, and command descriptors. TRANS, PSET, PRESET, AND, OR, XOR, ALPHA, ADD,
-and BLEND share the exact depth-specific integer formulas used by the OpenGL
-and null backends. When source and destination are the same surface, Vulkan
+and BLEND use depth-specific integer formulas. One existing 32-bit TRANS
+difference matters when comparing raw downloads. Vulkan preserves the source
+alpha on a non-key pixel while the Null backend clears it. Both compare the
+RGB channels to the magenta key and leave a matching destination untouched.
+When source and destination are the same surface, Vulkan
 copies the source storage into a temporary device-local buffer before dispatch.
 This keeps overlap deterministic without crossing into CPU memory.
 
@@ -1065,12 +1068,40 @@ blenders as a separate opt-in feature.
 
 ## Batching and ordering
 
-The render thread drains up to 64 adjacent asynchronous commands from its FIFO
-queue and passes that exact ordered array to the selected backend. This lets a
-backend combine command-buffer recording, GPU submission, or native-window
-work without changing observable BASIC command order. A backend must process
-the entries in sequence; batching is not permission to reorder or merge
-pixel-affecting work.
+The context schedules privately owned draws under the submission mutex,
+before assigning queue sequence numbers. Desktop OpenGL and Vulkan opt in
+through their support for mixed-source PUT packets. The other backends keep
+the original producer order.
+
+In each window of up to 128 commands, `core/gfx3_schedule.c` computes the
+earliest level at which each draw can run. A draw follows every earlier
+draw whose clipped write bounds overlap on the same target. Reading a source
+surface also orders the draw after earlier writes to that surface and before
+later writes. The scheduler treats the entire source as sampled. A packet
+with several sources conservatively conflicts with any other target.
+Self copies, PAINT, resource and page operations, completions, callbacks and
+unrecognized commands end the window.
+
+Ready draws with matching batch keys stay together in first-use order.
+The scheduler keeps the original stream unless the proposed order reduces
+the number of runs. For example, a background precedes the letters and
+markers written over it. Independent letters separated by markers can then
+share a dispatch. A marker touching a letter retains its order relative to
+that letter. Existing mixed primitive batches count as one kind of work.
+
+Row-major maps have a shorter path. Each rectangle must start to the right
+of the preceding one in its row or below all earlier rows. This proves that
+the clipped writes are disjoint. The producer groups up to 32 distinct
+source, mode and alpha combinations directly in the outgoing PUT packet.
+Irregular streams use the bounded dependency scan. OpenGL draws each
+compatible run with instancing. Vulkan can launch one dispatch row per
+independent PUT sharing a source, with 64 pixels per workgroup. It uses
+ordered replay when writes may overlap or the padded dispatch would waste
+more than half the workgroups.
+
+The render thread drains up to 2,048 adjacent asynchronous commands from
+its FIFO queue. The backend consumes that scheduled order. Resource
+lifetimes, completion waits and GPU barriers still refer to queue sequences.
 
 Commands with result data remain hard batch boundaries. This covers readbacks,
 CPU mappings, resource creation, and any other request whose caller needs a
@@ -1082,9 +1113,9 @@ interop callbacks are isolated commands. The limit prevents a producer that
 is continuously drawing from delaying a waiting readback, input barrier, or
 shutdown indefinitely.
 
-Command batching preserves ordered submission. Vulkan owns six
-submission-resource slots and records at most three runtime operations into
-one command-buffer submission. Two such groups can remain in flight. A
+Command batching preserves ordered submission. Vulkan owns eight
+submission-resource slots and by default records up to eight runtime
+operations into one command-buffer submission. A
 result-bearing command, presentation, targeted wait, explicit idle, resize, or
 shutdown flushes a partly recorded group before observing GPU completion.
 
@@ -1409,9 +1440,15 @@ flags, and clip. Up to 8,191 adjacent records share one `GLYPHS` renderer
 packet. Memory fonts and unsupported text shapes retain the established exact
 path.
 
-Desktop OpenGL and Vulkan bin glyph command indices against destination tiles.
+For disjoint rows of text, the host sets the tile column count to zero.
+Vulkan launches one workgroup per glyph. OpenGL launches one per eight
+rows of each glyph. Each invocation tests clipping and the glyph mask
+directly, avoiding allocation and upload of tile lists.
+
+When that disjointness check fails, desktop OpenGL and Vulkan bin glyph
+command indices against destination tiles.
 One workgroup owns each tile and every invocation replays its tile's command
-list in FIFO order. The shader tests the eight bitmap rows and performs the
+list in FIFO order. The shader tests the bitmap rows and performs the
 foreground or opaque-background write itself. This keeps glyph coverage,
 clipping, and pixel writes on shader units while preserving later-glyph-wins
 semantics when characters or console cells overlap. It also avoids the former

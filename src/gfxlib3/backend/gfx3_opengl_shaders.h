@@ -151,9 +151,9 @@ static const char opengl_points_batch_resolve_shader[] =
 	"}\n";
 
 /*
-	Each workgroup owns one 8 by 8 destination tile. The host supplies glyph
-	indices in command order, so every invocation can choose its final foreground
-	or background value without atomics or a second resolve dispatch.
+	With zero tile columns each workgroup draws eight rows of one independent
+	glyph. For overlapping text the host supplies ordered glyph indices per
+	8 by 8 destination tile so each invocation can choose the final colour.
 */
 static const char opengl_glyph_batch_shader[] =
 	"#version 430 core\n"
@@ -169,14 +169,23 @@ static const char opengl_glyph_batch_shader[] =
 	"uniform uint operation_mask;\n"
 	"void main(void)\n"
 	"{\n"
-	"    uvec2 tile_position = uvec2(operation_tile_origin.xy) + gl_WorkGroupID.xy;\n"
-	"    ivec2 position = ivec2(tile_position * 8u + gl_LocalInvocationID.xy);\n"
-	"    uint tile = gl_WorkGroupID.y * operation_tiles_x + gl_WorkGroupID.x;\n"
-	"    uvec2 range = ranges[tile]; uint color = 0u; bool wrote = false;\n"
+	"    bool direct = operation_tiles_x == 0u;\n"
+	"    ivec2 position; uvec2 range; uint color = 0u; bool wrote = false;\n"
+	"    if (direct) {\n"
+	"        uint index = gl_WorkGroupID.x;\n"
+	"        uvec2 offset = uvec2(gl_LocalInvocationID.x, gl_GlobalInvocationID.y);\n"
+	"        if (any(greaterThanEqual(offset, glyphs[index].format.xy))) return;\n"
+	"        position = glyphs[index].position + ivec2(offset);\n"
+	"        range = uvec2(index, 1u);\n"
+	"    } else {\n"
+	"        uvec2 tile_position = uvec2(operation_tile_origin.xy) + gl_WorkGroupID.xy;\n"
+	"        position = ivec2(tile_position * 8u + gl_LocalInvocationID.xy);\n"
+	"        range = ranges[gl_WorkGroupID.y * operation_tiles_x + gl_WorkGroupID.x];\n"
+	"    }\n"
 	"    if ((position.x < operation_clip.x) || (position.y < operation_clip.y) ||\n"
 	"        (position.x > operation_clip.z) || (position.y > operation_clip.w)) return;\n"
 	"    for (uint offset = 0u; offset < range.y; ++offset) {\n"
-	"        uint glyph_index = indices[range.x + offset];\n"
+	"        uint glyph_index = direct ? range.x : indices[range.x + offset];\n"
 	"        if (glyph_index >= operation_count) continue; Glyph glyph = glyphs[glyph_index];\n"
 	"        ivec2 local = position - glyph.position;\n"
 	"        if ((local.x < 0) || (local.y < 0) || (uint(local.x) >= glyph.format.x) ||\n"

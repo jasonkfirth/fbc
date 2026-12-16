@@ -40,6 +40,7 @@
 #include "../../src/gfxlib3/gfx3_protocol.h"
 #include "../../src/gfxlib3/gfx3_renderer.h"
 #include "../../src/gfxlib3/gfx3_resource.h"
+#include "../../src/gfxlib3/gfx3_schedule.h"
 #include "../../src/gfxlib3/gfx3_vulkan.h"
 
 #include <stdatomic.h>
@@ -549,6 +550,7 @@ static int batch_backend_wait_idle(FB_GFX3_BACKEND *backend)
 
 static const FB_GFX3_BACKEND_VTABLE batch_backend = {
 	FB_GFX3_BACKEND_ABI_VERSION,
+	FB_GFX3_BACKEND_ABI_ALIGNMENT_INITIALIZER
 	"Batch test backend",
 	batch_backend_probe,
 	batch_backend_init,
@@ -596,6 +598,7 @@ static int failing_backend_wait_idle(FB_GFX3_BACKEND *backend)
 
 static const FB_GFX3_BACKEND_VTABLE failing_backend = {
 	FB_GFX3_BACKEND_ABI_VERSION,
+	FB_GFX3_BACKEND_ABI_ALIGNMENT_INITIALIZER
 	"Failing test backend",
 	failing_backend_probe,
 	failing_backend_init,
@@ -694,6 +697,7 @@ static int startup_failure_backend_wait_idle(FB_GFX3_BACKEND *backend)
 
 static const FB_GFX3_BACKEND_VTABLE startup_failure_backend = {
 	FB_GFX3_BACKEND_ABI_VERSION,
+	FB_GFX3_BACKEND_ABI_ALIGNMENT_INITIALIZER
 	"Startup failure test backend",
 	startup_failure_backend_probe,
 	startup_failure_backend_init,
@@ -871,6 +875,171 @@ static void test_checked_sizes_and_commands(void)
 		CHECK(fb_gfx3_command_payload_size(command) == 37);
 		fb_gfx3_command_destroy(command);
 	}
+}
+
+static void test_draw_schedule(void)
+{
+	FB_GFX3_COMMAND *commands[5] = { NULL };
+	FB_GFX3_COMMAND *original[5];
+	FB_GFX3_CLEAR_COMMAND *background;
+	FB_GFX3_BLIT_COMMAND *sample;
+	FB_GFX3_GLYPHS_COMMAND *letters;
+	FB_GFX3_COMPLETION completion;
+	FB_GFX3_RECT clip = { 0, 0, 63, 31 };
+	unsigned i;
+
+	/* Two glyphs separated by a blit, all depending on the initial clear. */
+	commands[0] = fb_gfx3_command_create(FB_GFX3_COMMAND_CLEAR, sizeof(*background));
+	commands[1] = fb_gfx3_command_create(FB_GFX3_COMMAND_GLYPHS,
+		offsetof(FB_GFX3_GLYPHS_COMMAND, glyph) + sizeof(FB_GFX3_GLYPH));
+	commands[2] = fb_gfx3_command_create(FB_GFX3_COMMAND_BLIT, sizeof(*sample));
+	commands[3] = fb_gfx3_command_create(FB_GFX3_COMMAND_GLYPHS,
+		offsetof(FB_GFX3_GLYPHS_COMMAND, glyph) + sizeof(FB_GFX3_GLYPH));
+	commands[4] = fb_gfx3_command_create(FB_GFX3_COMMAND_CLEAR, sizeof(*background));
+	for (i = 0; i < 5u; i++) {
+		CHECK(commands[i] != NULL);
+		if (commands[i] == NULL)
+			goto cleanup;
+		commands[i]->target = 1;
+	}
+	memcpy(original, commands, sizeof(commands));
+	background = FB_GFX3_COMMAND_PAYLOAD_AS(commands[0], FB_GFX3_CLEAR_COMMAND);
+	background->clip = clip;
+	background = FB_GFX3_COMMAND_PAYLOAD_AS(commands[4], FB_GFX3_CLEAR_COMMAND);
+	background->clip = clip;
+	for (i = 1; i <= 3u; i += 2u) {
+		letters = FB_GFX3_COMMAND_PAYLOAD_AS(commands[i], FB_GFX3_GLYPHS_COMMAND);
+		letters->clip = clip;
+		letters->count = 1u;
+		letters->glyph[0].x = (i == 1u) ? 0 : 8;
+		letters->glyph[0].width = 8;
+		letters->glyph[0].height = 16;
+	}
+	sample = FB_GFX3_COMMAND_PAYLOAD_AS(commands[2], FB_GFX3_BLIT_COMMAND);
+	sample->clip = clip;
+	sample->source = 2;
+	sample->destination_x = 16;
+	fb_gfx3_schedule_commands(commands, 5);
+	CHECK(commands[0] == original[0]);
+	CHECK(commands[1] == original[1]);
+	CHECK(commands[2] == original[3]);
+	CHECK(commands[3] == original[2]);
+	CHECK(commands[4] == original[4]);
+	memcpy(commands, original, sizeof(commands));
+
+	/* A shared edge pixel, a source read between two writes, and an
+	   observable completion must each prevent the same regrouping. */
+	sample->destination_x = 15;
+	fb_gfx3_schedule_commands(commands, 5);
+	CHECK(memcmp(commands, original, sizeof(commands)) == 0);
+	sample->destination_x = 16;
+	sample->source = 1;
+	commands[2]->target = 2;
+	fb_gfx3_schedule_commands(commands, 5);
+	CHECK(memcmp(commands, original, sizeof(commands)) == 0);
+	commands[2]->target = 1;
+	/* A self copy must observe the image at its original position. */
+	fb_gfx3_schedule_commands(commands, 5);
+	CHECK(memcmp(commands, original, sizeof(commands)) == 0);
+	sample->source = 2;
+	commands[2]->completion = &completion;
+	fb_gfx3_schedule_commands(commands, 5);
+	CHECK(memcmp(commands, original, sizeof(commands)) == 0);
+	commands[2]->completion = NULL;
+	commands[2]->type = FB_GFX3_COMMAND_PRESENT;
+	fb_gfx3_schedule_commands(commands, 5);
+	CHECK(memcmp(commands, original, sizeof(commands)) == 0);
+	letters = FB_GFX3_COMMAND_PAYLOAD_AS(commands[3], FB_GFX3_GLYPHS_COMMAND);
+	letters->count = UINT32_MAX;
+	commands[2]->type = FB_GFX3_COMMAND_BLIT;
+	fb_gfx3_schedule_commands(commands, 5);
+	CHECK(memcmp(commands, original, sizeof(commands)) == 0);
+
+cleanup:
+	for (i = 0; i < 5u; i++)
+		fb_gfx3_command_destroy(commands[i]);
+}
+
+static void test_packed_schedule(void)
+{
+	/* Odd count crosses two dependency windows and leaves a short tail. */
+	enum { count = 259 };
+	FB_GFX3_BLIT_COMMAND input[count] = { 0 };
+	FB_GFX3_BLIT_COMMAND output[count];
+	FB_GFX3_GLYPH glyphs[3] = { 0 };
+	unsigned position[count];
+	unsigned i;
+	unsigned j;
+	unsigned runs = 1;
+
+	for (i = 0; i < count; i++) {
+		input[i].source = 1u + (i % 2u);
+		input[i].source_rect.x2 = 7;
+		input[i].source_rect.y2 = 7;
+		input[i].clip.x2 = 255;
+		input[i].clip.y2 = 255;
+		input[i].destination_x = (int32_t)(i % 32u) * 8;
+		input[i].destination_y = (int32_t)(i / 32u) * 8;
+		input[i].reserved[0] = i;
+	}
+	fb_gfx3_schedule_blits(output, input, count);
+	for (i = 1; i < count; i++) {
+		if (output[i].source != output[i - 1u].source)
+			runs++;
+	}
+	CHECK(runs == 2u);
+
+	/*
+		Draw a background and its foreground at each of two locations.
+		The second background is ready before either foreground needs to
+		run. Moving it forward exposes two parallel pairs in two levels.
+	*/
+	input[0].destination_x = input[1].destination_x = 0;
+	input[2].destination_x = input[3].destination_x = 8;
+	fb_gfx3_schedule_blits(output, input, 4u);
+	CHECK(output[0].reserved[0] == 0u);
+	CHECK(output[1].reserved[0] == 2u);
+	CHECK(output[2].reserved[0] == 1u);
+	CHECK(output[3].reserved[0] == 3u);
+
+	/* A later draw can move past a disjoint draw, never past an earlier
+	   overlapping draw. Check every such edge in a scattered sprite stream. */
+	for (i = 0; i < count; i++) {
+		input[i].destination_x = (int32_t)((i * 13u) % 113u);
+		input[i].destination_y = (int32_t)((i * 17u) % 47u);
+		position[i] = count;
+	}
+	fb_gfx3_schedule_blits(output, input, count);
+	for (i = 0; i < count; i++) {
+		unsigned id = output[i].reserved[0];
+
+		CHECK(id < count);
+		if (id >= count)
+			return;
+		CHECK(position[id] == count);
+		CHECK(memcmp(&output[i], &input[id], sizeof(input[id])) == 0);
+		position[id] = i;
+	}
+	for (i = 0; i < count; i++) {
+		for (j = 0; j < i; j++) {
+			if ((abs(input[i].destination_x - input[j].destination_x) < 8) &&
+			    (abs(input[i].destination_y - input[j].destination_y) < 8))
+				CHECK(position[j] < position[i]);
+		}
+	}
+	for (i = 0; i < 3u; i++) {
+		glyphs[i].width = 8;
+		glyphs[i].height = 16;
+		glyphs[i].x = (int32_t)i * 8;
+	}
+	CHECK(fb_gfx3_glyphs_disjoint(glyphs, 3));
+	glyphs[2].x = 0;
+	glyphs[2].y = 15;
+	CHECK(!fb_gfx3_glyphs_disjoint(glyphs, 3));
+	glyphs[2].y = 16;
+	CHECK(fb_gfx3_glyphs_disjoint(glyphs, 3));
+	glyphs[2].x = INT32_MAX;
+	CHECK(!fb_gfx3_glyphs_disjoint(glyphs, 3));
 }
 
 static void test_queue_order_and_back_pressure(void)
@@ -2295,8 +2464,8 @@ static void test_alpha_primitive_null_backend(void)
 	glyph.width = 2;
 	glyph.height = 2;
 	glyph.flags = FB_GFX3_GLYPH_BACKGROUND;
-	glyph.row[0] = 0x80u;
-	glyph.row[1] = 0x40u;
+	glyph.row[0] = 1u;
+	glyph.row[1] = 2u;
 	CHECK(fb_gfx3_surface_glyphs(&surface, &clip, &glyph, 1) ==
 		FB_GFX3_OK);
 	CHECK(fb_gfx3_context_flush(&context) == FB_GFX3_OK);
@@ -2385,6 +2554,8 @@ static void test_compatibility_state(void)
 	CHECK(color == 0x11223344u);
 	CHECK(fb_gfx3_compat_pset(&state, 0.0f, 0.0f, 0xCAFEBABEu,
 		FB_GFX3_COORDINATE_AA, FALSE) == FB_GFX3_OK);
+	/* Raw surface reads bypass the compatibility layer's pending PSETs. */
+	CHECK(fb_gfx3_compat_flush_points(&state) == FB_GFX3_OK);
 	CHECK(fb_gfx3_surface_read_pixel(&mode.pages[0], 2, 2, &color) ==
 		FB_GFX3_OK);
 	CHECK(color == 0xCAFEBABEu);
@@ -2395,6 +2566,7 @@ static void test_compatibility_state(void)
 		TRUE) == FB_GFX3_OK);
 	CHECK(fb_gfx3_compat_pset(&state, 7.0f, 0.0f, 0x01020304u,
 		FB_GFX3_COORDINATE_A, FALSE) == FB_GFX3_OK);
+	CHECK(fb_gfx3_compat_flush_points(&state) == FB_GFX3_OK);
 	CHECK(fb_gfx3_surface_read_pixel(&mode.pages[0], 7, 0, &color) ==
 		FB_GFX3_OK);
 	CHECK(color == 0x01020304u);
@@ -2402,6 +2574,7 @@ static void test_compatibility_state(void)
 		FALSE) == FB_GFX3_OK);
 	CHECK(fb_gfx3_compat_pset(&state, 0.0f, 0.0f, 0x05060708u,
 		FB_GFX3_COORDINATE_A, FALSE) == FB_GFX3_OK);
+	CHECK(fb_gfx3_compat_flush_points(&state) == FB_GFX3_OK);
 	CHECK(fb_gfx3_surface_read_pixel(&mode.pages[0], 0, 7, &color) ==
 		FB_GFX3_OK);
 	CHECK(color == 0x05060708u);
@@ -2509,8 +2682,36 @@ static void test_shadow_damage_rectangles(void)
 	CHECK(fb_gfx3_mode_shutdown(&mode) == FB_GFX3_OK);
 }
 
+/* The test copies (1,1)-(6,6) to (1,0) on an 8 by 8 surface. */
+static void check_trans_pixels(const uint32_t *source, const uint32_t *gpu,
+	const uint32_t *reference)
+{
+	unsigned x;
+	unsigned y;
+
+	for (y = 0; y < 8; y++) {
+		for (x = 0; x < 8; x++) {
+			unsigned pixel = y * 8 + x;
+			uint32_t expected_gpu = 0x20304050u;
+			uint32_t expected_reference = 0x20304050u;
+
+			if ((x >= 1) && (x <= 6) && (y < 6)) {
+				uint32_t color = source[pixel + 8];
+
+				if ((color & 0x00FFFFFFu) != 0x00FF00FFu) {
+					expected_gpu = color;
+					expected_reference = color & 0x00FFFFFFu;
+				}
+			}
+			CHECK(gpu[pixel] == expected_gpu);
+			CHECK(reference[pixel] == expected_reference);
+		}
+	}
+}
+
 static void test_vulkan_surface_backend(void)
 {
+	FB_GFX3_INPUT_STATE input;
 	FB_GFX3_RENDERER_CONFIG config;
 	FB_GFX3_RENDERER_CONFIG reference_config;
 	FB_GFX3_RENDERER renderer;
@@ -2549,7 +2750,17 @@ static void test_vulkan_surface_backend(void)
 	config.backend_config.depth = 32;
 	config.backend_config.page_count = 1;
 	config.queue_capacity = 4;
+	/* The window adapter publishes input capabilities during creation. */
+	/* A decorated window can have a larger minimum client size than 32x32. */
+	config.backend_config.flags = FB_GFX3_WINDOW_NO_FRAME;
+	result = fb_gfx3_input_init(&input, 32, 32);
+	CHECK(result == FB_GFX3_OK);
+	if (result != FB_GFX3_OK)
+		return;
+	config.backend_config.platform = &input;
 	result = fb_gfx3_renderer_init(&renderer, &config);
+	if (result != FB_GFX3_OK)
+		fb_gfx3_input_destroy(&input);
 	if (result == FB_GFX3_UNSUPPORTED) {
 		printf("gfxlib3 Vulkan smoke: unsupported on this machine\n");
 		return;
@@ -2676,9 +2887,19 @@ static void test_vulkan_surface_backend(void)
 					download_test_surface(&reference_renderer,
 						reference_surface, 0, 0, 8, 8,
 						8 * sizeof(uint32_t), reference_pixels);
-					CHECK(memcmp(vulkan_pixels,
-						reference_pixels,
-						sizeof(vulkan_pixels)) == 0);
+					if (blit_modes[mode_index] == FB_GFX3_BLIT_TRANS) {
+						/*
+							The GPU preserves source alpha on a non-key
+							TRANS write. The Null and gfxlib2 C putters
+							copy RGB only. Check both complete images,
+							including alpha on untouched pixels.
+						*/
+						check_trans_pixels(blit_source_pixels,
+							vulkan_pixels, reference_pixels);
+					} else {
+						CHECK(memcmp(vulkan_pixels, reference_pixels,
+							sizeof(vulkan_pixels)) == 0);
+					}
 				}
 
 				upload_test_surface(&renderer, surface, 0, 0,
@@ -2796,11 +3017,13 @@ static void test_vulkan_surface_backend(void)
 	if (reference_initialized)
 		CHECK(fb_gfx3_renderer_shutdown(&reference_renderer) ==
 			FB_GFX3_OK);
+	fb_gfx3_input_destroy(&input);
 	printf("gfxlib3 Vulkan smoke: device-local surfaces passed\n");
 }
 
 static void test_opengl_compute_backend(void)
 {
+	FB_GFX3_INPUT_STATE input;
 	FB_GFX3_RENDERER_CONFIG config;
 	FB_GFX3_RENDERER_CONFIG reference_config;
 	FB_GFX3_RENDERER renderer;
@@ -2861,7 +3084,17 @@ static void test_opengl_compute_backend(void)
 	config.backend_config.depth = 32;
 	config.backend_config.page_count = 1;
 	config.queue_capacity = 4;
+	config.backend_config.flags = FB_GFX3_WINDOW_NO_FRAME;
+	result = fb_gfx3_input_init(&input, 32, 32);
+	CHECK(result == FB_GFX3_OK);
+	if (result != FB_GFX3_OK) {
+		fb_gfx3_log_destroy(&logger);
+		return;
+	}
+	config.backend_config.platform = &input;
 	result = fb_gfx3_renderer_init(&renderer, &config);
+	if (result != FB_GFX3_OK)
+		fb_gfx3_input_destroy(&input);
 	if (result == FB_GFX3_UNSUPPORTED) {
 		printf("gfxlib3 OpenGL smoke: unsupported on this machine\n");
 		fb_gfx3_log_destroy(&logger);
@@ -3059,6 +3292,7 @@ static void test_opengl_compute_backend(void)
 		}
 	}
 	CHECK(fb_gfx3_renderer_shutdown(&renderer) == FB_GFX3_OK);
+	fb_gfx3_input_destroy(&input);
 	fb_gfx3_log_destroy(&logger);
 }
 
@@ -3296,6 +3530,8 @@ int main(int argc, char **argv)
 	test_vulkan_adapter_ranking();
 	test_gamepad_snapshot_lifecycle();
 	test_checked_sizes_and_commands();
+	test_draw_schedule();
+	test_packed_schedule();
 	test_queue_order_and_back_pressure();
 	test_queue_command_byte_back_pressure();
 	test_queue_command_byte_capacity_boundaries();

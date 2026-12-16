@@ -23,6 +23,7 @@
 */
 
 #include "../gfx3_context.h"
+#include "../gfx3_schedule.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -91,19 +92,42 @@ static void context_mark_command_visible_modified(FB_GFX3_CONTEXT *context,
 
 static int context_submit_commands_locked(FB_GFX3_CONTEXT *context)
 {
-	int result;
-	size_t index;
+	int result = FB_GFX3_OK;
+	size_t index = 0;
 
 	if ((context == NULL) || (context->submission_mutex == NULL))
 		return FB_GFX3_INVALID;
 	if (context->pending_command_count == 0)
 		return FB_GFX3_OK;
-	result = fb_gfx3_renderer_submit_many(&context->renderer,
-		context->pending_commands, context->pending_command_count, NULL);
-	if (result != FB_GFX3_OK) {
-		for (index = 0; index < context->pending_command_count; index++)
-			fb_gfx3_command_destroy(context->pending_commands[index]);
+	/*
+		The producer still owns these asynchronous commands exclusively.
+		Schedule before assigning queue sequences so a fence, resource use or
+		completion can never refer to work moved past it. Only the desktop
+		batch builders currently support both mixed PUTs and glyph packets.
+	*/
+	if ((context->pending_command_count >= 3u) &&
+	    (context->renderer.backend.caps.features &
+	     FB_GFX3_FEATURE_HETEROGENEOUS_BLITS))
+		fb_gfx3_schedule_commands(context->pending_commands,
+			context->pending_command_count);
+	/*
+		Small internal contexts can have fewer queue slots than staged draws.
+		Each successful submit transfers ownership of just that prefix. Never
+		touch its records again, even if a later submit fails during shutdown.
+	*/
+	while (index < context->pending_command_count) {
+		size_t count = context->pending_command_count - index;
+
+		if (count > context->renderer.queue.capacity)
+			count = context->renderer.queue.capacity;
+		result = fb_gfx3_renderer_submit_many(&context->renderer,
+			context->pending_commands + index, count, NULL);
+		if (result != FB_GFX3_OK)
+			break;
+		index += count;
 	}
+	for (; index < context->pending_command_count; index++)
+		fb_gfx3_command_destroy(context->pending_commands[index]);
 	context->pending_command_count = 0;
 	return result;
 }
@@ -274,12 +298,16 @@ static int context_flush_blits_locked(FB_GFX3_CONTEXT *context)
 		return FB_GFX3_OUT_OF_MEMORY;
 	command->target = context->pending_blit_target;
 	payload = FB_GFX3_COMMAND_PAYLOAD_AS(command, FB_GFX3_BLITS_COMMAND);
-	payload->source = context->pending_blits[0].source;
-	payload->mode = context->pending_blits[0].mode;
-	payload->alpha = context->pending_blits[0].alpha;
 	payload->count = (uint32_t)context->pending_blit_count;
 	memset(payload->reserved, 0, sizeof(payload->reserved));
-	memcpy(payload->blit, context->pending_blits, blit_bytes);
+	if (context_heterogeneous_blit_packet_supported(context))
+		fb_gfx3_schedule_blits(payload->blit, context->pending_blits,
+			payload->count);
+	else
+		memcpy(payload->blit, context->pending_blits, blit_bytes);
+	payload->source = payload->blit[0].source;
+	payload->mode = payload->blit[0].mode;
+	payload->alpha = payload->blit[0].alpha;
 	context->pending_commands[context->pending_command_count++] = command;
 	context->pending_blit_count = 0u;
 	context->pending_blit_target = 0;
@@ -1846,12 +1874,11 @@ static int context_surface_blit(FB_GFX3_SURFACE *destination,
 	    (source->usage & FB_GFX3_SURFACE_SAMPLED) == 0)
 		return FB_GFX3_UNSUPPORTED;
 	/*
-		Every production backend consumes the bounded producer packet. Desktop
-		compute backends replay it through their ordered blit shaders. GLES
-		decodes the same packet into consecutive instanced raster runs, retaining
-		the exact clip and FIFO boundaries carried by the public calls.
+		Only distinct handles can share a producer packet. The scheduler
+		assumes every source stays read-only until the entire packet finishes.
+		Self copies need a snapshot of the pixels at this point in the stream.
 	*/
-	if ((destination != source) &&
+	if ((destination->handle != source->handle) &&
 	    context_blit_packet_supported(destination->context, mode)) {
 		if (graphics_locked)
 			return context_stage_blit_locked(destination, clip, source,
