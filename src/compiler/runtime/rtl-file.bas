@@ -1282,13 +1282,6 @@ sub rtlFileModInit( )
 end sub
 
 '':::::
-sub rtlFileModEnd( )
-
-	'' procs will be deleted when symbEnd is called
-
-end sub
-
-'':::::
 function rtlFileOpen _
 	( _
 		byval filename as ASTNODE ptr, _

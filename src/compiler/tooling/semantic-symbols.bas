@@ -412,13 +412,10 @@ private sub hExportWideLiteralPrefix(byref sym as FBSYMBOL, byval symbolid as lo
 	'' Match hSym2Text's selected representation and hBuildWstrLit's bound.
 	'' C literals append their own zero. Numeric WCHAR arrays must actually
 	'' emit a zero inside that bound before a terminated API is safe to scan.
+	'' hReadWstrChar consumes the internal escape encoding. A second
+	'' decode could mistake a literal ESC followed by "n" for a newline.
 	dim as wstring ptr cursor = sym.var_.littextw
-	if( fbTargetWcharIsUtf32( ) = FALSE ) then cursor = hUnescapeW(cursor)
-	if( cursor = NULL ) then
-		fbSemanticModelFailAt("missing wide literal text")
-		exit sub
-	end if
-	dim as wstring ptr source_end = cursor + len(*cursor)
+	dim as wstring ptr source_end = cursor + source_units
 	dim as integer numeric_array = fbTargetWcharIsUtf32( ) and fbTargetSupportsCOFF( )
 	dim as longint character_limit = symbGetWstrLength(@sym)
 	if( (character_limit < 0) orelse (character_limit > SEMANTIC_MAX_LITERAL_UNITS) ) then
@@ -431,16 +428,8 @@ private sub hExportWideLiteralPrefix(byref sym as FBSYMBOL, byval symbolid as lo
 	for character_index as longint = 0 to character_limit - 1
 		if( cursor >= source_end ) then terminated = TRUE: exit for
 		dim as uinteger character = hReadWstrChar(cursor, source_end)
-		dim as uinteger first_unit = character
-		dim as uinteger second_unit = 0
-		dim as integer emitted_units = 1
-		if( hSplitWstrSurrogates( character, unit_bytes, first_unit, second_unit ) ) then
-			emitted_units = FB_UTF16_PAIR_UNITS
-		elseif( unit_bytes = FB_UTF16_UNIT_BYTES ) then
-			first_unit = cushort(character)
-		elseif( unit_bytes = 1 ) then
-			first_unit and= LITERAL_BYTE_MASK
-		end if
+		dim as uinteger first_unit, second_unit
+		var emitted_units = hTargetWstrUnits( character, unit_bytes, first_unit, second_unit )
 		if( first_unit = 0 ) then terminated = TRUE: exit for
 		if( unit_count > capacity_units - emitted_units ) then
 			fbSemanticModelFailAt("wide literal prefix exceeds the semantic budget")

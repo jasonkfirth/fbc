@@ -186,9 +186,12 @@ enum FBCTOOLFLAG
 	FBCTOOLFLAG_DEFAULT = FBCTOOLFLAG_ASSUME_EXISTS or FBCTOOLFLAG_CAN_USE_ENVIRON
 end enum
 
+'' Short tool and environment names in fbctoolTB include their final
+'' zero. Paths and cross-toolchain prefixes use separate storage.
+const FBCTOOL_NAME_CAPACITY = 16
 type FBCTOOLINFO
-	name as zstring * 16                  '' default name of tool to invoke
-	env_variable as zstring * 16          '' environment variable to override
+	name as zstring * FBCTOOL_NAME_CAPACITY
+	env_variable as zstring * FBCTOOL_NAME_CAPACITY
 	flags as FBCTOOLFLAG
 	path as zstring * (FB_MAXPATHLEN + 1) '' cached tool path and name
 end type
@@ -220,6 +223,17 @@ declare sub fbcEnd( byval errnum as integer )
 '' -------------------------------------------------------------------------
 '' fbc-files.bas
 '' -------------------------------------------------------------------------
+
+'' The driver owns the directory from StageOutput until FinishOutput.
+'' A failed producer must still finish its output to discard partial data.
+type FBCSTAGEDFILE
+	destination as string
+	directory   as string
+	filename    as string
+end type
+
+declare function fbcDriverStageOutput( byref staged as FBCSTAGEDFILE, byref destination as string ) as integer
+declare function fbcDriverFinishOutput( byref staged as FBCSTAGEDFILE, byval produced as integer ) as integer
 
 declare sub fbcDriverSetOutName( )
 

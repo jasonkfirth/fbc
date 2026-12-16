@@ -22,31 +22,43 @@ private function hSourceNullConstant(byval n as ASTNODE ptr) as integer
 	return FALSE
 end function
 
-'' Reverse evaluation of a preceding statement: 1 proves zero, -1 is a
-'' barrier, 0 permits looking earlier. The bound in the caller keeps this a
-'' small local check, independent of procedure size and optimization level.
-private function hSourceNullStore(byval n as ASTNODE ptr, byval sym as FBSYMBOL ptr) as integer
-	if( n = NULL ) then return 0
+'' Search backwards through simple stores. Only statements known to
+'' leave this variable alone allow the search to continue.
+enum SOURCE_NULL_STORE
+	SOURCE_NULL_CONTINUE
+	SOURCE_NULL_PROVEN
+	SOURCE_NULL_BARRIER
+end enum
+
+private function hSourceNullStore(byval n as ASTNODE ptr, byref sym as FBSYMBOL) as SOURCE_NULL_STORE
+	if( n = NULL ) then return SOURCE_NULL_CONTINUE
 	select case as const n->class
 	case AST_NODECLASS_LINK
 		var result = hSourceNullStore(n->r, sym)
-		if( result <> 0 ) then return result
+		if( result <> SOURCE_NULL_CONTINUE ) then return result
 		return hSourceNullStore(n->l, sym)
 	case AST_NODECLASS_NOP, AST_NODECLASS_DBG
-		return 0
+		return SOURCE_NULL_CONTINUE
 	case AST_NODECLASS_DECL
-		if( n->sym <> sym ) then return 0
-		if( n->l <> NULL andalso symbGetDontInit(sym) = FALSE ) then return 1
-		return -1
+		if( n->sym <> @sym ) then return SOURCE_NULL_CONTINUE
+		if( n->l <> NULL andalso symbGetDontInit(@sym) = FALSE ) then return SOURCE_NULL_PROVEN
+		return SOURCE_NULL_BARRIER
 	case AST_NODECLASS_ASSIGN
-		if( n->l = NULL orelse n->l->class <> AST_NODECLASS_VAR ) then return -1
-		if( n->l->var_.ofs <> 0 ) then return -1
-		if( n->l->sym = sym ) then return iif(hSourceNullConstant(n->r), 1, -1)
-		'' Even a side-effect-free RHS could publish the pointer's address to
-		'' an existing alias. Only unrelated constant assignments are transparent.
-		if( n->r <> NULL andalso n->r->class = AST_NODECLASS_CONST ) then return 0
+		var target = n->l
+		if( target = NULL orelse target->class <> AST_NODECLASS_VAR ) then return SOURCE_NULL_BARRIER
+		if( target->var_.ofs <> 0 ) then return SOURCE_NULL_BARRIER
+		if( target->sym = @sym ) then
+			if( hSourceNullConstant(n->r) ) then return SOURCE_NULL_PROVEN
+			return SOURCE_NULL_BARRIER
+		end if
+
+		'' A literal assigned to another variable cannot change this pointer.
+		'' A computed value may contain a call or an indirect assignment.
+		if( n->r <> NULL andalso n->r->class = AST_NODECLASS_CONST ) then return SOURCE_NULL_CONTINUE
+		return SOURCE_NULL_BARRIER
+	case else
+		return SOURCE_NULL_BARRIER
 	end select
-	return -1
 end function
 
 private function hSourceKnownNull(byval n as ASTNODE ptr) as integer
@@ -65,11 +77,14 @@ private function hSourceKnownNull(byval n as ASTNODE ptr) as integer
 	if( sym = NULL orelse symbIsVar(sym) = FALSE ) then return FALSE
 	if( symbIsLocal(sym) = FALSE orelse symbIsStatic(sym) orelse symbIsParamVar(sym) orelse symbIsRef(sym) ) then return FALSE
 	if( symbIsShared(sym) or symbIsTemp(sym) ) then return FALSE
+	'' Limit the cost of each query independently of procedure size.
+	const MAX_PRECEDING_STATEMENTS = 64
+	if( ast.proc.curr = NULL ) then return FALSE
 	var previous = ast.proc.curr->r
-	for count as integer = 1 to 64
+	for count as integer = 1 to MAX_PRECEDING_STATEMENTS
 		if( previous = NULL ) then exit for
-		var result = hSourceNullStore(previous, sym)
-		if( result <> 0 ) then return (result = 1)
+		var result = hSourceNullStore(previous, *sym)
+		if( result <> SOURCE_NULL_CONTINUE ) then return (result = SOURCE_NULL_PROVEN)
 		previous = previous->prev
 	next
 	return FALSE
@@ -92,8 +107,9 @@ private function hSourceNullUnknownEffects(byval n as ASTNODE ptr) as integer
 	case AST_NODECLASS_PTRCHK
 		'' Its runtime check does not change the pointer being inspected.
 		return hSourceNullUnknownEffects(n->l)
+	case else
+		return hSourceNullUnknownEffects(n->l) orelse hSourceNullUnknownEffects(n->r)
 	end select
-	return hSourceNullUnknownEffects(n->l) orelse hSourceNullUnknownEffects(n->r)
 end function
 
 private sub hWarnSourceNullAccess(byval n as ASTNODE ptr, byval address_only as integer = FALSE)
@@ -114,9 +130,10 @@ private sub hWarnSourceNullAccess(byval n as ASTNODE ptr, byval address_only as 
 		return
 	case AST_NODECLASS_DECL, AST_NODECLASS_ASM
 		return
+	case else
+		hWarnSourceNullAccess(n->l)
+		hWarnSourceNullAccess(n->r)
 	end select
-	hWarnSourceNullAccess(n->l)
-	hWarnSourceNullAccess(n->r)
 end sub
 
 '' end of ast/nodes/source-null-warnings.bi

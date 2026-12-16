@@ -750,13 +750,6 @@ sub rtlSystemModInit( )
 
 end sub
 
-'':::::
-sub rtlSystemModEnd( )
-
-	'' procs will be deleted when symbEnd is called
-
-end sub
-
 private function rtlX86CpuCheck( ) as integer
 	dim as ASTNODE ptr proc = any, cpu = any
 	dim as FBSYMBOL ptr s = any, label = any

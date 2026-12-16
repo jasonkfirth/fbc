@@ -11,7 +11,7 @@
 private function hSourceComparisonFixed(byval op as integer, byval l as ASTNODE ptr, byval r as ASTNODE ptr) as integer
 	if( env.clopt.warninglevel > FB_WARNINGMSGS_DEFAULT_LEVEL ) then return FALSE
 	select case as const op
-	case AST_OP_EQ, AST_OP_NE, AST_OP_LT, AST_OP_LE, AST_OP_GT, AST_OP_GE
+	case AST_OP_FIRST_RELATIONAL to AST_OP_LAST_RELATIONAL
 	case else
 		return FALSE
 	end select

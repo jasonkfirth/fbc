@@ -16,6 +16,10 @@
 ''
 ''     - token scanning or instruction text emission
 ''
+'' This module owns the abbreviation list and unique-name counters.
+'' The list is reset after each mangled name. Counters span the module,
+'' and callers must copy a generated name before the next use of ctx.tempstr.
+''
 
 '' symbol mangling module (compatible with the GCC 3.x ABI)
 ''
@@ -58,19 +62,34 @@ declare sub hMangleVariable( byref sym as FBSYMBOL )
 declare sub hGetProcParamsTypeCode _
 	( _
 		byref mangled as string, _
-		byval sym as FBSYMBOL ptr, _
+		byref sym as FBSYMBOL, _
 		byval is_real_proc as integer _
 	)
 declare sub hMangleNamespace _
 	( _
 		byref mangled as string, _
-		byval ns as FBSYMBOL ptr, _
-		byval dohashing as integer, _
-		byval isconst as integer _
+		byref sym as FBSYMBOL _
 	)
 
-'' inside a namespace or class?
-#define hIsNested(s) (symbGetNamespace( s ) <> @symbGetGlobalNamespc( ))
+function hEnclosingScope( byref sym as FBSYMBOL ) as FBSYMBOL ptr
+	if( symbGetHashtb( @sym ) = NULL ) then return NULL
+	var owner = symbGetNamespace( @sym )
+	if( owner = @symbGetGlobalNamespc( ) ) then return NULL
+	return owner
+end function
+
+private function hUsesCNames( ) as integer
+	return (env.clopt.backend = FB_BACKEND_GCC) orelse (env.clopt.backend = FB_BACKEND_CLANG)
+end function
+
+private function hWindowsProcNames( ) as integer
+	select case env.clopt.target
+	case FB_COMPTARGET_WIN32, FB_COMPTARGET_CYGWIN, FB_COMPTARGET_XBOX
+		return TRUE
+	case else
+		return FALSE
+	end select
+end function
 
 '' globals
 	dim shared as FB_MANGLECTX ctx
@@ -90,9 +109,7 @@ sub symbMangleEnd( )
 end sub
 
 function symbUniqueId( byval validfbname as boolean ) as zstring ptr
-	if( ((env.clopt.backend = FB_BACKEND_GCC) orelse _
-	    (env.clopt.backend = FB_BACKEND_CLANG)) andalso _
-	    (validfbname = false) ) then
+	if( hUsesCNames( ) andalso (validfbname = false) ) then
 		ctx.tempstr = "tmp$"
 		ctx.tempstr += str( ctx.uniqueidcount )
 	else
@@ -136,8 +153,8 @@ function symbGetDBGName( byval sym as FBSYMBOL ptr ) as zstring ptr
 	if( hDoCppMangling( *sym ) ) then
 		select case as const symbGetClass( sym )
 		'' but UDT's, they shouldn't include any mangling at all..
-		case FB_SYMBCLASS_ENUM, FB_SYMBCLASS_STRUCT, _
-		     FB_SYMBCLASS_CLASS, FB_SYMBCLASS_NAMESPACE
+		#assert (FB_SYMBCLASS_CLASS - FB_SYMBCLASS_NAMESPACE) = 3
+		case FB_SYMBCLASS_NAMESPACE to FB_SYMBCLASS_CLASS
 
 			'' check if an alias wasn't given
 			dim as zstring ptr res = sym->id.alias
@@ -266,10 +283,11 @@ private sub hObserveAsmName( byref sym as FBSYMBOL )
 	'' quotes are syntax; escaped or otherwise quoted aliases remain unknown.
 	const QUOTE_CHAR = CHAR_QUOTE
 	const QUOTE_PAIR = 2
+	const AFTER_OPEN_QUOTE = 2  '' MID uses one-based positions
 	dim as integer nchars = len( identifier )
 	if( (nchars >= QUOTE_PAIR) andalso (identifier[0] = QUOTE_CHAR) andalso _
 	    (identifier[nchars - 1] = QUOTE_CHAR) ) then
-		identifier = mid( identifier, 2, nchars - QUOTE_PAIR )
+		identifier = mid( identifier, AFTER_OPEN_QUOTE, nchars - QUOTE_PAIR )
 	end if
 	if( (instr( identifier, chr( QUOTE_CHAR ) ) > 0) orelse (instr( identifier, "\" ) > 0) ) then
 		fbSemanticModelEmissionName(@sym, "object", "", "unavailable", "assembler-quoted")
@@ -293,9 +311,9 @@ function symbGetMangledName( byval sym as FBSYMBOL ptr ) as zstring ptr
 	case FB_SYMBCLASS_ENUM, FB_SYMBCLASS_STRUCT, FB_SYMBCLASS_FWDREF, _
 	     FB_SYMBCLASS_CLASS, FB_SYMBCLASS_NAMESPACE
 		dim as string mangled
-		hMangleNamespace( mangled, symbGetNamespace( sym ), TRUE, FALSE )
+		hMangleNamespace( mangled, *sym )
 		hMangleUdtId( mangled, sym )
-		if( hIsNested( sym ) ) then
+		if( hEnclosingScope( *sym ) <> NULL ) then
 			mangled += "E"
 		end if
 		symbSetMangledId( *sym, mangled )
@@ -308,12 +326,9 @@ function symbGetMangledName( byval sym as FBSYMBOL ptr ) as zstring ptr
 	symbMangleResetAbbrev( )
 
 	'' Periods in symbol names?  not allowed in C, must be replaced.
-	select case env.clopt.backend
-	case FB_BACKEND_GCC, FB_BACKEND_CLANG
-		if( fbLangOptIsSet( FB_LANG_OPT_PERIODS ) ) then
-			hReplaceChar( sym->id.mangled, asc( "." ), asc( "$" ) )
-		end if
-	end select
+	if( hUsesCNames( ) andalso fbLangOptIsSet( FB_LANG_OPT_PERIODS ) ) then
+		hReplaceChar( sym->id.mangled, asc( "." ), asc( "$" ) )
+	end if
 
 	'' Observe the completed backend spelling, after native period replacement.
 	'' The observer never requests a name for an otherwise unused declaration.
@@ -532,6 +547,32 @@ function hMangleBuiltInType _
 	return typecodes(dtype)
 end function
 
+private function hMangleVaList _
+	( _
+		byref mangled as string, _
+		byval dtype as integer, _
+		byval subtype as FBSYMBOL ptr, _
+		byval options as FB_MANGLEOPT _
+	) as integer
+	select case symbGetValistType( dtype, subtype )
+	case FB_CVA_LIST_BUILTIN_C_STD, FB_CVA_LIST_BUILTIN_PPC, FB_CVA_LIST_BUILTIN_S390X
+		'' These ABIs use a one-element array. Preserve that dimension
+		'' behind a reference or pointer, otherwise pass a pointer.
+		if( (options and (FB_MANGLEOPT_HASREF or FB_MANGLEOPT_HASPTR)) <> 0 ) then
+			mangled += "A1_"
+		else
+			mangled += "P"
+		end if
+	case FB_CVA_LIST_BUILTIN_AARCH64, FB_CVA_LIST_BUILTIN_ARM
+		'' The ARM ABI calls the plain struct std::__va_list.
+		mangled += "St"
+	case else
+		'' No ABI-specific prefix for an ordinary type.
+		return dtype
+	end select
+	return typeUnsetMangleDt( dtype )
+end function
+
 sub symbMangleType _
 	( _
 		byref mangled as string, _
@@ -611,38 +652,9 @@ sub symbMangleType _
 		exit sub
 	end if
 
-	'' struct with __builtin_va_list mangle modifier?
-	'' use the stuct name instead
-	if( typeHasMangleDt( dtype ) ) then
-		if( typeGetDtOnly( dtype ) = FB_DATATYPE_STRUCT ) then
-			if( typeGetMangleDt( dtype ) = FB_DATATYPE_VA_LIST ) then
-
-				select case symbGetValistType( dtype, subtype )
-				case FB_CVA_LIST_BUILTIN_C_STD, FB_CVA_LIST_BUILTIN_PPC, _
-				     FB_CVA_LIST_BUILTIN_S390X
-					'' if the type was passed as byval ptr or byref
-					'' need to mangle in "A1_" to indicate the array type, but
-					'' not on aarch64, __va_list is a plain struct, it doesn't
-					'' need the array type specifier.
-
-					if( (options and (FB_MANGLEOPT_HASREF or FB_MANGLEOPT_HASPTR)) <> 0 ) then
-						mangled += "A1_"
-					else
-						mangled += "P"
-					end if
-					dtype = typeUnsetMangleDt( dtype )
-
-				case FB_CVA_LIST_BUILTIN_AARCH64, FB_CVA_LIST_BUILTIN_ARM
-					'' on arm and aarch targets, __builtin_va_list actually
-					'' maps to "std::__va_list" where "std::" has the mangling
-					'' identifier of "St"
-
-					mangled += "St"
-					dtype = typeUnsetMangleDt( dtype )
-
-				end select
-			end if
-		end if
+	if( (typeGetDtOnly( dtype ) = FB_DATATYPE_STRUCT) andalso _
+	    (typeGetMangleDt( dtype ) = FB_DATATYPE_VA_LIST) ) then
+		dtype = hMangleVaList( mangled, dtype, subtype, options )
 	end if
 
 	''
@@ -652,7 +664,15 @@ sub symbMangleType _
 
 	select case( typeGetDtOnly( dtype ) )
 	case FB_DATATYPE_STRUCT, FB_DATATYPE_ENUM
+		if( (subtype = NULL) orelse (symbGetHashtb( subtype ) = NULL) ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			exit sub
+		end if
 		ns = symbGetNamespace( subtype )
+		if( ns = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			exit sub
+		end if
 		if( ns = @symbGetGlobalNamespc( ) ) then
 			hMangleUdtId( mangled, subtype )
 		else
@@ -673,6 +693,10 @@ sub symbMangleType _
 			exit sub
 		end if
 
+		if( (subtype = NULL) orelse (symbGetHashtb( subtype ) = NULL) ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			exit sub
+		end if
 		ns = symbGetNamespace( subtype )
 		if( ns ) then
 			symbMangleType( mangled, FB_DATATYPE_NAMESPC, ns )
@@ -682,6 +706,10 @@ sub symbMangleType _
 		hAbbrevAdd( dtype, subtype )
 
 	case FB_DATATYPE_FUNCTION
+		if( subtype = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			exit sub
+		end if
 		'' F(byref)(const)(return_type)(params - recursive, reuses hash)E
 		mangled += "F"
 
@@ -698,7 +726,7 @@ sub symbMangleType _
 		end if
 
 		symbMangleType( mangled, symbGetFullType( subtype ), symbGetSubtype( subtype ) )
-		hGetProcParamsTypeCode( mangled, subtype, FALSE )
+		hGetProcParamsTypeCode( mangled, *subtype, FALSE )
 
 		mangled += "E"
 
@@ -746,11 +774,10 @@ private function hAddUnderscore( ) as integer
 	'' procedures with an explicit Windows name use its byte-one escape and
 	'' supply their complete decoration in hMangleProc instead.
 	select case env.clopt.backend
-	case FB_BACKEND_GCC, FB_BACKEND_CLANG, FB_BACKEND_LLVM
-		function = FALSE
+	case FB_BACKEND_GAS, FB_BACKEND_GAS64
+		return env.underscoreprefix
 	case else
-		'' For ASM, add underscores if the target requires it
-		function = env.underscoreprefix
+		return FALSE
 	end select
 end function
 
@@ -787,7 +814,7 @@ private function hDoCppMangling( byref sym as FBSYMBOL ) as integer
 	end if
 
 	'' inside a namespace or class?
-	if( symbGetNamespace( @sym ) <> @symbGetGlobalNamespc( ) ) then
+	if( hEnclosingScope( sym ) <> NULL ) then
 		return TRUE
 	end if
 
@@ -804,12 +831,11 @@ end function
 private sub hMangleNamespace _
 	( _
 		byref mangled as string, _
-		byval ns as FBSYMBOL ptr, _
-		byval dohashing as integer, _
-		byval isconst as integer _
+		byref sym as FBSYMBOL _
 	)
 
-	if( (ns = NULL) orelse (ns = @symbGetGlobalNamespc( )) ) then exit sub
+	var ns = hEnclosingScope( sym )
+	if( ns = NULL ) then exit sub
 
 	'' A method can have an owning UDT inside all FB_MAXNAMESPCRECLEVEL
 	'' namespaces. Bound the whole parent chain by the scope limit.
@@ -831,7 +857,9 @@ private sub hMangleNamespace _
 		parent = symbGetNamespace( parent )
 	wend
 
-	if( dohashing ) then
+	'' Only types and procedures can abbreviate these scopes in the
+	'' remaining parameter or type codes. A variable ends with its id.
+	if( symbIsVar( @sym ) = FALSE ) then
 		'' Just add the abbreviation for this if not yet done
 		'' (just doing hAbbrevFind()/hAbbrevAdd() is not enough,
 		'' because the parent namespaces may need to be abbreviated too,
@@ -842,7 +870,7 @@ private sub hMangleNamespace _
 
 	'' Encode the outermost namespace first.
 	mangled += "N"
-	if( isconst ) then mangled += "K"
+	if( symbIsProc( @sym ) andalso symbIsConstant( @sym ) ) then mangled += "K"
 	for i as integer = count - 1 to 0 step -1
 		hMangleUdtId( mangled, parents(i) )
 	next
@@ -878,18 +906,15 @@ private sub hMangleVariable( byref sym as FBSYMBOL )
 			mangled += "_"
 		end if
 
-		select case( env.clopt.target )
-		case FB_COMPTARGET_WIN32, FB_COMPTARGET_CYGWIN
-			'' Import address table symbols follow the target's PE ABI.
-			'' 32-bit C names have a leading underscore; Win64 names do not.
-			if( symbIsImport( @sym ) ) then
-				if( env.pointersize = 8 ) then
-					mangled += "__imp_"
-				else
-					mangled += "_imp__"
-				end if
+		'' The PE import address table has a leading C underscore on i386.
+		if( symbIsImport( @sym ) andalso ((env.clopt.target = FB_COMPTARGET_WIN32) orelse _
+		    (env.clopt.target = FB_COMPTARGET_CYGWIN)) ) then
+			if( fbIs64Bit( ) ) then
+				mangled += "__imp_"
+			else
+				mangled += "_imp__"
 			end if
-		end select
+		end if
 
 		if( docpp ) then
 			'' Note: This adds the _Z prefix to all global variables,
@@ -912,7 +937,7 @@ private sub hMangleVariable( byref sym as FBSYMBOL )
 
 	'' namespace
 	if( docpp ) then
-		hMangleNamespace( mangled, symbGetNamespace( @sym ), FALSE, FALSE )
+		hMangleNamespace( mangled, sym )
 	end if
 
 	'' class (once static member variables are added)
@@ -940,11 +965,7 @@ private sub hMangleVariable( byref sym as FBSYMBOL )
 				'' backend.  This keeps BASIC globals link-compatible
 				'' when object files from different backends are mixed.
 				''
-				select case env.clopt.backend
-				case FB_BACKEND_GCC, FB_BACKEND_CLANG, _
-				     FB_BACKEND_GAS, FB_BACKEND_GAS64, FB_BACKEND_LLVM
-					id += "$"
-				end select
+				id += "$"
 			'' else, the case-sensitive name saved in the alias..
 			else
 				id = *sym.id.alias
@@ -953,11 +974,7 @@ private sub hMangleVariable( byref sym as FBSYMBOL )
 			'' suffixed?
 			if( symbIsSuffixed( @sym ) ) then
 				id += *hMangleBuiltInType( symbGetType( @sym ) )
-				select case env.clopt.backend
-				case FB_BACKEND_GCC, FB_BACKEND_CLANG, _
-				     FB_BACKEND_GAS, FB_BACKEND_GAS64, FB_BACKEND_LLVM
-					id += "$"
-				end select
+				id += "$"
 			end if
 		else
 			select case( env.clopt.backend )
@@ -1040,7 +1057,7 @@ private sub hMangleVariable( byref sym as FBSYMBOL )
 
 	if( docpp ) then
 		'' nested? (namespace or class)
-		if( hIsNested( @sym ) ) then
+		if( hEnclosingScope( sym ) <> NULL ) then
 			mangled += "E"
 		end if
 	end if
@@ -1051,13 +1068,13 @@ end sub
 private sub hGetProcParamsTypeCode _
 	( _
 		byref mangled as string, _
-		byval sym as FBSYMBOL ptr, _
+		byref sym as FBSYMBOL, _
 		byval is_real_proc as integer _
 	)
 
 	dim as FBSYMBOL ptr param = any
 
-	param = symbGetProcHeadParam( sym )
+	param = symbGetProcHeadParam( @sym )
 	if( param <> NULL ) then
 		''
 		'' When doing C++ mangling for method, the THIS pointer isn't
@@ -1345,32 +1362,23 @@ private function hGetOperatorName( byref proc as FBSYMBOL ) as const zstring ptr
 	case AST_OP_ADDROF
 		return @"ad"
 
-	case AST_OP_FOR
-		'' operator T.for( [ as T ] )
-		if( symbGetProcParams( @proc ) = 2 ) then
-			return @"v13for"
-		else
-			assert( symbGetProcParams( @proc ) = 1 )
-			return @"v03for"
-		end if
-
-	case AST_OP_STEP
-		'' operator T.step( [ as T ] )
-		if( symbGetProcParams( @proc ) = 2 ) then
-			return @"v14step"
-		else
-			assert( symbGetProcParams( @proc ) = 1 )
-			return @"v04step"
-		end if
-
-	case AST_OP_NEXT
-		'' operator T.next( as T [ , as T ] )
-		if( symbGetProcParams( @proc ) = 3 ) then
-			return @"v24next"
-		else
-			assert( symbGetProcParams( @proc ) = 2 )
-			return @"v14next"
-		end if
+	case AST_OP_FOR to AST_OP_NEXT
+		'' The vendor encoding counts explicit operands only. All three
+		'' are methods, so the first formal is the instance pointer.
+		dim as integer operands = symbGetProcParams( @proc ) - 1
+		select case op
+		case AST_OP_FOR
+			if( operands = 0 ) then return @"v03for"
+			if( operands = 1 ) then return @"v13for"
+		case AST_OP_STEP
+			if( operands = 0 ) then return @"v04step"
+			if( operands = 1 ) then return @"v14step"
+		case AST_OP_NEXT
+			const LIMIT_AND_STEP = 2
+			if( operands = 1 ) then return @"v14next"
+			if( operands = LIMIT_AND_STEP ) then return @"v24next"
+		end select
+		return NULL
 
 	case else
 		return NULL
@@ -1380,7 +1388,6 @@ end function
 private sub hMangleProc( byref sym as FBSYMBOL )
 	dim as string mangled
 	dim as integer length = any, docpp = any, add_stdcall_suffix = any
-	dim as integer quote_mangled_name = false
 	dim as integer escape_mangled_name = false
 	dim as zstring ptr id = any
 
@@ -1396,8 +1403,7 @@ private sub hMangleProc( byref sym as FBSYMBOL )
 		end if
 	end if
 
-	if( ((env.clopt.backend = FB_BACKEND_GCC) or _
-	     (env.clopt.backend = FB_BACKEND_CLANG)) andalso _
+	if( hUsesCNames( ) andalso _
 	    (symbGetMangling(@sym) = FB_MANGLING_CDECL) andalso _
 	    ((sym.stats and FB_SYMBSTATS_HASALIAS) <> 0) andalso _
 	    (left(*sym.id.alias, len( "__builtin_" )) <> "__builtin_") ) then
@@ -1415,15 +1421,10 @@ private sub hMangleProc( byref sym as FBSYMBOL )
 	'' * only on x86, since these calling conventions matter there only
 	'' * only for ASM/LLVM backends, but not for the C backend, because gcc
 	''   will do it already
-	add_stdcall_suffix = FALSE
-	select case env.clopt.target
-	case FB_COMPTARGET_WIN32, FB_COMPTARGET_CYGWIN, FB_COMPTARGET_XBOX
-		add_stdcall_suffix = ((sym.proc.mode = FB_FUNCMODE_STDCALL) orelse _
-		                      (sym.proc.mode = FB_FUNCMODE_FASTCALL)) andalso _
-		                     (fbGetCpuFamily( ) = FB_CPUFAMILY_X86) andalso _
-		                     (env.clopt.backend <> FB_BACKEND_GCC) andalso _
-		                     (env.clopt.backend <> FB_BACKEND_CLANG)
-	end select
+	dim as integer windows_name = hWindowsProcNames( )
+	add_stdcall_suffix = windows_name andalso (fbGetCpuFamily( ) = FB_CPUFAMILY_X86) andalso _
+	                     (hUsesCNames( ) = FALSE) andalso _
+	                     ((sym.proc.mode = FB_FUNCMODE_STDCALL) orelse (sym.proc.mode = FB_FUNCMODE_FASTCALL))
 
 	'' LLVM: @ prefix for global symbols
 	if( env.clopt.backend = FB_BACKEND_LLVM ) then
@@ -1433,33 +1434,19 @@ private sub hMangleProc( byref sym as FBSYMBOL )
 		'' must be both quoted and escaped so that our mangled name does not
 		'' get mangled again by llvm.  we need to do this on all names
 		'' not just the ones with @N suffix due the leading underscore handling
-		select case( env.clopt.target )
-		case FB_COMPTARGET_WIN32, FB_COMPTARGET_CYGWIN, FB_COMPTARGET_XBOX
-			escape_mangled_name = true
-		end select
+		escape_mangled_name = windows_name
 
-		'' The @N suffix also needs quoting on non-Windows x86 targets because
-		'' @ is a special character in LLVM identifiers.
-		quote_mangled_name = escape_mangled_name or add_stdcall_suffix
-		if( quote_mangled_name ) then
-			mangled += """"
-		end if
-
-		'' chr(1) passes an explicitly mangled Windows name through unchanged.
 		if( escape_mangled_name ) then
+			mangled += """"
+			'' chr(1) passes an explicitly mangled Windows name through unchanged.
 			mangled += chr(1)
 		end if
 	end if
 
 	'' Win32 underscore prefix
 	if( hAddUnderscore( ) or (escape_mangled_name and env.underscoreprefix) ) then
-		if( sym.proc.mode = FB_FUNCMODE_FASTCALL ) then
-			select case( env.clopt.target )
-			case FB_COMPTARGET_WIN32, FB_COMPTARGET_CYGWIN, FB_COMPTARGET_XBOX
-				mangled += "@"
-			case else
-				mangled += "_"
-			end select
+		if( windows_name andalso (sym.proc.mode = FB_FUNCMODE_FASTCALL) ) then
+			mangled += "@"
 		else
 			mangled += "_"
 		end if
@@ -1473,7 +1460,7 @@ private sub hMangleProc( byref sym as FBSYMBOL )
 
 	'' namespace or class
 	if( docpp ) then
-		hMangleNamespace( mangled, symbGetNamespace( @sym ), TRUE, symbIsConstant( @sym ) )
+		hMangleNamespace( mangled, sym )
 	end if
 
 	'' id
@@ -1492,7 +1479,12 @@ private sub hMangleProc( byref sym as FBSYMBOL )
 			'' mangle the return type
 			symbMangleType( mangled, symbGetFullType( @sym ), symbGetSubtype( @sym ) )
 		else
-			mangled += *hGetOperatorName( sym )
+			var opname = hGetOperatorName( sym )
+			if( opname = NULL ) then
+				errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+				exit sub
+			end if
+			mangled += *opname
 		end if
 	elseif( symbIsConstructor( @sym ) ) then
 		mangled += "C1"
@@ -1536,10 +1528,10 @@ private sub hMangleProc( byref sym as FBSYMBOL )
 	if( docpp orelse (symbIsOperator( @sym ) andalso _
 	    ((sym.stats and FB_SYMBSTATS_HASALIAS) = 0)) ) then
 		'' nested? (namespace or class)
-		if( docpp andalso hIsNested( @sym ) ) then
+		if( docpp andalso hEnclosingScope( sym ) <> NULL ) then
 			mangled += "E"
 		end if
-		hGetProcParamsTypeCode( mangled, @sym, TRUE )
+		hGetProcParamsTypeCode( mangled, sym, TRUE )
 	end if
 
 	'' @N win32 stdcall suffix
@@ -1548,7 +1540,7 @@ private sub hMangleProc( byref sym as FBSYMBOL )
 	end if
 
 	'' close the quoted name if needed
-	if( quote_mangled_name ) then
+	if( escape_mangled_name ) then
 		mangled += """"
 	end if
 

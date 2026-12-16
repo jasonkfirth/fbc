@@ -1599,13 +1599,6 @@ sub rtlGfxModInit( )
 end sub
 
 '':::::
-sub rtlGfxModEnd( )
-
-	'' procs will be deleted when symbEnd is called
-
-end sub
-
-'':::::
 private function hPorts_cb _
 	( _
 		byval sym as FBSYMBOL ptr _

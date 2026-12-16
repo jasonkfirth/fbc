@@ -9,7 +9,8 @@
 ''
 '' Responsibilities:
 ''
-''     - Compile and execute an equivalent no-op in either assembler dialect.
+''     - Exercise both dialects and distinguish AT&T immediates from LLVM
+''       template operands that refer to BASIC variables.
 ''
 '' This file intentionally does NOT contain:
 ''
@@ -23,6 +24,13 @@ private sub test_register_instruction
 	asm
 		"movl %%eax, %%eax" : : : "eax"
 	end asm
+	#elseif __FB_BACKEND__ = "llvm"
+	dim as long result
+	asm
+		movl $42, %eax
+		movl %eax, result
+	end asm
+	if( result <> 42 ) then end 1
 	#else
 	asm
 		movl %eax, %eax

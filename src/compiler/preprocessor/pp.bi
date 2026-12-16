@@ -104,15 +104,10 @@ declare function ppDefineLoad _
 	) as integer
 
 declare sub ppPragmaInit( )
-declare sub ppPragmaEnd( )
 declare sub ppPragma( )
 declare function ppTypeOf( ) as string
 
 declare sub ppCondInit _
-	( _
-	)
-
-declare sub ppCondEnd _
 	( _
 	)
 

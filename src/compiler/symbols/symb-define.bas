@@ -81,73 +81,50 @@ private function UnixTimeToDateSerial( byval dat as longint ) as double
 	return UNIX_EPOCH_DATE_SERIAL + (cdbl(dat) / SECONDS_PER_DAY)
 end function
 
-/'
-'' for reference, reverse of UnixTimeToDateSerial()
-private function DateSerialToUnixTime( byval dat as double ) as longint
-	return (dat - 25569#) * 86400#
-end function
-'/
+private function hParseSourceDateEpoch( byref s as const string, byref seconds as longint ) as boolean
+	'' 9999-12-31 23:59:59 UTC is the last second with a four-digit year.
+	const LAST_SECOND = 253402300799LL
+	const RADIX = 10
+	dim as string digits = trim( s )
+	dim as longint value = 0
 
-private function hCheckSourceDateEpoch( byref s as string ) as boolean
-	dim tmp as string
-	dim value as double
+	if( len(digits) = 0 ) then return FALSE
 
-	'' ignore trailing/leading spaces
-	tmp = trim( s )
-
-	'' don't allow if it was only spaces
-	if( len(tmp) = 0 ) then
-		return FALSE
-	end if
-
-	'' Any invalid characters? (only allow characters 0123456789)
-	for i as integer = 0 to len(tmp)-1
-		if( (s[i] < CHAR_0) or (s[i] > CHAR_9) ) then
-			return FALSE
-		end if
+	'' Check before multiplying. Converting a long decimal string to an
+	'' unsigned integer first can lose the overflow before we see it.
+	for i as integer = 0 to len(digits) - 1
+		if( (digits[i] < CHAR_0) or (digits[i] > CHAR_9) ) then return FALSE
+		dim as longint digit = digits[i] - CHAR_0
+		if( value > (LAST_SECOND - digit) \ RADIX ) then return FALSE
+		value = value * RADIX + digit
 	next
 
-	'' don't allow if greater than 9999-12-31 23:59:59
-	value = culngint(s)
-	if( culngint(value) > 253402300799ull ) then
-		return FALSE
-	end if
-
+	seconds = value
 	return TRUE
 end function
 
 private function hGetCompileTime() as double
+	'' Cache the environment setting across modules. Without a fixed
+	'' timestamp each expansion still reads the current local time.
+	static as integer checked = FALSE, fixedtime = FALSE
+	static as double source_date_epoch
 
-	'' usage = 0 - first time called - do checks
-	''         1 - use current date/time
-	''         2 - SOURCE_DATE_EPOCH set and valid
-	''
-	'' source_date_epoch = cached value of SOURCE_DATE_EPOCH
-
-	static usage as integer = 0
-	static source_date_epoch as double = 0
-
-	if( usage = 0 ) then
-		dim ret as string
-
-		usage = 1
-		ret = environ( "SOURCE_DATE_EPOCH" )
-
-		if( len(ret) > 0 ) then
-			if( hCheckSourceDateEpoch( ret ) ) then
-				source_date_epoch = UnixTimeToDateSerial( culngint(ret) )
-				usage = 2
+	if( checked = FALSE ) then
+		checked = TRUE
+		dim as string setting = environ( "SOURCE_DATE_EPOCH" )
+		if( len(setting) > 0 ) then
+			dim as longint seconds
+			if( hParseSourceDateEpoch( setting, seconds ) ) then
+				source_date_epoch = UnixTimeToDateSerial( seconds )
+				fixedtime = TRUE
 			else
 				errReportEx( FB_ERRMSG_MALFORMEDSOURCEDATEEPOCH, NULL )
 			end if
 		end if
 	end if
 
-	if( usage = 2 ) then
-		function = source_date_epoch
-	else
-		function = now()
-	end if
+	if( fixedtime ) then return source_date_epoch
+	return now()
 end function
 
 private function hDefDate_cb() as string static
@@ -294,51 +271,67 @@ private function hDefDebug_cb() as string
 	function = str( env.clopt.debug )
 end function
 
+'' __FB_ERR__ is a public bit mask. Keep the bit values independent
+'' of the option table order and of FreeBASIC's all-bits-set TRUE.
+enum FB_ERR_FLAG explicit
+	errorcheck      = &h0001
+	resumeerr       = &h0002
+	extraerrchk     = &h0004
+	arrayboundchk   = &h0008
+	nullptrchk      = &h0010
+	assertions      = &h0020
+	debuginfo       = &h0040
+	debug           = &h0080
+	errlocation     = &h0100
+	unwindinfo      = &h0200
+	arraydimschk    = &h0400
+end enum
+
 private function hDefErr_cb() as string
-	dim as integer res = &h0000
+	dim as integer res = 0
 
 	if( env.clopt.errorcheck ) then
-		res = &h0001
+		res or= FB_ERR_FLAG.errorcheck
 	end if
 
 	if( env.clopt.resumeerr ) then
-		res or= &h0002
+		res or= FB_ERR_FLAG.resumeerr
 	end if
 
 	if( env.clopt.extraerrchk ) then
-		res or= &h0004
+		res or= FB_ERR_FLAG.extraerrchk
 	end if
 
 	if( env.clopt.arrayboundchk ) then
-		res or= &h0008
+		res or= FB_ERR_FLAG.arrayboundchk
 	end if
 
 	if( env.clopt.nullptrchk ) then
-		res or= &h0010
+		res or= FB_ERR_FLAG.nullptrchk
 	end if
 
 	if( env.clopt.assertions ) then
-		res or= &h0020
+		res or= FB_ERR_FLAG.assertions
 	end if
 
 	if( env.clopt.debuginfo ) then
-		res or= &h0040
+		res or= FB_ERR_FLAG.debuginfo
 	end if
 
 	if( env.clopt.debug ) then
-		res or= &h0080
+		res or= FB_ERR_FLAG.debug
 	end if
 
 	if( env.clopt.errlocation ) then
-		res or= &h0100
+		res or= FB_ERR_FLAG.errlocation
 	end if
 
 	if( env.clopt.unwindinfo ) then
-		res or= &h0200
+		res or= FB_ERR_FLAG.unwindinfo
 	end if
 
 	if( env.clopt.arraydimschk ) then
-		res or= &h0400
+		res or= FB_ERR_FLAG.arraydimschk
 	end if
 
 	function = str( res )
@@ -397,7 +390,7 @@ end function
 
 private function hMacro_getArgZ( byval argtb as LEXPP_ARGTB ptr, byval num as integer = 0 ) as zstring ptr
 	dim as zstring ptr res = NULL
-	if( (argtb = NULL) orelse (num < 0) orelse (num >= FB_MAXDEFINEARGS) ) then
+	if( (argtb = NULL) orelse (num < 0) orelse (num >= FB_MAXDEFINEARGS) orelse (num >= argtb->count) ) then
 		return NULL
 	end if
 
@@ -424,7 +417,7 @@ private function hMacro_getArgW( byval argtb as LEXPP_ARGTB ptr, byval num as in
 	static as DWSTRING res
 	DWstrAssign( res, NULL )
 	arglen = 0
-	if( (argtb = NULL) orelse (num < 0) orelse (num >= FB_MAXDEFINEARGS) ) then
+	if( (argtb = NULL) orelse (num < 0) orelse (num >= FB_MAXDEFINEARGS) orelse (num >= argtb->count) ) then
 		return NULL
 	end if
 
@@ -817,6 +810,12 @@ private function hArgListStep( byval amount as long, byval remaining as integer 
 	return abs( amount )
 end function
 
+'' These zero-based positions must match the intrinsic parameter table.
+'' Narrow and wide callbacks use the same calling convention.
+const LISTEXPAND_ARGS = 2
+const SPLIT_DEFAULT = 2
+const IIF_FALSE_EXPR = 2
+
 private function hDefArgListExpandZ_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as integer ) as string
 
 	'' __FB_ARG_LISTEXPAND__(MACRONAME, MACROARGCOUNT, ARGS...)
@@ -859,13 +858,13 @@ private function hDefArgListExpandZ_cb( byval argtb as LEXPP_ARGTB ptr, byref er
 	var macroName = hMacro_getArgZ( argtb, 0 )
 	var numStr = hMacro_getArgZ( argtb, 1 )
 
-	if( (macroName = NULL) orelse (numStr = NULL) orelse (argtb = NULL) orelse (argtb->count <= 2) ) then
+	if( (macroName = NULL) orelse (numStr = NULL) orelse (argtb = NULL) orelse (argtb->count <= LISTEXPAND_ARGS) ) then
 		errnum = FB_ERRMSG_ARGCNTMISMATCH
 	else
 		dim as long amount
 		dim as string number = hMacro_EvalZ( numStr, errnum )
 		if( hStr2long( number, amount ) ) then
-			var argStr = hMacro_getArgZ( argtb, 2 )
+			var argStr = hMacro_getArgZ( argtb, LISTEXPAND_ARGS )
 			if( amount = 0 ) then
 				DZstrConcatAssign( res, macroName )
 				DZstrConcatAssign( res, "(" )
@@ -922,13 +921,13 @@ private function hDefArgListExpandW_cb( byval argtb as LEXPP_ARGTB ptr, byref er
 	DWstrAssign( macroName, hMacro_getArgW( argtb, 0 ) )
 	var numStr = hMacro_getArgW( argtb, 1 )
 
-	if( (macroName.data = NULL) orelse (numStr = NULL) orelse (argtb = NULL) orelse (argtb->count <= 2) ) then
+	if( (macroName.data = NULL) orelse (numStr = NULL) orelse (argtb = NULL) orelse (argtb->count <= LISTEXPAND_ARGS) ) then
 		errnum = FB_ERRMSG_ARGCNTMISMATCH
 	else
 		dim as long amount
 		var number = hMacro_EvalW( numStr, errnum )
 		if( (number <> NULL) andalso hWStr2long( *number, amount ) ) then
-			var argStr = hMacro_getArgW( argtb, 2 )
+			var argStr = hMacro_getArgW( argtb, LISTEXPAND_ARGS )
 			if( amount = 0 ) then
 				DWstrConcatAssign( res, macroName.data )
 				DWstrConcatAssignA( res, "(" )
@@ -978,7 +977,7 @@ private function hDefArgLeft_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as
 	DZstrZero( res )
 	var arg = hMacro_getArgZ( argtb, 0 )
 	var sep = hMacro_getArgZ( argtb, 1 )
-	var ret = hMacro_getArgZ( argtb, 2 )
+	var ret = hMacro_getArgZ( argtb, SPLIT_DEFAULT )
 
 	if( (arg <> NULL) andalso (sep <> NULL) ) then
 		dim tokens() as string
@@ -1030,7 +1029,7 @@ private function hDefArgRight_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum a
 	DZstrZero( res )
 	var arg = hMacro_getArgZ( argtb, 0 )
 	var sep = hMacro_getArgZ( argtb, 1 )
-	var ret = hMacro_getArgZ( argtb, 2 )
+	var ret = hMacro_getArgZ( argtb, SPLIT_DEFAULT )
 
 	if( (arg <> NULL) andalso (sep <> NULL) ) then
 		dim tokens() as string
@@ -1308,7 +1307,7 @@ private function hDefIifZ_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as in
 	var res = ""
 	var cexpr = hMacro_getArgZ( argtb, 0 )  '' comparison
 	var texpr = hMacro_getArgZ( argtb, 1 )  '' true-expression
-	var fexpr = hMacro_getArgZ( argtb, 2 )  '' false-expression
+	var fexpr = hMacro_getArgZ( argtb, IIF_FALSE_EXPR )  '' false-expression
 
 	if( (cexpr <> NULL) andalso (texpr <> NULL) andalso (fexpr <> NULL) ) then
 		dim as string varstr = hMacro_EvalZ( cexpr, errnum )
@@ -1337,7 +1336,7 @@ private function hDefIifW_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum as in
 
 	DWstrAssign( cexpr, hMacro_getArgW( argtb, 0 ) )
 	DWstrAssign( texpr, hMacro_getArgW( argtb, 1 ) )
-	DWstrAssign( fexpr, hMacro_getArgW( argtb, 2 ) )
+	DWstrAssign( fexpr, hMacro_getArgW( argtb, IIF_FALSE_EXPR ) )
 
 	if( (cexpr.data <> NULL) and (texpr.data <> NULL) and (fexpr.data <> NULL) ) then
 		dim as string varstr
@@ -1422,11 +1421,7 @@ private function hDefQuerySymZ_cb( byval argtb as LEXPP_ARGTB ptr, byref errnum 
 			'' look-up depending on what we are looking for
 			if( filtervalue = 0 ) then
 				select case queryvalue
-				case FB_QUERY_SYMBOL.typename, _
-				     FB_QUERY_SYMBOL.typenameid, _
-				     FB_QUERY_SYMBOL.mangletype, _
-				     FB_QUERY_SYMBOL.mangleid, _
-				     FB_QUERY_SYMBOL.exists
+				case FB_QUERY_SYMBOL.typename to FB_QUERY_SYMBOL.exists
 
 					filtervalue or= FB_QUERY_SYMBOL.identifier
 
@@ -1662,13 +1657,17 @@ dim shared defTb(0 to ...) as const SYMBDEF => _
 	(@"__FB_PROFILE__"        , NULL          , 0                  , @hDefProfile_cb    )  _
 }
 
+'' Intrinsic callbacks currently take up to three formal arguments.
+'' A variadic tail occupies one slot regardless of the number of items.
+const MAX_INTRINSIC_PARAMS = 3
+
 type SYMBMACRO
 	name            as const zstring ptr
 	flags           as FB_DEFINE_FLAGS
 	procz           as FBS_MACRO_PROCZ
 	procw           as FBS_MACRO_PROCW
 	nparams         as integer
-	params(0 to 4)  as const zstring ptr
+	params(0 to MAX_INTRINSIC_PARAMS - 1) as const zstring ptr
 end type
 
 '' Intrinsic #macros which are always defined
@@ -1699,7 +1698,9 @@ sub symbDefineInit _
 
 	listInit( @symb.def.paramlist, FB_INITDEFARGNODES, len( FB_DEFPARAM ), LIST_FLAGS_NOCLEAR )
 	listInit( @symb.def.toklist, FB_INITDEFTOKNODES, len( FB_DEFTOK ), LIST_FLAGS_NOCLEAR )
-	hashInit( @symb.def.uniqueid.dict, 16, true )
+	'' Most modules need only a few named __FB_UNIQUEID__ stacks.
+	const UNIQUE_ID_BUCKETS = 16
+	hashInit( @symb.def.uniqueid.dict, UNIQUE_ID_BUCKETS, true )
 
 	'' add the pre-defines
 	for i as integer = 0 to ubound( defTb )
@@ -1713,82 +1714,82 @@ sub symbDefineInit _
 			end if
 		end if
 
-		symbAddDefine( defTb(i).name, value, len( value ), _
+		symbAddDefine( *defTb(i).name, value, _
 		               FALSE, defTb(i).proc, defTb(i).flags )
 	next
 
 	'' Add __FB_<target>__ define
-	symbAddDefine( "__FB_" + ucase( *env.target.id ) + "__", NULL, 0 )
+	symbAddDefine( "__FB_" + ucase( *env.target.id ) + "__", NULL )
 	if( env.clopt.target = FB_COMPTARGET_WINCE ) then
 		'' Windows-family headers still need their shared data model branch,
 		'' while __FB_WINCE__ remains available for CE-only API decisions.
-		symbAddDefine( @"__FB_WIN32__", NULL, 0 )
+		symbAddDefine( "__FB_WIN32__", NULL )
 	end if
 	if( env.clopt.target = FB_COMPTARGET_ILLUMOS ) then
-		symbAddDefine( @"__FB_SOLARIS__", NULL, 0 )
+		symbAddDefine( "__FB_SOLARIS__", NULL )
 	end if
 	if( env.clopt.target = FB_COMPTARGET_JS ) then
-		symbAddDefine( @"__FB_LINUX__", NULL, 0 )
+		symbAddDefine( "__FB_LINUX__", NULL )
 	end if
 	#ifdef ENABLE_MUSL_DYNAMIC_LINKER
 		'' C ABI headers may need libc-specific layouts for the selected target.
-		symbAddDefine( @"__FB_MUSL__", NULL, 0 )
+		symbAddDefine( "__FB_MUSL__", NULL )
 	#endif
 
 	'' add __FB_UNIX__ / __FB_PCOS__ defines, as necessary
 	if( env.target.options and FB_TARGETOPT_UNIX ) then
-		symbAddDefine( @"__FB_UNIX__", NULL, 0 )
+		symbAddDefine( "__FB_UNIX__", NULL )
 	else
-		symbAddDefine( @"__FB_PCOS__", NULL, 0 )
+		symbAddDefine( "__FB_PCOS__", NULL )
 	end if
 
 	if( fbIs64bit( ) ) then
-		symbAddDefine( @"__FB_64BIT__", NULL, 0 )
+		symbAddDefine( "__FB_64BIT__", NULL )
 	end if
 
 	select case( fbGetCpuFamily( ) )
 	case FB_CPUFAMILY_ARM, FB_CPUFAMILY_AARCH64
-		symbAddDefine( @"__FB_ARM__", NULL, 0 )
+		symbAddDefine( "__FB_ARM__", NULL )
 	case FB_CPUFAMILY_X86, FB_CPUFAMILY_X86_64
-		symbAddDefine( @"__FB_X86__", NULL, 0 )
-		symbAddDefine( @"__FB_ASM__", NULL, 0, FALSE, @hDefAsm_cb, FB_DEFINE_FLAGS_STR )
-	case FB_CPUFAMILY_PPC, FB_CPUFAMILY_PPC64, FB_CPUFAMILY_PPC64LE
-		symbAddDefine( @"__FB_PPC__", NULL, 0 )
+		symbAddDefine( "__FB_X86__", NULL )
+		symbAddDefine( "__FB_ASM__", NULL, FALSE, @hDefAsm_cb, FB_DEFINE_FLAGS_STR )
+	case FB_CPUFAMILY_PPC to FB_CPUFAMILY_PPC64LE
+		symbAddDefine( "__FB_PPC__", NULL )
 	case FB_CPUFAMILY_RISCV32
-		symbAddDefine( @"__FB_RISCV32__", NULL, 0 )
+		symbAddDefine( "__FB_RISCV32__", NULL )
 	case FB_CPUFAMILY_RISCV64
-		symbAddDefine( @"__FB_RISCV64__", NULL, 0 )
+		symbAddDefine( "__FB_RISCV64__", NULL )
 	case FB_CPUFAMILY_S390X
-		symbAddDefine( @"__FB_S390X__", NULL, 0 )
+		symbAddDefine( "__FB_S390X__", NULL )
 	case FB_CPUFAMILY_LOONGARCH64
-		symbAddDefine( @"__FB_LOONGARCH64__", NULL, 0 )
+		symbAddDefine( "__FB_LOONGARCH64__", NULL )
 	case FB_CPUFAMILY_M68K
-		symbAddDefine( @"__FB_M68K__", NULL, 0 )
+		symbAddDefine( "__FB_M68K__", NULL )
 	case FB_CPUFAMILY_MIPS32, FB_CPUFAMILY_MIPS32EL
-		symbAddDefine( @"__FB_MIPS__", NULL, 0 )
-		symbAddDefine( @"__FB_MIPS32__", NULL, 0 )
+		symbAddDefine( "__FB_MIPS__", NULL )
+		symbAddDefine( "__FB_MIPS32__", NULL )
 	case FB_CPUFAMILY_MIPS64, FB_CPUFAMILY_MIPS64EL
-		symbAddDefine( @"__FB_MIPS__", NULL, 0 )
-		symbAddDefine( @"__FB_MIPS64__", NULL, 0 )
+		symbAddDefine( "__FB_MIPS__", NULL )
+		symbAddDefine( "__FB_MIPS64__", NULL )
 	end select
 
 	if( fbIsHostBigEndian( ) ) then
-		symbAddDefine( @"__FB_BIGENDIAN__", NULL, 0 )
+		symbAddDefine( "__FB_BIGENDIAN__", NULL )
 	end if
 
 	'' add "main" define
 	if( ismain ) then
-		symbAddDefine( "__FB_MAIN__", NULL, 0 )
+		symbAddDefine( "__FB_MAIN__", NULL )
 	end if
 
 	'' add SSE define
 	if( env.clopt.fputype >= FB_FPUTYPE_SSE ) then
-		symbAddDefine( "__FB_SSE__", NULL, 0 )
+		symbAddDefine( "__FB_SSE__", NULL )
 	end if
 
 	'' add vectorization define
 	value = str( env.clopt.vectorize )
-	symbAddDefine( "__FB_VECTORIZE__", value, len( value ) )
+	symbAddDefine( "__FB_VECTORIZE__", value )
 
 	'' macro params
 	symb.def.param = 0
@@ -1798,6 +1799,7 @@ sub symbDefineInit _
 	'' add the macros
 	for i as integer = 0 to ubound( macroTb )
 
+		assert( (macroTb(i).nparams > 0) and (macroTb(i).nparams <= MAX_INTRINSIC_PARAMS) )
 		var firstparam = symbAddDefineParam( NULL, macroTb(i).params(0) )
 
 		var lastparam = firstparam
@@ -1829,83 +1831,80 @@ sub symbDefineEnd( )
 end sub
 
 '':::::
-function symbAddDefine _
+'' Ordinary text definitions and built-in callbacks share one symbol
+'' layout. Keep the empty replacement string for callbacks that supply
+'' their expansion only when the identifier is read.
+private function hNewTextDefine _
 	( _
-		byval symbol as const zstring ptr, _
-		byval text as const zstring ptr, _
-		byval lgt as integer, _
-		byval isargless as integer, _
+		byref symbol as const zstring, _
+		byval dtype as FB_DATATYPE, _
+		byval isargless as boolean, _
 		byval proc as FBS_DEFINE_PROCZ, _
 		byval flags as FB_DEFINE_FLAGS _
 	) as FBSYMBOL ptr
 
-	dim as FBSYMBOL ptr sym = any
+	'' A define must be visible to the lexer before namespace lookup.
+	var sym = symbNewSymbol( FB_SYMBOPT_DOHASH, NULL, NULL, @symbGetGlobalHashTb( ), _
+	                         FB_SYMBCLASS_DEFINE, @symbol, NULL, dtype, NULL, _
+	                         FB_SYMBATTRIB_NONE, FB_PROCATTRIB_NONE )
+	if( sym = NULL ) then return NULL
 
-	function = NULL
-
-	'' allocate new node (always on global hash, ns' won't work in lexer)
-	sym = symbNewSymbol( FB_SYMBOPT_DOHASH, _
-	                     NULL, _
-	                     NULL, @symbGetGlobalHashTb( ), _
-	                     FB_SYMBCLASS_DEFINE, _
-	                     symbol, NULL, _
-	                     FB_DATATYPE_CHAR, NULL, FB_SYMBATTRIB_NONE, FB_PROCATTRIB_NONE )
-	if( sym = NULL ) then
-		exit function
-	end if
-
-	sym->def.text   = ZstrAllocate( lgt )
-	*sym->def.text = *text
-	sym->lgt = lgt
 	sym->def.params = 0
 	sym->def.semantic_numeric_head = 0
 	sym->def.paramhead = NULL
 	sym->def.isargless = isargless
 	sym->def.dprocz = proc
 	sym->def.flags = flags
+	return sym
+end function
 
-	function = sym
+function symbAddDefine _
+	( _
+		byref symbol as const zstring, _
+		byval text as const zstring ptr, _
+		byval isargless as boolean, _
+		byval proc as FBS_DEFINE_PROCZ, _
+		byval flags as FB_DEFINE_FLAGS _
+	) as FBSYMBOL ptr
 
+	var sym = hNewTextDefine( symbol, FB_DATATYPE_CHAR, isargless, proc, flags )
+	if( sym = NULL ) then return NULL
+
+	dim as integer lgt = 0
+	if( text <> NULL ) then lgt = len( *text )
+	sym->def.text = ZstrAllocate( lgt )
+	if( lgt > 0 ) then
+		*sym->def.text = *text
+	else
+		sym->def.text[0] = 0
+	end if
+	sym->lgt = lgt
+	return sym
 end function
 
 '':::::
 function symbAddDefineW _
 	( _
-		byval symbol as zstring ptr, _
-		byval text as wstring ptr, _
-		byval lgt as integer, _
-		byval isargless as integer, _
+		byref symbol as const zstring, _
+		byval text as const wstring ptr, _
+		byval isargless as boolean, _
 		byval proc as FBS_DEFINE_PROCZ, _
 		byval flags as FB_DEFINE_FLAGS _
 	) as FBSYMBOL ptr
 
-	dim as FBSYMBOL ptr sym = any
+	var sym = hNewTextDefine( symbol, FB_DATATYPE_WCHAR, isargless, proc, flags )
+	if( sym = NULL ) then return NULL
 
-	function = NULL
-
-	'' allocate new node (always on global hash, ns' won't work in lexer)
-	sym = symbNewSymbol( FB_SYMBOPT_DOHASH, _
-	                     NULL, _
-	                     NULL, @symbGetGlobalHashTb( ), _
-	                     FB_SYMBCLASS_DEFINE, _
-	                     symbol, NULL, _
-	                     FB_DATATYPE_WCHAR, NULL, FB_SYMBATTRIB_NONE, FB_PROCATTRIB_NONE )
-	if( sym = NULL ) then
-		exit function
-	end if
-
+	dim as integer lgt = 0
+	if( text <> NULL ) then lgt = len( *text )
 	sym->def.textw = WstrAllocate( lgt )
-	*sym->def.textw = *text
+	if( lgt > 0 ) then
+		*sym->def.textw = *text
+	else
+		sym->def.textw[0] = 0
+	end if
 	sym->lgt = lgt
-	sym->def.params = 0
-	sym->def.semantic_numeric_head = 0
-	sym->def.paramhead = NULL
-	sym->def.isargless = isargless
-	sym->def.dprocz = proc
-	sym->def.flags = flags
-
-	function = sym
-
+	return sym
 end function
 
 '':::::
@@ -1963,25 +1962,17 @@ function symbAddDefineParam _
 	( _
 		byval lastparam as FB_DEFPARAM ptr, _
 		byval id as const zstring ptr _
-	) as FB_DEFPARAM ptr static
+	) as FB_DEFPARAM ptr
 
 	dim as FB_DEFPARAM ptr param
 	dim as uinteger index
 
-	param = listNewNode( @symb.def.paramlist )
-
-	if( lastparam <> NULL ) then
-		lastparam->next = param
-
-	'' new param list..
-	else
-		'' reset the old list, if any
-		if( symb.def.param > 0 ) then
-			hResetDefHash( )
-		end if
+	if( lastparam = NULL ) then
+		if( symb.def.param > 0 ) then hResetDefHash( )
 	end if
+	if( (id = NULL) orelse (symb.def.param >= FB_MAXDEFINEARGS) ) then return NULL
 
-	''
+	param = listNewNode( @symb.def.paramlist )
 	param->name = ZstrAllocate( len( *id ) )
 	hUcase( *id, *param->name )
 
@@ -2005,6 +1996,10 @@ function symbAddDefineParam _
 	param->num = symb.def.param
 	param->next = NULL
 
+	'' Commit the link only after accepting the name. A duplicate returns
+	'' its node to the pool, and the caller still owns the previous tail.
+	if( lastparam <> NULL ) then lastparam->next = param
+
 	symb.def.param += 1
 
 	return param
@@ -2016,11 +2011,9 @@ function symbAddDefineTok _
 	( _
 		byval lasttok as FB_DEFTOK ptr, _
 		byval dtype as FB_DEFTOK_TYPE _
-	) as FB_DEFTOK ptr static
+	) as FB_DEFTOK ptr
 
 	dim t as FB_DEFTOK ptr
-
-	function = NULL
 
 	t = listNewNode( @symb.def.toklist )
 
@@ -2040,6 +2033,10 @@ function symbAddDefineTok _
 		t->text = NULL
 	case FB_DEFTOK_TYPE_TEXW
 		t->textw = NULL
+	case else
+		'' The pool does not clear recycled parameter tokens.
+		assert( (dtype = FB_DEFTOK_TYPE_PARAM) or (dtype = FB_DEFTOK_TYPE_PARAMSTR) )
+		t->paramnum = INVALID
 	end select
 
 	function = t
@@ -2050,25 +2047,25 @@ end function
 function symbDelDefineTok _
 	( _
 		byval tok as FB_DEFTOK ptr _
-	) as FB_DEFTOK ptr static
+	) as FB_DEFTOK ptr
 
-	'' warning: this should only be used to remove the tail tokens
-	if( tok->prev <> NULL ) then
-		tok->prev->next = NULL
-		function = tok->prev
-	else
-		function = NULL
+	if( tok = NULL ) then return NULL
+
+	'' Callers trim the tail, so removing a token never splits the list.
+	assert( tok->next = NULL )
+	var prev = tok->prev
+	if( prev <> NULL ) then prev->next = NULL
+
+	'' Only text tokens own storage. Parameter tokens hold an index
+	'' in the same union and must never be passed to the allocator.
+	if( tok->type = FB_DEFTOK_TYPE_TEX ) then
+		ZstrFree( tok->text )
+	elseif( tok->type = FB_DEFTOK_TYPE_TEXW ) then
+		WstrFree( tok->textw )
 	end if
 
-	select case tok->type
-	case FB_DEFTOK_TYPE_TEX
-		ZstrFree( tok->text )
-	case FB_DEFTOK_TYPE_TEXW
-		WstrFree( tok->textw )
-	end select
-
 	listDelNode( @symb.def.toklist, tok )
-
+	return prev
 end function
 
 '':::::
@@ -2085,11 +2082,6 @@ private sub hDelDefineParamList( byval paramhead as FB_DEFPARAM ptr )
 		param = nxt
 	loop
 
-end sub
-
-'':::::
-private sub hDelDefineParams( byval s as FBSYMBOL ptr )
-	hDelDefineParamList( s->def.paramhead )
 end sub
 
 '':::::
@@ -2110,12 +2102,6 @@ private sub hDelDefineTokenList( byval tokhead as FB_DEFTOK ptr )
 	do while( tok <> NULL )
 		tok = symbDelDefineTok( tok )
 	loop
-end sub
-
-'':::::
-private sub hDelDefineTokens( byval s as FBSYMBOL ptr )
-	hDelDefineTokenList( s->def.tokhead )
-
 end sub
 
 '':::::
@@ -2158,11 +2144,11 @@ function symbDelDefine _
 			WstrFree( s->def.textw )
 		end if
 	else
-		hDelDefineTokens( s )
+		hDelDefineTokenList( s->def.tokhead )
 	end if
 
 	''
-	hDelDefineParams( s )
+	hDelDefineParamList( s->def.paramhead )
 
 	'' del the define node
 	symbFreeSymbol( s )

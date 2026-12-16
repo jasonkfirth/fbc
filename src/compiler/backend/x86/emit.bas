@@ -462,7 +462,7 @@ private function hNewREL _
 	n->rel.svreg = hNewVR( svreg )
 	n->options = options
 
-	function = n
+	return n
 
 end function
 
@@ -1266,7 +1266,7 @@ function emitJMPTB _
 	n->jtb.bias = bias
 	n->jtb.span = span
 
-	function = n
+	return n
 end function
 
 '':::::

@@ -27,6 +27,7 @@
 #include once "core/fbint.bi"
 #include once "parser/parser.bi"
 #include once "runtime/rtl.bi"
+#include once "support/utf16.bi"
 #include once "ast/ast.bi"
 #include once "tooling/semantic-hooks.bi"
 #include once "tooling/semantic-expressions.bi"
@@ -43,7 +44,8 @@ const CHR_UNICODE = 2
 private function hStringArgument(byref expr as ASTNODE ptr, byval dtype as integer) as longint
 	dim as LEX_LOCATION first = lexGetCurrentLocation()
 	dim as longint nonphysical_start = lexGetNonphysicalTokenCount()
-	hMatchExpressionEx(expr, dtype)
+	expr = hMatchExpr( dtype )
+	if( expr = NULL ) then return 0
 	return fbSemanticModelOriginalExpression(expr, first, nonphysical_start, _
 		lexGetLastLocation(), lexGetNonphysicalTokenCount())
 end function
@@ -57,13 +59,12 @@ declare sub fbSemanticModelNativeByteInput _
 
 private function hCVIntConst _
 	( _
-		byval text as zstring ptr, _
+		byref text as const zstring, _
 		byval bytes as integer _
 	) as longint
 
 	dim as ulongint value = 0
 
-	assert( text <> NULL )
 	assert( bytes > 0 )
 	assert( bytes <= sizeof(value) )
 
@@ -75,11 +76,11 @@ private function hCVIntConst _
 	''
 	if( fbIsHostBigEndian( ) ) then
 		for i as integer = 0 to bytes - 1
-			value = (value shl BITS_PER_BYTE) or culngint( (*text)[i] )
+			value = (value shl BITS_PER_BYTE) or culngint( text[i] )
 		next
 	else
 		for i as integer = bytes - 1 to 0 step -1
-			value = (value shl BITS_PER_BYTE) or culngint( (*text)[i] )
+			value = (value shl BITS_PER_BYTE) or culngint( text[i] )
 		next
 	end if
 
@@ -147,6 +148,16 @@ end function
 #define CREATEFAKEID() _
 	astNewVAR( symbAddTempVar( FB_DATATYPE_STRING ) )
 
+private function hIsLRSetType( byval dtype as integer ) as boolean
+	select case as const dtype
+	case FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_FIXSTR, _
+	     FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR, FB_DATATYPE_STRUCT
+		return TRUE
+	case else
+		return FALSE
+	end select
+end function
+
 '':::::
 '' LRsetStmt        =   LSET|RSET String|UDT (','|'=') Expression|UDT
 function cLRSetStmt(byval tk as FB_TOKEN) as integer
@@ -170,11 +181,7 @@ function cLRSetStmt(byval tk as FB_TOKEN) as integer
 	astTryOvlStringCONV( dstexpr )
 
 	dtype1 = astGetDataType( dstexpr )
-	select case as const dtype1
-	case FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_FIXSTR, _
-		 FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR, _
-		 FB_DATATYPE_STRUCT
-
+	if( hIsLRSetType( dtype1 ) ) then
 		if( is_rset and (dtype1 = FB_DATATYPE_STRUCT) ) then
 			errReport( FB_ERRMSG_INVALIDDATATYPES )
 			'' error recovery: do lset instead
@@ -198,12 +205,12 @@ function cLRSetStmt(byval tk as FB_TOKEN) as integer
 			end if
 		end if
 
-	case else
+	else
 		errReport( FB_ERRMSG_INVALIDDATATYPES )
 		'' error recovery: fake a var
 		astDelTree( dstexpr )
 		dstexpr = CREATEFAKEID( )
-	end select
+	end if
 
 	'' ',' or '='
 	if( hMatch( CHAR_COMMA ) = FALSE ) then
@@ -213,22 +220,21 @@ function cLRSetStmt(byval tk as FB_TOKEN) as integer
 	end if
 
 	'' Expression
-	hMatchExpressionEx( srcexpr, dtype1 )
+	srcexpr = hMatchExpr( dtype1 )
+	if( srcexpr = NULL ) then
+		astDelTree( dstexpr )
+		return FALSE
+	end if
 
 	astTryOvlStringCONV( srcexpr )
 
 	dtype2 = astGetDataType( srcexpr )
-	select case as const dtype2
-	case FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_FIXSTR, _
-		 FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR, _
-		 FB_DATATYPE_STRUCT
-
-	case else
+	if( hIsLRSetType( dtype2 ) = FALSE ) then
 		errReport( FB_ERRMSG_INVALIDDATATYPES )
 		'' error recovery: fake a var
 		astDelTree( srcexpr )
 		srcexpr = CREATEFAKEID( )
-	end select
+	end if
 
 	'' LSET/RSET use the existing width while changing the destination.
 	'' Keep this direct grammar observation before runtime address lowering.
@@ -277,56 +283,41 @@ private function cStrCHR(byval is_wstr as integer, byref source_start as LEX_LOC
 	static as zstring * (OCTAL_DIGITS + 1) o
 	static as zstring * CHR_BUFFER zs
 	static as wstring * CHR_BUFFER ws
-	dim as integer v = any, i = any, cnt = any, isconst = any
+	dim as integer i = any, cnt = 0
+	dim as integer isconst = (is_wstr <> CHR_UNICODE)
 	dim as ASTNODE ptr exprtb(0 to FB_MAXCHRARGS - 1) = any
 	dim as longint argument_ids(0 to FB_MAXCHRARGS - 1)
 	dim as ASTNODE ptr result = any
 
 	hMatchLPRNT( )
 
-	cnt = 0
+	'' A zero code unit must stay in a counted string. If the target
+	'' and host wchar sizes differ, defer non-UTF16 values to the target.
+	const UTF16_UNIT_MAX = &hFFFFLL
+	var cross_wchar = (is_wstr <> FALSE) andalso (sizeof(wstring) <> typeGetSize( env.target.wchar ))
 	do
-		argument_ids(cnt) = hStringArgument(exprtb(cnt), FB_DATATYPE_ULONG)
-		if( exprtb(cnt) = NULL ) then return NULL
-		cnt += 1
-		if( cnt >= FB_MAXCHRARGS ) then
-			exit do
+		dim as ASTNODE ptr expr
+		argument_ids(cnt) = hStringArgument( expr, FB_DATATYPE_ULONG )
+		if( expr = NULL ) then
+			for i = 0 to cnt - 1
+				astDelTree( exprtb(i) )
+			next
+			return NULL
 		end if
+		if( isconst ) then
+			if( (astIsCONST( expr ) = FALSE) orelse astConstEqZero( expr ) ) then
+				isconst = FALSE
+			elseif( cross_wchar ) then
+				var value = astConstGetAsInt64( expr )
+				if( (value < 0) orelse (value > UTF16_UNIT_MAX) ) then isconst = FALSE
+			end if
+		end if
+		exprtb(cnt) = expr
+		cnt += 1
+		if( cnt >= FB_MAXCHRARGS ) then exit do
 	loop while( hMatch( CHAR_COMMA ) )
 
 	hMatchRPRNT( )
-
-	'' If all arguments are constant do the evaluation at compile-time.
-	'' We can do this because we generate internal escape codes which are
-	'' independent of compiler or target's sizeof(wstring) or the locale.
-	isconst = TRUE
-	for i = 0 to cnt-1
-		if( astIsCONST( exprtb(i) ) = FALSE ) then
-			isconst = FALSE
-			exit for
-		end if
-
-		'' when the constant value is 0, we must not handle
-		'' this as a constant string
-		if( astConstEqZero( exprtb(i) ) ) then
-			isconst = FALSE
-			exit for
-		end if
-	next
-
-	if( is_wstr = CHR_UNICODE ) then isconst = FALSE
-	if( isconst and is_wstr ) then
-		if( sizeof( wstring ) <> typeGetSize( env.target.wchar ) ) then
-			const UTF16_UNIT_MAX = &hFFFFLL
-			for i = 0 to cnt-1
-				dim as longint value = astConstGetAsInt64( exprtb(i) )
-				if( (value < 0) orelse (value > UTF16_UNIT_MAX) ) then
-					isconst = FALSE
-					exit for
-				end if
-			next
-		end if
-	end if
 
 	if( isconst ) then
 		'' A narrow string literal stores one byte per codepoint.
@@ -339,11 +330,11 @@ private function cStrCHR(byval is_wstr as integer, byref source_start as LEX_LOC
 		end if
 
 		for i = 0 to cnt-1
-			v = astConstFlushToInt( exprtb(i), FB_DATATYPE_ULONG )
+			var v = culng( astConstFlushToInt( exprtb(i), FB_DATATYPE_ULONG ) )
 			exprtb(i) = NULL
 
 			if( is_wstr = FALSE ) then
-				if( culngint( v ) > ZSTRING_LITERAL_BYTE_MAX ) then
+				if( v > ZSTRING_LITERAL_BYTE_MAX ) then
 					v = ZSTRING_LITERAL_BYTE_MAX
 				end if
 				if( (v < CHAR_SPACE) orelse (v > CHAR_PRINTABLE_MAX) ) then
@@ -379,16 +370,38 @@ private function cStrCHR(byval is_wstr as integer, byref source_start as LEX_LOC
 	return result
 end function
 
+'' ASC on a literal uses a one-based unit index, even beyond an embedded
+'' zero. Keep it as LONGINT until the bounds are known on a 32-bit host.
+private function hWideLiteralAsc( byval text as wstring ptr, byval position as longint ) as longint
+	if( (text = NULL) orelse (position <= 0) ) then return 0
+	var limit = text + len( *text )
+	var unit_bytes = fbGetTargetWcharSize( )
+	while( text < limit )
+		dim as uinteger first_unit, second_unit
+		var ch = hReadWstrChar( text, limit )
+		var units = hTargetWstrUnits( ch, unit_bytes, first_unit, second_unit )
+		if( position = 1 ) then return clngint( first_unit )
+		if( position = units ) then return clngint( second_unit )
+		position -= units
+	wend
+	return 0
+end function
+
 private function cStrASC() as ASTNODE ptr
 	dim as ASTNODE ptr expr1 = any, posexpr = any
 	dim as longint p = any
 
 	hMatchLPRNT( )
-	hMatchExpressionEx( expr1, FB_DATATYPE_STRING )
+	expr1 = hMatchExpr( FB_DATATYPE_STRING )
+	if( expr1 = NULL ) then return NULL
 
 	'' (',' Expression)?
 	if( hMatch( CHAR_COMMA ) ) then
-		hMatchExpressionEx( posexpr, FB_DATATYPE_INTEGER )
+		posexpr = hMatchExpr( FB_DATATYPE_INTEGER )
+		if( posexpr = NULL ) then
+			astDelTree( expr1 )
+			return NULL
+		end if
 	else
 		posexpr = NULL
 	end if
@@ -427,54 +440,39 @@ private function cStrASC() as ASTNODE ptr
 
 		if( p >= 0 ) then
 
-			'' Constant string evaluation stays here because the rtlib ASC()
-			'' entry point receives only a terminated pointer. hUnescape[W]()
-			'' gives us the literal length, including embedded NUL characters.
-
-			dim textlen as integer
-			'' zstring?
-			if( astGetDataType( expr1 ) <> FB_DATATYPE_WCHAR ) then
-				'' remove internal escape format
-				dim as zstring ptr zs = hUnescape( symbGetVarLitText( litsym ), textlen )
-
-				'' use the textlen returned from hUnescape() to check the range on position
-				if( (zs = NULL) orelse (textlen = 0) orelse  (p <= 0) orelse (p > textlen) ) then
-					function = astNewCONSTi( clngint( 0 ), FB_DATATYPE_UINT )
-				else
-					function = astNewCONSTi( clngint( (*zs)[p-1] ), FB_DATATYPE_UINT )
-				end if
-			'' wstring..
+			dim as longint value = 0
+			if( astGetDataType( expr1 ) = FB_DATATYPE_WCHAR ) then
+				value = hWideLiteralAsc( symbGetVarLitTextW( litsym ), p )
 			else
-				'' remove internal escape format
-				dim as wstring ptr ws = hUnescapeW( symbGetVarLitTextW( litsym ), textlen )
-
-				'' use the textlen returned from hUnescapeW() to check the range on position
-				if( (ws = NULL) orelse (textlen = 0) orelse  (p <= 0) orelse (p > textlen) ) then
-					function = astNewCONSTi( clngint( 0 ), FB_DATATYPE_UINT )
-				else
-					function = astNewCONSTi( clngint( (*ws)[p-1] ), FB_DATATYPE_UINT )
+				'' The byte count includes any embedded NUL characters.
+				dim as integer textlen
+				var zs = hUnescape( symbGetVarLitText( litsym ), textlen )
+				if( (zs <> NULL) andalso (p > 0) andalso (p <= textlen) ) then
+					value = (*zs)[p-1]
 				end if
 			end if
+
+			var result = astNewCONSTi( value, FB_DATATYPE_UINT )
 			astDelNode( expr1 )
-			expr1 = NULL
+			return result
 		end if
 	end if
 
-	if( expr1 <> NULL ) then
-		function = rtlStrAsc( expr1, posexpr )
-	end if
+	return rtlStrAsc( expr1, posexpr )
 end function
 
 '' CVI and MKI share the same explicit width syntax. Byte operations
 '' use ASC and CHR, and no 128-bit runtime conversion is available.
 private function hByteConversionType( ) as FB_DATATYPE
 	var bits = cConstIntExpr( cGtInParensOnlyExpr( ) )
+	dim as FB_DATATYPE dtype = any
 	select case bits
 	case sizeof(short) * BITS_PER_BYTE, sizeof(long) * BITS_PER_BYTE, sizeof(longint) * BITS_PER_BYTE
+		dtype = hIntegerTypeFromBitSize( bits, FALSE )
 	case else
-		bits = 0
+		errReport( FB_ERRMSG_INVALIDSIZE, TRUE )
+		dtype = FB_DATATYPE_INTEGER
 	end select
-	var dtype = hIntegerTypeFromBitSize( bits, FALSE )
 	if( hMatch( FB_TK_GT ) = FALSE ) then
 		errReport( FB_ERRMSG_EXPECTEDGT )
 	end if
@@ -509,7 +507,8 @@ function cCVXFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 	dim as ASTNODE ptr expr1 = any
 	dim as LEX_LOCATION semantic_operand_start = lexGetCurrentLocation( )
 	dim as longint semantic_operand_nonphysical = lexGetNonphysicalTokenCount( )
-	hMatchExpressionEx( expr1, FB_DATATYPE_STRING )
+	expr1 = hMatchExpr( FB_DATATYPE_STRING )
+	if( expr1 = NULL ) then return NULL
 	dim as longint semantic_operand
 	if( fbSemanticModelFullEnabled( ) ) then
 		dim as LEX_LOCATION semantic_operand_end = lexGetLastLocation( )
@@ -531,17 +530,16 @@ function cCVXFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 		is_str = TRUE
 	end select
 
-	dim as integer allowconst = TRUE
 
 	'' determine return type (use this to determine function name)
 	dim as FB_DATATYPE functype = any
 	select case as const tk
 	case FB_TK_CVD
 		functype = FB_DATATYPE_DOUBLE
-		allowconst = FALSE
+		litsym = NULL
 	case FB_TK_CVS
 		functype = FB_DATATYPE_SINGLE
-		allowconst = FALSE
+		litsym = NULL
 	case FB_TK_CVI
 		if( dtype <> FB_DATATYPE_INVALID ) then
 			functype = dtype
@@ -558,45 +556,30 @@ function cCVXFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 		functype = FB_DATATYPE_LONGINT
 	end select
 
-	dim as zstring ptr zs = any
-	dim as integer zslen = any
-	if( (allowconst <> FALSE) andalso (litsym <> NULL) ) then
-		'' remove internal escape format
-		zs = hUnescape( symbGetVarLitText( litsym ) )
-		zslen = len( *zs )
-	else
-		zs = NULL
-		zslen = 0
+	dim as ASTNODE ptr funcexpr = NULL
+	var bytes = typeGetSize( functype )
+	'' Only integer conversions can fold. A CV argument is counted binary
+	'' data, so an escaped NUL is a byte even in the middle of the value.
+	if( litsym <> NULL ) then
+		dim as integer zslen
+		var zs = hUnescape( symbGetVarLitText( litsym ), zslen )
+		if( (zs <> NULL) andalso (bytes > 0) andalso _
+		    (bytes <= sizeof(longint)) andalso (zslen >= bytes) ) then
+			funcexpr = astNewCONSTi( hCVIntConst( *zs, bytes ), functype )
+			if( funcexpr <> NULL ) then astDelTree( expr1 )
+		end if
 	end if
 
-	dim as ASTNODE ptr funcexpr = NULL
-	'' string parameter, or CVSHORT/CVI<16> (which can only take strings)
-	if( is_str orelse (functype = FB_DATATYPE_SHORT) ) then
-		if( zslen >= typeGetSize( functype ) ) then
-			select case( functype )
-			case FB_DATATYPE_DOUBLE
-				funcexpr = astNewCONSTf( cvd( *zs ), FB_DATATYPE_DOUBLE )
-			case FB_DATATYPE_SINGLE
-				funcexpr = astNewCONSTf( cvs( *zs ), FB_DATATYPE_SINGLE )
-			case else
-				select case( typeGetSize( functype ) )
-				case sizeof(short)
-					funcexpr = astNewCONSTi( hCVIntConst( zs, sizeof(short) ), FB_DATATYPE_SHORT )
-				case sizeof(long)
-					funcexpr = astNewCONSTi( hCVIntConst( zs, sizeof(long) ), functype )
-				case else
-					funcexpr = astNewCONSTi( hCVIntConst( zs, sizeof(longint) ), functype )
-				end select
-			end select
-			astDelNode( expr1 )
-		else
+	if( funcexpr = NULL ) then
+		'' CVSHORT and CVI<16> accept only a byte string.
+		if( is_str orelse (functype = FB_DATATYPE_SHORT) ) then
 			select case( functype )
 			case FB_DATATYPE_DOUBLE
 				funcexpr = astNewCALL( PROCLOOKUP( CVD ) )
 			case FB_DATATYPE_SINGLE
 				funcexpr = astNewCALL( PROCLOOKUP( CVS ) )
 			case else
-				select case( typeGetSize( functype ) )
+				select case( bytes )
 				case sizeof(short)
 					funcexpr = astNewCALL( PROCLOOKUP( CVSHORT ) )
 				case sizeof(long)
@@ -605,36 +588,29 @@ function cCVXFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 					funcexpr = astNewCALL( PROCLOOKUP( CVLONGINT ) )
 				end select
 			end select
-
-			'' byref expr as string
-			if( astNewARG( funcexpr, expr1 ) = NULL ) then
-				funcexpr = NULL
-			end if
+		else
+			select case( functype )
+			case FB_DATATYPE_DOUBLE
+				funcexpr = astNewCALL( PROCLOOKUP( CVDFROMLONGINT ) )
+			case FB_DATATYPE_SINGLE
+				funcexpr = astNewCALL( PROCLOOKUP( CVSFROML ) )
+			case else
+				if( bytes = sizeof(long) ) then
+					funcexpr = astNewCALL( PROCLOOKUP( CVLFROMS ) )
+				else
+					funcexpr = astNewCALL( PROCLOOKUP( CVLONGINTFROMD ) )
+				end if
+			end select
 		end if
-	else
-		select case( functype )
-		case FB_DATATYPE_DOUBLE
-			funcexpr = astNewCALL( PROCLOOKUP( CVDFROMLONGINT ) )
-		case FB_DATATYPE_SINGLE
-			funcexpr = astNewCALL( PROCLOOKUP( CVSFROML ) )
-		case else
-			if( typeGetSize( functype ) = sizeof(long) ) then
-				funcexpr = astNewCALL( PROCLOOKUP( CVLFROMS ) )
-			else
-				funcexpr = astNewCALL( PROCLOOKUP( CVLONGINTFROMD ) )
-			end if
-		end select
 
-		if( funcexpr <> NULL ) then
-			'' byref expr as numtype
-			if( astNewARG( funcexpr, expr1 ) = NULL ) then
-				funcexpr = NULL
-			end if
+		if( astAddOwnedArg( funcexpr, expr1 ) ) then
+			var callnode = funcexpr
+			funcexpr = astNewCONV( functype, NULL, callnode )
+			if( funcexpr = NULL ) then astDelTree( callnode )
+		else
+			astDelTree( funcexpr )
+			funcexpr = NULL
 		end if
-	end if
-
-	if( funcexpr <> NULL ) then
-		funcexpr = astNewCONV( functype, NULL, funcexpr )
 	end if
 
 	if( funcexpr = NULL ) then
@@ -644,10 +620,10 @@ function cCVXFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 
 	'' Numeric-only CV overloads reinterpret bits without a byte sequence.
 	if( is_str or (functype = FB_DATATYPE_SHORT) ) then
-		fbSemanticModelNativeByteInput(funcexpr, semantic_operand, tk, typeGetSize(functype), _
+		fbSemanticModelNativeByteInput(funcexpr, semantic_operand, tk, bytes, _
 			"unpack", semantic_start, semantic_nonphysical)
 	end if
-	function = funcexpr
+	return funcexpr
 end function
 
 '':::::
@@ -677,7 +653,8 @@ function cMKXFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 	dim as ASTNODE ptr expr1 = any
 	dim as LEX_LOCATION semantic_operand_start = lexGetCurrentLocation( )
 	dim as longint semantic_operand_nonphysical = lexGetNonphysicalTokenCount( )
-	hMatchExpressionEx( expr1, FB_DATATYPE_STRING )
+	expr1 = hMatchExpr( FB_DATATYPE_STRING )
+	if( expr1 = NULL ) then return NULL
 	dim as longint semantic_operand
 	if( fbSemanticModelFullEnabled( ) ) then
 		dim as LEX_LOCATION semantic_operand_end = lexGetLastLocation( )
@@ -690,88 +667,51 @@ function cMKXFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 	dim as ASTNODE ptr funcexpr = NULL
 	dim as integer semantic_width
 
-	#macro doMKX( token )
-		select case as const astGetDataType( expr1 )
-		case FB_DATATYPE_LONGINT, FB_DATATYPE_ULONGINT
-			funcexpr = astNewCONSTstr( str( token( astConstGetAsInt64( expr1 ) ) ) )
-		case FB_DATATYPE_SINGLE, FB_DATATYPE_DOUBLE
-			funcexpr = astNewCONSTstr( str( token( astConstGetAsDouble( expr1 ) ) ) )
-		case FB_DATATYPE_LONG, FB_DATATYPE_ULONG
-			if( 4 = len( integer ) ) then
-				funcexpr = astNewCONSTstr( str( token( astGetValueAsInt( expr1 ) ) ) )
-			else
-				funcexpr = astNewCONSTstr( str( token( astConstGetAsInt64( expr1 ) ) ) )
-			end if
-		case else
-			funcexpr = astNewCONSTstr( str( token( astGetValueAsInt( expr1 ) ) ) )
-		end select
-	#endmacro
-
-'   '' I don't know how to do this properly, the NULLs ruin it.
-'   '' constant? eval at compile-time
-'   if( astIsCONST( expr1 ) ) then
-'       select case as const tk
-'       case FB_TK_MKD
-'           doMKX( mkd )
-'       case FB_TK_MKS
-'           doMKX( mks )
-'       case FB_TK_MKI
-'           doMKX( mki )
-'       case FB_TK_MKL
-'           doMKX( mkl )
-'       case FB_TK_MKSHORT
-'           doMKX( mkshort )
-'       case FB_TK_MKLONGINT
-'           doMKX( mklongint )
-'       end select
-'       astDelNode( expr1 )
-'       expr1 = NULL
-'   end if
-
-	if( expr1 <> NULL ) then
-		select case as const tk
-		case FB_TK_MKD
-			funcexpr = astNewCALL( PROCLOOKUP( MKD ) )
-			semantic_width = sizeof(double)
-		case FB_TK_MKS
-			funcexpr = astNewCALL( PROCLOOKUP( MKS ) )
-			semantic_width = sizeof(single)
-		case FB_TK_MKI
-			if( dtype = FB_DATATYPE_INVALID ) then
-				dtype = env.lang.integerkeyworddtype
-			end if
-
-			semantic_width = typeGetSize(dtype)
-			if( typeGetDtAndPtrOnly( dtype ) = FB_DATATYPE_INTEGER ) then
-				'' fb_MKI() is for INTEGERs, both on 32bit and on 64bit
-				funcexpr = astNewCALL( PROCLOOKUP( MKI ) )
-			else
-				select case( typeGetSizeType( dtype ) )
-				case FB_SIZETYPE_INT16
-					funcexpr = astNewCALL( PROCLOOKUP( MKSHORT ) )
-				case FB_SIZETYPE_INT32
-					funcexpr = astNewCALL( PROCLOOKUP( MKL ) )
-				case FB_SIZETYPE_INT64
-					funcexpr = astNewCALL( PROCLOOKUP( MKLONGINT ) )
-				end select
-			end if
-
-		case FB_TK_MKL
-			funcexpr = astNewCALL( PROCLOOKUP( MKL ) )
-			semantic_width = sizeof(long)
-		case FB_TK_MKSHORT
-			funcexpr = astNewCALL( PROCLOOKUP( MKSHORT ) )
-			semantic_width = sizeof(short)
-		case else
-			assert(tk = FB_TK_MKLONGINT)
-			funcexpr = astNewCALL( PROCLOOKUP( MKLONGINT ) )
-			semantic_width = sizeof(longint)
-		end select
-
-		'' byval expr as {type}
-		if( astNewARG( funcexpr, expr1 ) = NULL ) then
-			funcexpr = NULL
+	'' MK results are byte strings. The runtime builds a counted
+	'' descriptor so leading and embedded zero bytes survive.
+	select case as const tk
+	case FB_TK_MKD
+		funcexpr = astNewCALL( PROCLOOKUP( MKD ) )
+		semantic_width = sizeof(double)
+	case FB_TK_MKS
+		funcexpr = astNewCALL( PROCLOOKUP( MKS ) )
+		semantic_width = sizeof(single)
+	case FB_TK_MKI
+		if( dtype = FB_DATATYPE_INVALID ) then
+			dtype = env.lang.integerkeyworddtype
 		end if
+
+		semantic_width = typeGetSize(dtype)
+		if( typeGetDtAndPtrOnly( dtype ) = FB_DATATYPE_INTEGER ) then
+			'' fb_MKI() is for INTEGERs, both on 32bit and on 64bit
+			funcexpr = astNewCALL( PROCLOOKUP( MKI ) )
+		else
+			select case( typeGetSizeType( dtype ) )
+			case FB_SIZETYPE_INT16
+				funcexpr = astNewCALL( PROCLOOKUP( MKSHORT ) )
+			case FB_SIZETYPE_INT32
+				funcexpr = astNewCALL( PROCLOOKUP( MKL ) )
+			case FB_SIZETYPE_INT64
+				funcexpr = astNewCALL( PROCLOOKUP( MKLONGINT ) )
+			end select
+		end if
+
+	case FB_TK_MKL
+		funcexpr = astNewCALL( PROCLOOKUP( MKL ) )
+		semantic_width = sizeof(long)
+	case FB_TK_MKSHORT
+		funcexpr = astNewCALL( PROCLOOKUP( MKSHORT ) )
+		semantic_width = sizeof(short)
+	case else
+		assert(tk = FB_TK_MKLONGINT)
+		funcexpr = astNewCALL( PROCLOOKUP( MKLONGINT ) )
+		semantic_width = sizeof(longint)
+	end select
+
+	'' byval expr as {type}
+	if( astAddOwnedArg( funcexpr, expr1 ) = FALSE ) then
+		astDelTree( funcexpr )
+		funcexpr = NULL
 	end if
 
 	if( funcexpr = NULL ) then
@@ -781,9 +721,177 @@ function cMKXFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 
 	fbSemanticModelNativeByteInput(funcexpr, semantic_operand, tk, semantic_width, _
 		"pack", semantic_start, semantic_nonphysical)
-	function = funcexpr
+	return funcexpr
 end function
 
+
+'' MID '(' Expression ',' Expression (',' Expression)? ')'
+private function cStrMid( byref intrinsic_start as LEX_LOCATION, byval intrinsic_nonphysical_start as longint ) as ASTNODE ptr
+	dim as ASTNODE ptr expr1 = any, expr2 = any, expr3 = any
+	const MID_REQUIRED = 2
+	const MID_MAX_ARGS = MID_REQUIRED + 1
+	dim as longint mid_arguments(0 to MID_MAX_ARGS - 1)
+	dim as integer mid_argument_count
+
+	lexSkipToken( LEXCHECK_POST_STRING_SUFFIX )
+
+	hMatchLPRNT( )
+	mid_argument_count = MID_REQUIRED
+	mid_arguments(0) = hStringArgument(expr1, FB_DATATYPE_STRING)
+	if( expr1 = NULL ) then return NULL
+	hMatchCOMMA( )
+	mid_arguments(1) = hStringArgument(expr2, FB_DATATYPE_INTEGER)
+	if( expr2 = NULL ) then
+		astDelTree( expr1 )
+		return NULL
+	end if
+	if( hMatch( CHAR_COMMA ) ) then
+		mid_argument_count = MID_MAX_ARGS
+		mid_arguments(MID_REQUIRED) = hStringArgument(expr3, FB_DATATYPE_INTEGER)
+		if( expr3 = NULL ) then
+			astDelTree( expr2 )
+			astDelTree( expr1 )
+			return NULL
+		end if
+	else
+		expr3 = astNewCONSTi( -1 )
+	end if
+	hMatchRPRNT( )
+
+	expr1 = rtlStrMid( expr1, expr2, expr3 )
+	if( expr1 <> NULL ) then
+		fbSemanticModelStringIntrinsic(expr1, "mid", mid_argument_count, _
+			mid_arguments(), FALSE, intrinsic_start, intrinsic_nonphysical_start)
+	end if
+	if( expr1 = NULL ) then
+		errReport( FB_ERRMSG_INVALIDDATATYPES )
+		expr1 = fbSemanticModelRecoveryNode( _
+			astNewCONSTi( 0 ), "replacement-constant", __FUNCTION__, _
+			"parser/intrinsics/parser-quirk-string.bas", __LINE__)
+	end if
+
+	return expr1
+end function
+
+'' INSTR takes an optional start before the text. INSTRREV takes it
+'' after the pattern. Keep each source identity with the matching AST.
+private function cStrSearch _
+	( _
+		byval tk as FB_TOKEN, _
+		byref first as LEX_LOCATION, _
+		byval nonphysical_start as longint _
+	) as ASTNODE ptr
+
+	dim as ASTNODE ptr text, pattern, start_at, result
+	dim as longint text_id, pattern_id, start_id
+	var reverse_search = (tk = FB_TK_INSTRREV)
+	lexSkipToken( LEXCHECK_POST_SUFFIX )
+	hMatchLPRNT( )
+
+	text_id = hStringArgument( text, iif( reverse_search, FB_DATATYPE_STRING, FB_DATATYPE_INTEGER ) )
+	if( text = NULL ) then return NULL
+	hMatchCOMMA( )
+	var is_any = hMatch( FB_TK_ANY, LEXCHECK_POST_SUFFIX )
+	pattern_id = hStringArgument( pattern, FB_DATATYPE_STRING )
+	if( pattern = NULL ) then
+		astDelTree( text )
+		return NULL
+	end if
+
+	if( reverse_search ) then
+		if( hMatch( CHAR_COMMA ) ) then
+			start_id = hStringArgument( start_at, FB_DATATYPE_INTEGER )
+		else
+			start_at = astNewCONSTi( -1 )
+		end if
+	elseif( (is_any = FALSE) andalso hMatch( CHAR_COMMA ) ) then
+		start_at = text
+		start_id = text_id
+		text = pattern
+		text_id = pattern_id
+		is_any = hMatch( FB_TK_ANY, LEXCHECK_POST_SUFFIX )
+		pattern_id = hStringArgument( pattern, FB_DATATYPE_STRING )
+	else
+		start_at = astNewCONSTi( 1 )
+	end if
+	if( (start_at = NULL) orelse (pattern = NULL) ) then
+		astDelTree( start_at )
+		astDelTree( text )
+		astDelTree( pattern )
+		return NULL
+	end if
+	hMatchRPRNT( )
+
+	if( reverse_search ) then
+		result = rtlStrInstrRev( start_at, text, pattern, is_any )
+	else
+		result = rtlStrInstr( start_at, text, pattern, is_any )
+	end if
+	if( result = NULL ) then
+		errReport( FB_ERRMSG_INVALIDDATATYPES )
+		return fbSemanticModelRecoveryNode( _
+			astNewCONSTi( 0 ), "replacement-constant", __FUNCTION__, _
+			"parser/intrinsics/parser-quirk-string.bas", __LINE__)
+	end if
+	fbSemanticModelStringSearch( result, iif( reverse_search, "instrrev", "instr" ), _
+		text_id, pattern_id, start_id, is_any, first, nonphysical_start )
+	return result
+end function
+
+'' (L|R)TRIM '(' Expression{str} (',' "ANY"? Expression{str})? ')'
+private function cStrTrim _
+	( _
+		byval tk as FB_TOKEN, _
+		byref first as LEX_LOCATION, _
+		byval nonphysical_start as longint _
+	) as ASTNODE ptr
+
+	const MAX_ARGS = 2
+	dim as longint arguments(0 to MAX_ARGS - 1)
+	dim as integer count = 1, is_any = FALSE
+	dim as ASTNODE ptr text, pattern, result
+	dim as string kind
+
+	lexSkipToken( LEXCHECK_POST_STRING_SUFFIX )
+	hMatchLPRNT( )
+	arguments(0) = hStringArgument( text, FB_DATATYPE_STRING )
+	if( text = NULL ) then return NULL
+	if( hMatch( CHAR_COMMA ) ) then
+		is_any = hMatch( FB_TK_ANY, LEXCHECK_POST_SUFFIX )
+		arguments(1) = hStringArgument( pattern, FB_DATATYPE_STRING )
+		if( pattern = NULL ) then
+			astDelTree( text )
+			return NULL
+		end if
+		count = MAX_ARGS
+	end if
+	hMatchRPRNT( )
+
+	select case tk
+	case FB_TK_TRIM
+		kind = "trim"
+		result = rtlStrTrim( text, pattern, is_any )
+	case FB_TK_LTRIM
+		kind = "ltrim"
+		result = rtlStrLTrim( text, pattern, is_any )
+	case FB_TK_RTRIM
+		kind = "rtrim"
+		result = rtlStrRTrim( text, pattern, is_any )
+	case else
+		astDelTree( text )
+		astDelTree( pattern )
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end select
+	if( result = NULL ) then
+		errReport( FB_ERRMSG_INVALIDDATATYPES )
+		result = fbSemanticModelRecoveryNode( _
+			astNewCONSTi( 0 ), "replacement-constant", __FUNCTION__, _
+			"parser/intrinsics/parser-quirk-string.bas", __LINE__)
+	end if
+	fbSemanticModelStringIntrinsic( result, kind, count, arguments(), is_any, first, nonphysical_start )
+	return result
+end function
 
 '':::::
 '' cStringFunct =   W|STR$ '(' Expression{bool|int|float|double} ')'
@@ -795,28 +903,22 @@ end function
 ''              |   LCASE|UCASE '(' Expression{str} [, Expression{integer}] ')'
 ''
 function cStringFunct(byval tk as FB_TOKEN) as ASTNODE ptr
-	dim as ASTNODE ptr expr1 = any, expr2 = any, expr3 = any
-	dim as integer is_any = any, is_wstr = any
+	dim as ASTNODE ptr expr1 = any, expr2 = any
+	dim as integer is_wstr = any
 	dim as LEX_LOCATION intrinsic_start = lexGetCurrentLocation( )
 	dim as longint intrinsic_nonphysical_start = lexGetNonphysicalTokenCount( )
-	dim as longint trim_arguments(0 to 1)
-	dim as integer trim_argument_count
-	dim as LEX_LOCATION trim_argument_starts(0 to 1), trim_argument_ends(0 to 1)
-	dim as longint trim_argument_nonphysical_starts(0 to 1), trim_argument_nonphysical_ends(0 to 1)
-	const MID_REQUIRED = 2
-	const MID_MAX_ARGS = MID_REQUIRED + 1
-	dim as longint mid_arguments(0 to MID_MAX_ARGS - 1)
-	dim as integer mid_argument_count
-
-	function = NULL
-
 	select case tk
 	case FB_TK_USTRING
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
 		hMatchLPRNT( )
-		hMatchExpressionEx( expr1, FB_DATATYPE_STRING )
+		expr1 = hMatchExpr( FB_DATATYPE_STRING )
+		if( expr1 = NULL ) then return NULL
 		if( hMatch( CHAR_COMMA ) ) then
-			hMatchExpressionEx( expr2, FB_DATATYPE_INTEGER )
+			expr2 = hMatchExpr( FB_DATATYPE_INTEGER )
+			if( expr2 = NULL ) then
+				astDelTree( expr1 )
+				return NULL
+			end if
 			if( astGetDataType( expr2 ) <> FB_DATATYPE_USTRING and _
 			    typeGetClass( astGetDataType( expr2 ) ) = FB_DATACLASS_STRING ) then
 				expr2 = rtlToUstr( expr2 )
@@ -828,11 +930,11 @@ function cStringFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 		end if
 		hMatchRPRNT( )
 		if( expr1 = NULL ) then errReport( FB_ERRMSG_INVALIDDATATYPES )
-		function = expr1
+		return expr1
 
 	case FB_TK_UCHR
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
-		function = cStrCHR( CHR_UNICODE, intrinsic_start, intrinsic_nonphysical_start )
+		return cStrCHR( CHR_UNICODE, intrinsic_start, intrinsic_nonphysical_start )
 
 	'' W|STR '(' Expression{bool|int|float|double|wstring} ')'
 	case FB_TK_STR, FB_TK_WSTR
@@ -840,15 +942,9 @@ function cStringFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 		lexSkipToken( iif( is_wstr, LEXCHECK_POST_SUFFIX, LEXCHECK_POST_STRING_SUFFIX ) )
 
 		hMatchLPRNT( )
-		dim as LEX_LOCATION format_argument_start = lexGetCurrentLocation( )
-		dim as longint format_argument_nonphysical_start = lexGetNonphysicalTokenCount( )
-		hMatchExpressionEx( expr1, FB_DATATYPE_INTEGER )
 		dim as longint format_arguments(0 to 0)
-		'' rtlToStr/rtlToWstr may consume this AST while folding a constant.
-		'' Keep its immutable parser identity before lowering the formatter.
-		format_arguments(0) = fbSemanticModelOriginalExpression _
-			(expr1, format_argument_start, format_argument_nonphysical_start, _
-			 lexGetLastLocation( ), lexGetNonphysicalTokenCount( ))
+		format_arguments(0) = hStringArgument( expr1, FB_DATATYPE_INTEGER )
+		if( expr1 = NULL ) then return NULL
 		hMatchRPRNT( )
 
 		if( is_wstr = FALSE ) then
@@ -865,52 +961,25 @@ function cStringFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 
 		dim as string format_kind = iif(is_wstr, "wstr", iif(fbLangIsSet(FB_LANG_QB), "str-qb", "str"))
 		fbSemanticModelStringIntrinsic(expr1, format_kind, 1, format_arguments(), FALSE, intrinsic_start, intrinsic_nonphysical_start)
-		function = expr1
+		return expr1
 
-	'' MID '(' Expression ',' Expression (',' Expression)? ')'
 	case FB_TK_MID
-		lexSkipToken( LEXCHECK_POST_STRING_SUFFIX )
-
-		hMatchLPRNT( )
-		mid_argument_count = MID_REQUIRED
-		mid_arguments(0) = hStringArgument(expr1, FB_DATATYPE_STRING)
-		if( expr1 = NULL ) then exit function
-		hMatchCOMMA( )
-		mid_arguments(1) = hStringArgument(expr2, FB_DATATYPE_INTEGER)
-		if( expr2 = NULL ) then exit function
-		if( hMatch( CHAR_COMMA ) ) then
-			mid_argument_count = MID_MAX_ARGS
-			mid_arguments(MID_REQUIRED) = hStringArgument(expr3, FB_DATATYPE_INTEGER)
-			if( expr3 = NULL ) then exit function
-		else
-			expr3 = astNewCONSTi( -1 )
-		end if
-		hMatchRPRNT( )
-
-		expr1 = rtlStrMid( expr1, expr2, expr3 )
-		if( expr1 <> NULL ) then
-			fbSemanticModelStringIntrinsic(expr1, "mid", mid_argument_count, _
-				mid_arguments(), FALSE, intrinsic_start, intrinsic_nonphysical_start)
-		end if
-		if( expr1 = NULL ) then
-			errReport( FB_ERRMSG_INVALIDDATATYPES )
-			expr1 = fbSemanticModelRecoveryNode( _
-				astNewCONSTi( 0 ), "replacement-constant", __FUNCTION__, _
-				"parser/intrinsics/parser-quirk-string.bas", __LINE__)
-		end if
-
-		function = expr1
+		return cStrMid( intrinsic_start, intrinsic_nonphysical_start )
 
 	'' W|STRING '(' Expression ',' Expression{int|str} ')'
 	case FB_TK_STRING, FB_TK_WSTRING
 		is_wstr = (tk = FB_TK_WSTRING)
 		lexSkipToken( iif( is_wstr, LEXCHECK_POST_SUFFIX, LEXCHECK_POST_STRING_SUFFIX ) )
 
-
 		hMatchLPRNT( )
-		hMatchExpressionEx( expr1, FB_DATATYPE_INTEGER )
+		expr1 = hMatchExpr( FB_DATATYPE_INTEGER )
+		if( expr1 = NULL ) then return NULL
 		hMatchCOMMA( )
-		hMatchExpressionEx( expr2, FB_DATATYPE_INTEGER )
+		expr2 = hMatchExpr( FB_DATATYPE_INTEGER )
+		if( expr2 = NULL ) then
+			astDelTree( expr1 )
+			return NULL
+		end if
 		hMatchRPRNT( )
 
 		if( is_wstr = FALSE ) then
@@ -925,164 +994,53 @@ function cStringFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 				"parser/intrinsics/parser-quirk-string.bas", __LINE__)
 		end if
 
-		function = expr1
+		return expr1
 
 	'' W|CHR '(' Expression (',' Expression )* ')'
 	case FB_TK_CHR, FB_TK_WCHR
 		is_wstr = (tk = FB_TK_WCHR)
 		lexSkipToken( iif( is_wstr, LEXCHECK_POST_SUFFIX, LEXCHECK_POST_STRING_SUFFIX ) )
 
-		function = cStrCHR(is_wstr, intrinsic_start, intrinsic_nonphysical_start)
+		return cStrCHR(is_wstr, intrinsic_start, intrinsic_nonphysical_start)
 
 	'' ASC '(' Expression (',' Expression)? ')'
 	case FB_TK_ASC
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
 
-		function = cStrASC()
+		return cStrASC()
 
-	case FB_TK_INSTR
-		lexSkipToken( LEXCHECK_POST_SUFFIX )
+	case FB_TK_INSTR, FB_TK_INSTRREV
+		return cStrSearch( tk, intrinsic_start, intrinsic_nonphysical_start )
 
-		hMatchLPRNT( )
-		dim as longint search_first = hStringArgument(expr1, FB_DATATYPE_INTEGER)
-		hMatchCOMMA( )
-		is_any = hMatch( FB_TK_ANY, LEXCHECK_POST_SUFFIX )
-		dim as longint search_second = hStringArgument(expr2, FB_DATATYPE_STRING)
-		dim as longint search_third, search_haystack, search_pattern, search_start
-		expr3 = NULL
-		if( is_any = FALSE ) then
-			if( hMatch( CHAR_COMMA ) ) then
-				is_any = hMatch( FB_TK_ANY, LEXCHECK_POST_SUFFIX )
-				search_third = hStringArgument(expr3, FB_DATATYPE_STRING)
-			end if
-		end if
-		if( expr3 = NULL ) then
-			search_haystack = search_first
-			search_pattern = search_second
-			expr3 = expr2
-			expr2 = expr1
-			expr1 = astNewCONSTi( 1 )
-		else
-			search_haystack = search_second
-			search_pattern = search_third
-			search_start = search_first
-		end if
-		hMatchRPRNT( )
-
-		expr1 = rtlStrInstr( expr1, expr2, expr3, is_any )
-		if( expr1 = NULL ) then
-			errReport( FB_ERRMSG_INVALIDDATATYPES )
-			expr1 = fbSemanticModelRecoveryNode( _
-				astNewCONSTi( 0 ), "replacement-constant", __FUNCTION__, _
-				"parser/intrinsics/parser-quirk-string.bas", __LINE__)
-		else
-			fbSemanticModelStringSearch(expr1, "instr", search_haystack, search_pattern, _
-				search_start, is_any, intrinsic_start, intrinsic_nonphysical_start)
-		end if
-
-		function = expr1
-
-	case FB_TK_INSTRREV
-		lexSkipToken( LEXCHECK_POST_SUFFIX )
-
-		hMatchLPRNT( )
-		dim as longint reverse_haystack = hStringArgument(expr1, FB_DATATYPE_STRING)
-		hMatchCOMMA( )
-		is_any = hMatch( FB_TK_ANY, LEXCHECK_POST_SUFFIX )
-		dim as longint reverse_pattern = hStringArgument(expr2, FB_DATATYPE_STRING)
-		dim as longint reverse_start
-		if( hMatch( CHAR_COMMA ) ) then
-			reverse_start = hStringArgument(expr3, FB_DATATYPE_INTEGER)
-		else
-			expr3 = astNewCONSTi( -1 )
-		end if
-		hMatchRPRNT( )
-
-		expr1 = rtlStrInstrRev( expr3, expr1, expr2, is_any )
-		if( expr1 = NULL ) then
-			errReport( FB_ERRMSG_INVALIDDATATYPES )
-			expr1 = fbSemanticModelRecoveryNode( _
-				astNewCONSTi( 0 ), "replacement-constant", __FUNCTION__, _
-				"parser/intrinsics/parser-quirk-string.bas", __LINE__)
-		else
-			fbSemanticModelStringSearch(expr1, "instrrev", reverse_haystack, reverse_pattern, _
-				reverse_start, is_any, intrinsic_start, intrinsic_nonphysical_start)
-		end if
-
-		function = expr1
-
-	case FB_TK_TRIM, FB_TK_LTRIM, FB_TK_RTRIM
-		lexSkipToken( LEXCHECK_POST_STRING_SUFFIX )
-
-		hMatchLPRNT( )
-		trim_argument_starts(0) = lexGetCurrentLocation( )
-		trim_argument_nonphysical_starts(0) = lexGetNonphysicalTokenCount( )
-		hMatchExpressionEx( expr1, FB_DATATYPE_STRING )
-		trim_argument_ends(0) = lexGetLastLocation( )
-		trim_argument_nonphysical_ends(0) = lexGetNonphysicalTokenCount( )
-		if( hMatch( CHAR_COMMA ) ) then
-			is_any = hMatch( FB_TK_ANY, LEXCHECK_POST_SUFFIX )
-			trim_argument_starts(1) = lexGetCurrentLocation( )
-			trim_argument_nonphysical_starts(1) = lexGetNonphysicalTokenCount( )
-			hMatchExpressionEx( expr2, FB_DATATYPE_STRING )
-			trim_argument_ends(1) = lexGetLastLocation( )
-			trim_argument_nonphysical_ends(1) = lexGetNonphysicalTokenCount( )
-		else
-			is_any = FALSE
-			expr2 = NULL
-		end if
-		hMatchRPRNT( )
-		trim_arguments(0) = fbSemanticModelOriginalExpression _
-			(expr1, trim_argument_starts(0), trim_argument_nonphysical_starts(0), _
-			 trim_argument_ends(0), trim_argument_nonphysical_ends(0))
-		trim_argument_count = 1
-		if( expr2 <> NULL ) then
-			trim_arguments(1) = fbSemanticModelOriginalExpression _
-				(expr2, trim_argument_starts(1), trim_argument_nonphysical_starts(1), _
-				 trim_argument_ends(1), trim_argument_nonphysical_ends(1))
-			trim_argument_count = 2
-		end if
-
-		select case (tk)
-		case FB_TK_TRIM
-			expr1 = rtlStrTrim( expr1, expr2, is_any )
-		case FB_TK_LTRIM
-			expr1 = rtlStrLTrim( expr1, expr2, is_any )
-		case FB_TK_RTRIM
-			expr1 = rtlStrRTrim( expr1, expr2, is_any )
-		end select
-
-		if( expr1 = NULL ) then
-			errReport( FB_ERRMSG_INVALIDDATATYPES )
-			expr1 = fbSemanticModelRecoveryNode( _
-				astNewCONSTi( 0 ), "replacement-constant", __FUNCTION__, _
-				"parser/intrinsics/parser-quirk-string.bas", __LINE__)
-		end if
-		dim as string intrinsic_kind = iif(tk = FB_TK_TRIM, "trim", iif(tk = FB_TK_LTRIM, "ltrim", "rtrim"))
-		fbSemanticModelStringIntrinsic(expr1, intrinsic_kind, trim_argument_count, trim_arguments(), is_any, intrinsic_start, intrinsic_nonphysical_start)
-
-		function = expr1
+	case FB_TK_TRIM to FB_TK_LTRIM
+		return cStrTrim( tk, intrinsic_start, intrinsic_nonphysical_start )
 
 	'' LCASE|UCASE '(' Expression{string} [, Expression{integer}] ')'
 	case FB_TK_LCASE, FB_TK_UCASE
 		lexSkipToken( LEXCHECK_POST_STRING_SUFFIX )
 
 		hMatchLPRNT( )
-		hMatchExpressionEx( expr1, FB_DATATYPE_STRING )
+		expr1 = hMatchExpr( FB_DATATYPE_STRING )
+		if( expr1 = NULL ) then return NULL
 
 		'' Mode parameter given?
 		if( hMatch( CHAR_COMMA ) ) then
-			hMatchExpressionEx( expr2, FB_DATATYPE_INTEGER )
+			expr2 = hMatchExpr( FB_DATATYPE_INTEGER )
+			if( expr2 = NULL ) then
+				astDelTree( expr1 )
+				return NULL
+			end if
 		else
 			expr2 = NULL  '' Let rtlStrCase() use the default value
 		end if
 
 		hMatchRPRNT( )
 
-		function = rtlStrCase( expr1, expr2, (tk = FB_TK_LCASE) )
+		return rtlStrCase( expr1, expr2, (tk = FB_TK_LCASE) )
 
+	case else
+		return NULL
 	end select
-
 end function
 
 '' end of parser/intrinsics/parser-quirk-string.bas

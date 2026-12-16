@@ -47,24 +47,6 @@ declare sub         rtlSystemModInit    ( )
 declare sub         rtlGosubModInit     ( )
 declare sub         rtlOOPModInit       ( )
 
-declare sub         rtlArrayModEnd      ( )
-declare sub         rtlConsoleModEnd    ( )
-declare sub         rtlDataModEnd       ( )
-declare sub         rtlErrorModEnd      ( )
-declare sub         rtlFileModEnd       ( )
-declare sub         rtlGfxModEnd        ( )
-declare sub         rtlMacroModEnd      ( )
-declare sub         rtlMathModEnd       ( )
-declare sub         rtlMemModEnd        ( )
-declare sub         rtlPrintModEnd      ( )
-declare sub         rtlProfileModEnd    ( )
-declare sub         rtlSfxModEnd        ( )
-declare sub         rtlStringModEnd     ( )
-declare sub         rtlSystemModEnd     ( )
-declare sub         rtlGosubModEnd      ( )
-declare sub         rtlOOPModEnd        ( )
-
-
 type RTLCTX
 	arglist     as TLIST
 end type
@@ -103,23 +85,8 @@ end sub
 '':::::
 sub rtlEnd
 
-	rtlOOPModEnd( )
-	rtlGosubModEnd( )
-	rtlSystemModEnd( )
-	rtlStringModEnd( )
-	rtlProfileModEnd( )
-	rtlPrintModEnd( )
-	rtlSfxModEnd( )
-	rtlMemModEnd( )
-	rtlMathModEnd( )
-	rtlMacroModEnd( )
-	rtlGfxModEnd( )
-	rtlFileModEnd( )
-	rtlErrorModEnd( )
-	rtlDataModEnd( )
-	rtlConsoleModEnd( )
-	rtlArrayModEnd( )
-
+	'' symbEnd() releases the procedures and macros registered by the
+	'' RTL modules. Only the argument list and lookup cache belong here.
 	listEnd( @ctx.arglist )
 
 	'' reset the table as the pointers will change if
@@ -174,7 +141,7 @@ private function hIntrinsicCallback _
 				hDiscardIntrinsic( inner_proc )
 				return NULL
 			end if
-			symbMakeParamOptional( inner_proc, param, hIntrinsicDefault( def.paramTb(i) ) )
+			symbMakeParamOptional( param, hIntrinsicDefault( def.paramTb(i) ) )
 		end with
 	next
 
@@ -213,7 +180,7 @@ private function hIntrinsicParams _
 		dim as FBSYMBOL ptr param = symbAddProcParam( proc, NULL, dtype, subtype, _
 			iif( mode = FB_PARAMMODE_BYDESC, -1, 0 ), mode, 0, 0 )
 		if( param = NULL ) then return FALSE
-		symbMakeParamOptional( proc, param, optval )
+		symbMakeParamOptional( param, optval )
 		slot += 1
 	wend
 	return TRUE

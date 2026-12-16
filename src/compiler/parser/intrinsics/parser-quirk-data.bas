@@ -150,7 +150,8 @@ function cDataStmt  _
 			do
 				dim as LEX_LOCATION semantic_first = lexGetCurrentLocation( )
 				dim as longint semantic_nonphysical = lexGetNonphysicalTokenCount( )
-				hMatchExpressionEx( expr, FB_DATATYPE_INTEGER )
+				expr = hMatchExpr( FB_DATATYPE_INTEGER )
+				if( expr = NULL ) then return FALSE
 
 				'' not a constant?
 				dim as integer isconst = astIsCONST( expr )
@@ -257,9 +258,9 @@ function cDataStmt  _
 		astDelNode( tree )
 
 		return TRUE
-
+	case else
+		return FALSE
 	end select
-	return FALSE
 
 end function
 

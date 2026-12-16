@@ -22,6 +22,11 @@
 
 #assert PP_REDEFINE_OBJECT = 42
 
+'' Empty parentheses are part of the signature even without arguments.
+#define PP_REDEFINE_EMPTY() 42
+#define PP_REDEFINE_EMPTY() 42
+#assert PP_REDEFINE_EMPTY() = 42
+
 '' Parameterized definitions should receive the same treatment.
 #define PP_REDEFINE_FUNCTION(value) ((value) + 1)
 #define PP_REDEFINE_FUNCTION(value) ((value) + 1)

@@ -23,7 +23,7 @@ def coff(bits, info=INFO):
     return header + section + info
 
 
-def elf(bits, shorten_names=False, abi=0):
+def elf(bits, shorten_names=False, abi=0, names_type=3, info_type=1):
     # The reserved null section precedes .shstrtab and the FBC section.
     wide = bits == 64
     word = 'Q' if wide else 'I'
@@ -39,8 +39,8 @@ def elf(bits, shorten_names=False, abi=0):
                     name, kind, 0, 0, pos, size, 0, 0, 1, 0)
 
     return (header + bytes(section_size) +
-            section(1, 3, offset, len(strings) - int(shorten_names)) +
-            section(strings.index(b'.fbctinf'), 1, offset + len(strings), len(INFO)) +
+            section(1, names_type, offset, len(strings) - int(shorten_names)) +
+            section(strings.index(b'.fbctinf'), info_type, offset + len(strings), len(INFO)) +
             strings + INFO)
 
 
@@ -58,6 +58,13 @@ def macho(bits, short_command=False):
     section = pack('<16s16x' + word * 2 + 'I', b'fbctinf', 0, len(INFO),
                    len(header) + command_size)
     return header + segment + section.ljust(command_size - len(segment), b'\0') + INFO
+
+
+def hunk():
+    # HUNK_UNIT, HUNK_NAME and HUNK_DATA store counts in big-endian longwords.
+    data = INFO.ljust((len(INFO) + 3) // 4 * 4, b'\0')
+    return (pack('>4I', 999, 0, 1000, 2) + b'.fbctinf' +
+            pack('>2I', 1002, len(data) // 4) + data + pack('>I', 1010))
 
 
 def archive(obj, extra=0):
@@ -95,6 +102,13 @@ def main():
             if result.stdout.splitlines() != expected:
                 raise AssertionError((target, suffix, len(data), expected, result.stdout))
 
+        # Native Amiga libraries concatenate units. Cross tools also use ar.
+        unit = hunk()
+        check('hunk', unit, True)
+        check('hunk', unit + unit, True, '.a')
+        check('hunk', archive(unit), True, '.a')
+        check('hunk', unit[:-1], False, '.a')
+
         for bits in (32, 64):
             for name, writer in [('coff', coff), ('elf', elf), ('mach', macho)]:
                 target = name + str(bits)
@@ -103,8 +117,21 @@ def main():
                 check(target, data[:-1], False)
                 check(target, archive(data), True, '.a')
                 check(target, archive(data, extra=2), False, '.a')
+            # A size field has decimal digits followed by spaces. Check
+            # a special member so accepting a bad header exposes a later one.
+            library = archive(coff(bits))
+            size = b'5         '
+            assert library.count(size) == 1
+            for invalid in (b'5 6       ', b'5-        ', b'9999999999'):
+                check(f'coff{bits}', library.replace(size, invalid), False, '.a')
+            check(f'coff{bits}', library.replace(b'`\n', b'!\n', 1), False, '.a')
+            check(f'coff{bits}', coff(bits, b'-l\0fixture'), False)
+            check(f'coff{bits}', coff(bits, b'-l\0'), False)
+            check(f'coff{bits}', coff(bits, b'\x10\x01\x08fixture'), False)
             check(f'elf{bits}', elf(bits, abi=3), True)
             check(f'elf{bits}', elf(bits, shorten_names=True), False)
+            check(f'elf{bits}', elf(bits, names_type=1), False)  # not SHT_STRTAB
+            check(f'elf{bits}', elf(bits, info_type=8), False)  # SHT_NOBITS
             check(f'mach{bits}', macho(bits, short_command=True), False)
             check(f'coff{bits}', coff(bits, b'\x10\x01\x08fixture\0\0\0'), True)
     print('OBJINFO_SECTIONS_PASS')

@@ -71,6 +71,7 @@ function astNewDEREF _
 		if( ofs = 0 ) then
 			'' skip any casting if they won't do any conversion
 			dim as ASTNODE ptr t = astSkipNoConvCAST( l )
+			if( t = NULL ) then return NULL
 
 			'' convert *@ to nothing
 			dim as integer delchild = any
@@ -87,8 +88,9 @@ function astNewDEREF _
 				'' Direct address bases are handled here. Pointer-indexing bases
 				'' are handled through hRemoveRedundantPtrCheckFromIndex() below.
 
-				if( (t->l->class = AST_NODECLASS_ADDROF) or _
-					(t->l->class = AST_NODECLASS_OFFSET and t->l->ofs.ofs = 0) ) then
+				if( (t->l <> NULL) andalso _
+				    ((t->l->class = AST_NODECLASS_ADDROF) orelse _
+				     ((t->l->class = AST_NODECLASS_OFFSET) andalso (t->l->ofs.ofs = 0))) ) then
 
 					'' delete the null ptr check func call
 					astDelTree( t->r )
@@ -129,10 +131,6 @@ function astNewDEREF _
 			end if
 		end if
 
-		if( astIsCONST( l ) ) then
-			ofs += astConstFlushToInt( l )
-			l = NULL
-		end if
 	end if
 
 	'' alloc new node
@@ -140,6 +138,17 @@ function astNewDEREF _
 
 	n->l = l    '' Can be NULL e.g. if it was a constant
 	n->ptr.ofs = ofs
+
+	'' A literal pointer can share the displacement field only when
+	'' their sum fits. Keep the original operand on overflow.
+	if( (l <> NULL) andalso astIsCONST( l ) ) then
+		var delta = astConstGetAsInt64( l )
+		if( typeGetSize( FB_DATATYPE_INTEGER ) = typeGetSize( FB_DATATYPE_LONG ) ) then delta = clng( delta )
+		if( astIncOffset( n, delta ) ) then
+			astDelNode( l )
+			n->l = NULL
+		end if
+	end if
 
 	return n
 end function

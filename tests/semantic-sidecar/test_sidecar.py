@@ -1545,7 +1545,8 @@ End Function
         # LEX_MAXBUFFCHARS counts host WSTRING units. A supplementary
         # character may need two even when only one slot is still free.
         capacity = 8192
-        encodings = (("utf-8", codecs.BOM_UTF8), ("utf-32-le", codecs.BOM_UTF32_LE),
+        encodings = (("utf-8", codecs.BOM_UTF8), ("utf-16-le", codecs.BOM_UTF16_LE),
+                     ("utf-16-be", codecs.BOM_UTF16_BE), ("utf-32-le", codecs.BOM_UTF32_LE),
                      ("utf-32-be", codecs.BOM_UTF32_BE))
         declaration = '\nconst greeting = "'
         checks = """\U0001f600"
@@ -1564,6 +1565,56 @@ print greeting
                     padding = "'".ljust(offset - len(declaration))
                     source.write_bytes(bom + (padding + declaration + checks).encode(encoding))
                     self.invoke([source], mode="off")
+
+    def test_wide_source_rejects_invalid_scalars_without_losing_delimiters(self) -> None:
+        # A leading UTF-16 surrogate can straddle a refill. Only a valid
+        # trail belongs to it. A quote or a newline must still be lexed.
+        capacity = 8192
+        for encoding, bom in (("utf-16-le", codecs.BOM_UTF16_LE), ("utf-16-be", codecs.BOM_UTF16_BE),
+                              ("utf-32-le", codecs.BOM_UTF32_LE), ("utf-32-be", codecs.BOM_UTF32_BE)):
+            width = len("a".encode(encoding))
+            order = "little" if encoding.endswith("le") else "big"
+            invalid = (0xd800, 0xdfff) if width == 2 else (0xd800, 0xdfff, 0x110000, 0xffffffff)
+            source = self.working / (encoding + ".bas")
+            for value in invalid:
+                with self.subTest(encoding=encoding, value=hex(value)):
+                    bad = value.to_bytes(width, order)
+                    first = '\nconst text = "'
+                    prefix = "'".ljust(capacity - len(first) - 1) + first
+                    checks = ('" : const after_text = 17\n'
+                              '#assert after_text = 17\n'
+                              '#assert len(text) = 1\n'
+                              '#if sizeof(wstring) > 1\n'
+                              '    #assert asc(text) = &hFFFD\n'
+                              '#endif\n')
+                    source.write_bytes(bom + prefix.encode(encoding) + bad + checks.encode(encoding))
+                    result, _ = self.invoke([source], mode="off", extra=("-w", "all"))
+                    self.assertEqual(result.stdout + result.stderr, "")
+
+                    source.write_bytes(bom + "'".encode(encoding) + bad +
+                                       "\nconst seen = 1\n#assert seen = 1\n".encode(encoding))
+                    self.invoke([source], mode="off")
+
+    def test_bom_utf8_recovery_keeps_the_next_token(self) -> None:
+        # A truncated sequence used to absorb the closing quote, while
+        # an overlong encoding of zero could end the source prematurely.
+        source = self.working / "broken-utf8.bas"
+        for raw in (b"\xe2\x82", b"\xe0\x80\x80", b"\xed\xa0\x80",
+                    b"\xf4\x90\x80\x80", b"\xf8\x80\x80\x80\x84", b"\xff"):
+            with self.subTest(raw=raw):
+                source.write_bytes(codecs.BOM_UTF8 + b'const text = "' + raw +
+                                   b'" : const after_text = 17\n'
+                                   b'#assert after_text = 17\n'
+                                   b'#if sizeof(wstring) > 1\n'
+                                   b'    #assert asc(text) = &hFFFD\n'
+                                   b'#endif\n')
+                result, _ = self.invoke([source], mode="off", extra=("-w", "all"))
+                self.assertEqual(result.stdout + result.stderr, "")
+
+        # A newline after a partial character still terminates a comment.
+        source.write_bytes(codecs.BOM_UTF8 + b"'\xf0\x9f\nconst next_line = 42\n"
+                           b"#assert next_line = 42\n")
+        self.invoke([source], mode="off")
 
     def test_unicode_encodings_utf16_columns_and_long_lines(self) -> None:
         text = "dim value as long = 1\nprint len(\"😀\") + value\nprint " + " " * 1500 + "value + 2\n"
@@ -2478,6 +2529,49 @@ End Sub
         from virtual_call_inputs import check_rejection
         check_rejection(self)
 
+    def test_preprocessor_epoch_range_and_whitespace(self) -> None:
+        source = self.source('#print __DATE_ISO__\n#print __TIME__\n')
+        for setting, expected in (
+            (' 0 ', '1970-01-01 00:00:00'),
+            ('00000000000946684800', '2000-01-01 00:00:00'),
+            ('253402300799', '9999-12-31 23:59:59'),
+        ):
+            with self.subTest(setting=setting):
+                result, _ = self.invoke([source], environment={'SOURCE_DATE_EPOCH': setting})
+                self.assertEqual(result.stdout.split(), expected.split())
+        for setting in ('  ', '-1', '1 2', '1x', '253402300800', '18446744073709551616', '9' * 100):
+            with self.subTest(setting=setting):
+                result, _ = self.invoke([source], success=False, environment={'SOURCE_DATE_EPOCH': setting})
+                self.assertEqual((result.stdout + result.stderr).count('Malformed SOURCE_DATE_EPOCH'), 1)
+
+    def test_preprocessor_bad_formals_do_not_publish_a_definition(self) -> None:
+        for body in ('#define BADFORMALS(a, A) a', '#define BADFORMALS(a, A, b) b',
+                     '#macro BADFORMALS(a, A)\n  #print 11\n#endmacro'):
+            with self.subTest(body=body):
+                source = self.source(body + '\n#ifdef BADFORMALS\n#print leaked_definition\n#endif\n'
+                                     '#define GOODFORMALS(a, b) a + b\n#print GOODFORMALS(2, 5)\n')
+                result, _ = self.invoke([source], success=False)
+                output = result.stdout + result.stderr
+                self.assertEqual(output.count('Duplicated definition'), 1, output)
+                self.assertNotIn('leaked_definition', output)
+                self.assertIn('2 + 5', output)
+
+        source = self.source('#define KEEP(a) a + 42\n#define KEEP(a, a) a\n#print KEEP(1)\n')
+        result, _ = self.invoke([source], success=False)
+        self.assertEqual((result.stdout + result.stderr).count('Duplicated definition'), 1)
+        self.assertIn('1 + 42', result.stdout)
+
+    def test_preprocessor_counts_nested_empty_groups(self) -> None:
+        body = ('#print __FB_ARG_COUNT__()\n#print __FB_ARG_COUNT__(())\n'
+                '#print __FB_ARG_COUNT__((()))\n#print __FB_ARG_COUNT__((,))\n'
+                '#print __FB_ARG_COUNT__((),())\n#print __FB_QUOTE__(())\n')
+        for marker in (b'', codecs.BOM_UTF8):
+            with self.subTest(marker=marker):
+                source = self.source('')
+                source.write_bytes(marker + body.encode('ascii'))
+                result, _ = self.invoke([source])
+                self.assertEqual(result.stdout.split(), ['0', '1', '1', '1', '2', '()'])
+
     def test_preprocessor_parameters_replacements_and_undefined_history(self) -> None:
         source = self.source('#define REMOVED_VALUE 7\nprint REMOVED_VALUE\n#undef REMOVED_VALUE\n'
                              '#define COMBINE(left_arg, right_arg) left_arg + right_arg\nprint COMBINE(1, 2)\n'
@@ -2513,7 +2607,9 @@ End Sub
 
     def test_malformed_encoded_lines_are_not_editable(self) -> None:
         for encoding, bom, invalid_unit in (("utf-16-le", codecs.BOM_UTF16_LE, b"\x00\xd8"),
-                                           ("utf-32-le", codecs.BOM_UTF32_LE, b"\x00\x00\x11\x00")):
+                                           ("utf-16-be", codecs.BOM_UTF16_BE, b"\xd8\x00"),
+                                           ("utf-32-le", codecs.BOM_UTF32_LE, b"\x00\x00\x11\x00"),
+                                           ("utf-32-be", codecs.BOM_UTF32_BE, b"\x00\x11\x00\x00")):
             with self.subTest(encoding=encoding):
                 source = self.working / (encoding + ".bas")
                 source.write_bytes(bom + "print 1 ' ".encode(encoding) + invalid_unit + "\n".encode(encoding))
@@ -4173,6 +4269,41 @@ End Sub
                                 for (domain, subject, role), expansion in model.macro_origins.items()
                                 if subject in {int(row[1]) for row in expressions}))
 
+    def test_macro_rejection_keeps_the_last_accepted_definition(self) -> None:
+        # A diagnostic alone is insufficient. The lexer must also consume
+        # an invalid multiline body without executing its directives.
+        over_limit = ", ".join(f"p{i}" for i in range(33))
+        bad_headers = ("#define SEM_BAD(x 42", "#define SEM_BAD(x y) 42",
+                       "#define SEM_BAD(x,) 42", "#define SEM_BAD(x, x) 42",
+                       "#define SEM_BAD.. 42",
+                       "#macro SEM_BAD(x y)\n#print \"BODY_RAN\"\n#endmacro",
+                       f"#macro SEM_BAD({over_limit})\n#print \"BODY_RAN\"\n#endmacro")
+        for header in bad_headers:
+            with self.subTest(header=header):
+                source = self.source(header + "\n#ifdef SEM_BAD\n#print \"LEAKED\"\n#endif\n"
+                                     "#define SEM_NEXT(x) x\n#print SEM_NEXT(12345)\n")
+                result, path = self.invoke([source], mode="expressions", success=False)
+                self.assertNotIn("LEAKED", result.stdout.splitlines())
+                self.assertNotIn("BODY_RAN", result.stdout.splitlines())
+                self.assertIn("12345", result.stdout.splitlines())
+                model = Model.read(path, expressions_only=True, allow_recovery=True)
+                events = [row for row in model.records["ML"] if row[6] == "SEM_BAD"]
+                self.assertEqual([(row[2], row[3]) for row in events], [("0", "definition-rejected")])
+                self.assertFalse(any(row[5] == "SEM_BAD" for row in model.records["MD"]))
+
+        for first, second, use in (("SEM_KEEP", "SEM_KEEP()", "SEM_KEEP"),
+                                   ("SEM_KEEP()", "SEM_KEEP", "SEM_KEEP()"),
+                                   ("SEM_KEEP(x)", "SEM_KEEP(x y)", "SEM_KEEP(0)")):
+            with self.subTest(first=first, second=second):
+                source = self.source(f"#define {first} 12345\n#define {second} 12345\n#print {use}\n")
+                result, path = self.invoke([source], mode="expressions", success=False)
+                self.assertIn("12345", result.stdout.splitlines())
+                model = Model.read(path, expressions_only=True, allow_recovery=True)
+                events = [row for row in model.records["ML"] if row[6] == "SEM_KEEP"]
+                self.assertEqual([row[3] for row in events], ["define", "definition-rejected"])
+                self.assertNotEqual(events[0][2], "0")
+                self.assertEqual(events[0][2], events[1][2])
+
     def test_macro_failed_and_recursive_attempts_remain_recovery(self) -> None:
         fixtures = (("#define SEM_RECURSE(x) SEM_RECURSE(x)\nprint SEM_RECURSE(1)\n", "recursive"),
                     ("print __FB_ARG_EXTRACT__(not_a_number,1)\n", "failed"))
@@ -4229,6 +4360,23 @@ End Sub
             units = model.macro_units(result[3], result[5])
             self.assertEqual(units, (55, 58) if wide else b"7:")
             self.assertEqual([row[6:8] for row in model.records["MS"]], [["0", "1"], ["1", "1"]])
+
+    def test_macro_optional_parentheses_at_end_of_file(self) -> None:
+        text = "#macro SEM_OPTION ?(x)\nx\n#endmacro\nprint SEM_OPTION 7"
+        # A physical newline is restored, but finishing the file after
+        # the argument or a comment never contributes an extra code unit.
+        for encoding in ("ascii", "utf-8-sig", "utf-16", "utf-32"):
+            for suffix in ("", " ' comment", "\n"):
+                with self.subTest(encoding=encoding, suffix=suffix):
+                    source = self.working / "optional-eof.bas"
+                    source.write_bytes((text + suffix).encode(encoding))
+                    model = self.compile(source)
+                    output = model.records["ME"][0]
+                    units = model.macro_units(output[3], output[5])
+                    expected = b"7\n" if suffix == "\n" else b"7"
+                    self.assertEqual(units, expected if encoding == "ascii" else tuple(expected))
+                    kinds = [row[5] for row in model.records["MS"]]
+                    self.assertEqual(kinds, ["parameter", "restored-delimiter"] if suffix == "\n" else ["parameter"])
 
     def test_macro_arguments_with_invalid_extents_are_nonphysical_points(self) -> None:
         source = self.working / "macro_no_parentheses.bas"
@@ -5750,10 +5898,56 @@ Delete Allocated
                 self.invoke([source], extra=extra)
                 self.assertEqual(source.with_suffix(".c").read_bytes(), emitted)
 
+    def test_wide_fixed_initializers_count_target_units_before_truncation(self) -> None:
+        # Raw source and a single escape describe one scalar. Two explicit
+        # escapes or two WCHR operands are separate values even on UTF-32.
+        source = self.working / "target-units.bas"
+        source.write_text(
+            'dim shared as wstring * 3 raw_test = "\U0001f600A"\n'
+            'dim shared as wstring * 3 scalar_test = !"\\U0001F600A"\n'
+            'dim shared as wstring * 3 pair_test = !"\\uD83D\\uDE00A"\n'
+            'dim shared as wstring * 3 units_test = wchr(&hD83D, &hDE00, 65)\n'
+            'dim shared as wstring * 2 short_test = !"\\U0001F600"\n'
+            'print raw_test, scalar_test, pair_test, units_test, short_test\n',
+            encoding="utf-8-sig")
+        for backend, target, width in (("gas", "win32", 2), ("gas64", "win64", 2),
+                                       ("gas64", "linux-x86_64", 4), ("llvm", "win64", 2),
+                                       ("llvm", "linux-x86_64", 4), ("gcc", "linux-x86_64", 4)):
+            with self.subTest(backend=backend, target=target):
+                self.invoke([source], mode="off", backend=backend, extra=("-target", target))
+                suffix = {"llvm": ".ll", "gcc": ".c"}.get(backend, ".asm")
+                emitted = source.with_suffix(suffix).read_text(encoding="latin1")
+                pair = (0xD83D, 0xDE00)
+                scalar = pair if width == 2 else (0x1F600, ord("A"))
+                for symbol, values in (("RAW_TEST", scalar), ("SCALAR_TEST", scalar),
+                                       ("PAIR_TEST", pair), ("UNITS_TEST", pair),
+                                       ("SHORT_TEST", scalar[:1])):
+                    expected = b"".join(value.to_bytes(width, "little") for value in (*values, 0))
+                    if backend == "llvm":
+                        match = re.search(r"@" + symbol + r'\$ = .*?\[(\d+) x i8\] c"([^"]*)"', emitted)
+                        self.assertIsNotNone(match, symbol)
+                        self.assertEqual(int(match[1]), len(expected))
+                        tokens = re.findall(r"\\[0-9A-F]{2}|[^\\]", match[2])
+                        actual = bytes(int(t[1:], 16) if t.startswith("\\") else ord(t) for t in tokens)
+                    elif backend == "gcc":
+                        # Numeric C initializers leave the terminator to C's
+                        # zero initialization of the rest of the array.
+                        match = re.search(r'\[(\d+)\] __asm__\("' + symbol + r'\$"\) = \{ (.*?) \}', emitted)
+                        self.assertIsNotNone(match, symbol)
+                        self.assertEqual(int(match[1]), len(values) + 1)
+                        self.assertEqual(tuple(map(int, re.findall(r"(\d+)u", match[2]))), values)
+                        continue
+                    else:
+                        match = re.search(r"(?m)^_?" + symbol + r'\$:\s*\.ascii "([^"]*)"', emitted)
+                        self.assertIsNotNone(match, symbol)
+                        actual = bytes(int(t, 8) for t in match[1].split("\\")[1:])
+                    self.assertEqual(actual, expected, symbol)
+
     def test_target_wide_literal_prefixes_follow_selected_backend_bytes(self) -> None:
         source = self.fixture("target-wide-prefixes.bas")
         for backend, target, unit_bytes in (("gas", "win32", 2), ("gas64", "win64", 2),
-                                            ("gas64", "linux-x86_64", 4), ("gcc", "linux-x86_64", 4)):
+                                            ("gas64", "linux-x86_64", 4), ("gcc", "win64", 2),
+                                            ("gcc", "linux-x86_64", 4)):
             suffix = ".c" if backend == "gcc" else ".asm"
             with self.subTest(backend=backend, target=target):
                 extra = ("-target", target)
@@ -5767,14 +5961,12 @@ Delete Allocated
                 properties = [item for (domain, _), item in model.properties.items()
                               if domain == "symbol" and "literal-target-wide-prefix" in item]
                 prefixes = [item["literal-target-wide-prefix"] for item in properties]
-                for expected in ("", "00000041", "000020AC"):
+                for expected in ("", "00000041", "000020AC", "0000001B0000006E",
+                                 "0000001B0000007500000030000000300000003400000031"):
                     self.assertIn(expected, prefixes)
-                # GAS emits the entire escaped byte stream. The C builder's
-                # stored target length limits this explicitly written pair to
-                # its first surrogate on a UTF-32 target. Observe that existing
-                # backend difference instead of normalizing the exported text.
-                self.assertIn("0000D83D" if backend == "gcc" and unit_bytes == 4 else
-                              "0000D83D0000DE00", prefixes)
+                # Two explicit surrogate escapes are two target values even
+                # on UTF-32. A single supplementary scalar splits only on UTF-16.
+                self.assertIn("0000D83D0000DE00", prefixes)
                 self.assertIn("0000D83D0000DE00" if unit_bytes == 2 else "0001F600", prefixes)
                 self.assertTrue(all(item["literal-target-wide-unit-bytes"] == str(unit_bytes) for item in properties))
                 for mode in ("bindings", "expressions"):
@@ -6865,6 +7057,10 @@ Next
     def test_native_resolution_contexts_link_actual_symbols_parameters_expressions_and_callees(self) -> None:
         from resolution_contexts import check_symbols
         check_symbols(self)
+
+    def test_native_resolution_contexts_keep_trailing_defaults_after_early_mismatch(self) -> None:
+        from resolution_contexts import check_rejected_defaults
+        check_rejected_defaults(self)
 
     def test_native_resolution_contexts_distinguish_nominal_types_and_cast_targets(self) -> None:
         from resolution_contexts import check_nominal

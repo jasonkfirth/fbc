@@ -41,14 +41,15 @@
 
 '':::::
 sub symbProcInit( )
+	const INITIAL_ITEMS = 8
 
 	symb.globctorlist.head = NULL
 	symb.globctorlist.tail = NULL
-	listInit( @symb.globctorlist.list, 8, len( FB_GLOBCTORLIST_ITEM ), LIST_FLAGS_NOCLEAR )
+	listInit( @symb.globctorlist.list, INITIAL_ITEMS, len( FB_GLOBCTORLIST_ITEM ), LIST_FLAGS_NOCLEAR )
 
 	symb.globdtorlist.head = NULL
 	symb.globdtorlist.tail = NULL
-	listInit( @symb.globdtorlist.list, 8, len( FB_GLOBCTORLIST_ITEM ), LIST_FLAGS_NOCLEAR )
+	listInit( @symb.globdtorlist.list, INITIAL_ITEMS, len( FB_GLOBCTORLIST_ITEM ), LIST_FLAGS_NOCLEAR )
 
 end sub
 
@@ -66,6 +67,10 @@ end sub
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
 sub symbProcAllocExt( byval proc as FBSYMBOL ptr )
+	if( proc = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	assert( symbIsProc( proc ) )
 	if( proc->proc.ext = NULL ) then
 		proc->proc.ext = xcallocate( sizeof( FB_PROCEXT ) )
@@ -73,6 +78,7 @@ sub symbProcAllocExt( byval proc as FBSYMBOL ptr )
 end sub
 
 sub symbProcFreeExt( byval proc as FBSYMBOL ptr )
+	if( proc = NULL ) then exit sub
 	if( proc->proc.ext ) then
 		deallocate( proc->proc.ext )
 		proc->proc.ext = NULL
@@ -87,7 +93,6 @@ function symbIsGAS32CLongDoubleCAbiResult( byval proc as FBSYMBOL ptr ) as integ
 	end if
 	if( (env.clopt.backend <> FB_BACKEND_GAS) orElse _
 	    (fbGetCpuFamily( ) <> FB_CPUFAMILY_X86) orElse _
-	    (fbGetBits( ) <> 32) orElse _
 	    (symbGetProcMode( proc ) <> FB_FUNCMODE_CDECL) ) then
 		exit function
 	end if
@@ -112,36 +117,28 @@ function symbProcReturnsOnStack( byval proc as FBSYMBOL ptr ) as integer
 	if( proc = NULL ) then return FALSE
 	assert( symbIsProc( proc ) )
 
-	'' The 32-bit GAS backend has no single register capable of returning a
-	'' 128-bit scalar. The 32-bit LLVM backend also needs the caller-provided
-	'' result slot to match the target C ABI for an aligned two-word value.
-	'' GAS64 targets without the SysV two-register ABI have the same register
-	'' limitation, so they use the aggregate result slot too.
-	if( (symbIsReturnByRef( proc ) = FALSE) and _
-	    typeIsInteger128Scalar( symbGetFullType( proc ) ) ) then
-		if( env.clopt.backend = FB_BACKEND_GAS ) then
+	'' A BYREF result is always a pointer returned in a register.
+	if( symbIsReturnByRef( proc ) ) then return FALSE
+
+	'' The 32-bit GAS backend has no single 128-bit integer register.
+	'' LLVM on i386 must also match the C ABI for aligned two-word values.
+	if( typeIsInteger128Scalar( symbGetFullType( proc ) ) ) then
+		select case env.clopt.backend
+		case FB_BACKEND_GAS
 			return TRUE
-		elseif( (env.clopt.backend = FB_BACKEND_LLVM) andalso _
-		        (fbGetCpuFamily( ) = FB_CPUFAMILY_X86) andalso _
-		        (fbGetBits( ) = 32) ) then
-			return TRUE
-		elseif( (env.clopt.backend = FB_BACKEND_GAS64) andalso _
-		        ((env.target.options and FB_TARGETOPT_GAS64_SYSV_ABI) = 0) ) then
-			return TRUE
-		end if
+		case FB_BACKEND_LLVM
+			'' x86-64 has its own CPU family.
+			return (fbGetCpuFamily( ) = FB_CPUFAMILY_X86)
+		case FB_BACKEND_GAS64
+			'' Only SysV supplies the pair of result registers.
+			return ((env.target.options and FB_TARGETOPT_GAS64_SYSV_ABI) = 0)
+		case else
+			return FALSE
+		end select
 	end if
 
-	'' The i386 C ABI returns native long double in x87 ST(0), not through
-	'' FreeBASIC's hidden result pointer used for ordinary UDT values.
-	if( symbIsGAS32CLongDoubleCAbiResult( proc ) ) then
-		return FALSE
-	end if
-
-	'' BYREF result never is on stack, instead it's always a pointer,
-	'' which will always be returned in registers
-	if( symbIsReturnByRef( proc ) ) then
-		return FALSE
-	end if
+	'' The i386 C ABI returns native long double in x87 ST(0).
+	if( symbIsGAS32CLongDoubleCAbiResult( proc ) ) then return FALSE
 
 	'' UDT result?
 	if( symbGetType( proc ) = FB_DATATYPE_STRUCT ) then
@@ -229,6 +226,7 @@ function symbProcCalcStdcallSuffixN( byval proc as FBSYMBOL ptr ) as longint
 	''   The same should be done for our Byval Strings.
 
 	dim as longint length = 0
+	if( proc = NULL ) then return 0
 
 	var param = symbGetProcHeadParam( proc )
 	while( param )
@@ -248,39 +246,31 @@ function symbProcCalcStdcallSuffixN( byval proc as FBSYMBOL ptr ) as longint
 		param = param->next
 	wend
 
-	function = length
+	return length
 end function
 
 '' Calculate the number of bytes the procedure needs to pop from stack when returning
 function symbProcCalcBytesToPop( byval proc as FBSYMBOL ptr ) as longint
 	dim as longint bytestopop = 0
 	dim callee_cleanup as integer = FALSE
+	if( proc = NULL ) then return 0
 
-	assert( iif( (symbGetProcMode( proc ) = FB_FUNCMODE_THISCALL), _
-		(env.clopt.backend = FB_BACKEND_GAS) and _
-		(fbIs64bit( ) = FALSE) and _
-		(fbGetCpuFamily( ) = FB_CPUFAMILY_X86), _
-		TRUE ) )
-
-	'' Need to pop parameters in case of thiscall/fastcall on win32, but not any other target
-	select case symbGetProcMode( proc )
+	'' Only Win32 asks a thiscall or fastcall callee to pop stack arguments.
+	var mode = symbGetProcMode( proc )
+	select case mode
 	case FB_FUNCMODE_THISCALL, FB_FUNCMODE_FASTCALL
-
-		'' should never get here if "-z no-thiscall" is active
-		assert( iif( symbGetProcMode( proc ) = FB_FUNCMODE_THISCALL, env.clopt.nothiscall = FALSE, TRUE ) )
-		'' should never get here if "-z no-fastcall" is active
-		assert( iif( symbGetProcMode( proc ) = FB_FUNCMODE_FASTCALL, env.clopt.nofastcall = FALSE, TRUE ) )
-
-		if( fbIs64bit( ) = FALSE ) then
-			if( env.clopt.target = FB_COMPTARGET_WIN32 ) then
-				callee_cleanup = TRUE
-			end if
+		assert( (mode <> FB_FUNCMODE_THISCALL) orelse (env.clopt.nothiscall = FALSE) )
+		assert( (mode <> FB_FUNCMODE_FASTCALL) orelse (env.clopt.nofastcall = FALSE) )
+		if( (mode = FB_FUNCMODE_THISCALL) andalso _
+		    ((env.clopt.backend <> FB_BACKEND_GAS) orelse (fbGetCpuFamily( ) <> FB_CPUFAMILY_X86)) ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			return 0
 		end if
-
-	'' Need to pop parameters in case of stdcall/pascal, but not for cdecl
+		callee_cleanup = (env.clopt.target = FB_COMPTARGET_WIN32) andalso (fbIs64Bit( ) = FALSE)
+	case FB_FUNCMODE_CDECL
+		callee_cleanup = FALSE
 	case else
-		callee_cleanup = (symbGetProcMode( proc ) <> FB_FUNCMODE_CDECL)
-
+		callee_cleanup = TRUE
 	end select
 
 	if( callee_cleanup ) then
@@ -304,7 +294,7 @@ function symbProcCalcBytesToPop( byval proc as FBSYMBOL ptr ) as longint
 		end if
 	end if
 
-	function = bytestopop
+	return bytestopop
 end function
 
 '':::::
@@ -315,26 +305,39 @@ function symbAddProcParam _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr, _
 		byval dimensions as integer, _
-		byval mode as integer, _
+		byval mode as FB_PARAMMODE, _
 		byval attrib as FB_SYMBATTRIB, _
 		byval pattrib as FB_PROCATTRIB _
 	) as FBSYMBOL ptr
 
-	dim as FBSYMBOL ptr param = any
-
-	function = NULL
-
-	assert( (dimensions <> 0) = (mode = FB_PARAMMODE_BYDESC) )
-
-	param = symbNewSymbol( FB_SYMBOPT_PRESERVECASE, NULL, _
-	                       @proc->proc.paramtb, NULL, _
-	                       FB_SYMBCLASS_PARAM, _
-	                       id, NULL, dtype, subtype, attrib, FB_PROCATTRIB_NONE )
-	if( param = NULL ) then
-		exit function
+	'' FBS_PROC and FB_PROCOVL use signed SHORT counts. Include the
+	'' instance pointer and the vararg marker, which also get list nodes.
+	const MAX_PROC_PARAMS = 32767
+	'' Validate the descriptor before linking it into the prototype.
+	if( proc = NULL ) then return NULL
+	if( proc->proc.params < 0 ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	if( proc->proc.params = MAX_PROC_PARAMS ) then
+		errReport( FB_ERRMSG_TOOMANYPARAMS )
+		return NULL
+	end if
+	if( (typeGet( dtype ) = FB_DATATYPE_STRUCT) andalso (subtype = NULL) ) then return NULL
+	'' Only descriptors carry a rank. In particular -1 denotes an
+	'' unknown rank, which still needs a BYDESC parameter.
+	if( (dimensions <> 0) <> (mode = FB_PARAMMODE_BYDESC) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
 	end if
 
-	proc->proc.params += 1
+	var param = symbNewSymbol( FB_SYMBOPT_PRESERVECASE, NULL, _
+	                           @proc->proc.paramtb, NULL, _
+	                           FB_SYMBCLASS_PARAM, _
+	                           id, NULL, dtype, subtype, attrib, FB_PROCATTRIB_NONE )
+	if( param = NULL ) then return NULL
+
+	proc->proc.params = cshort( proc->proc.params + 1 )
 
 	param->lgt = symbCalcParamLen( dtype, subtype, mode )
 
@@ -353,33 +356,45 @@ function symbAddProcParam _
 	end if
 
 	'' for UDTs, check if not including a byval param to self
-	if( typeGet( dtype ) = FB_DATATYPE_STRUCT ) then
-		if( mode = FB_PARAMMODE_BYVAL ) then
-			if( symbIsParentNamespace( dtype, subtype ) ) then
-				symbSetUdtHasRecByvalParam( subtype )
-			end if
-		end if
+	if( (subtype <> NULL) andalso (mode = FB_PARAMMODE_BYVAL) andalso _
+	    (typeGet( dtype ) = FB_DATATYPE_STRUCT) andalso symbIsParentNamespace( dtype, subtype ) ) then
+		symbSetUdtHasRecByvalParam( subtype )
 	end if
 
-	function = param
+	return param
 end function
 
 sub symbMakeParamOptional _
 	( _
-		byval proc as FBSYMBOL ptr, _
 		byval param as FBSYMBOL ptr, _
 		byval optexpr as ASTNODE ptr _
 	)
 
-	assert( symbIsProc( proc ) )
-	assert( param->class = FB_SYMBCLASS_PARAM )
+	'' The parameter table already identifies the procedure. Taking a
+	'' second procedure pointer could increment another overload's count.
+	if( (param = NULL) orelse (param->class <> FB_SYMBCLASS_PARAM) orelse (param->symtb = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	var proc = symbGetParent( param )
+	if( (proc = NULL) orelse (symbIsProc( proc ) = FALSE) orelse (param->symtb <> @proc->proc.paramtb) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	if( optexpr = NULL ) then
 		exit sub
 	end if
 
+	'' Each formal contributes at most once. A prototype may share its
+	'' default expression with a function pointer built from it.
+	if( param->param.optexpr = optexpr ) then exit sub
+	if( (param->param.optexpr <> NULL) orelse (proc->proc.optparams >= proc->proc.params) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	param->param.optexpr = optexpr
-	proc->proc.optparams += 1
+	proc->proc.optparams = cshort( proc->proc.optparams + 1 )
 
 end sub
 
@@ -448,6 +463,10 @@ sub symbProcRecalcRealType( byval proc as FBSYMBOL ptr )
 
 	'' UDT? follow GCC 3.x's ABI
 	case FB_DATATYPE_STRUCT
+		if( subtype = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			exit sub
+		end if
 		'' still parsing the struct or any inner type? patch it later..
 		if( symbIsParentNamespace( dtype, subtype ) ) then
 			symbSetUdtHasRecByvalRes( subtype )
@@ -510,30 +529,17 @@ end function
 
 private function hCanOverloadBydesc _
 	( _
-		byval a as FBSYMBOL ptr, _
-		byval b as FBSYMBOL ptr _
+		byref a as const FBS_PARAM, _
+		byref b as const FBS_PARAM _
 	) as integer
 
-	function = FALSE
+	'' A scalar and an array can be distinguished at the call site.
+	if( a.mode <> FB_PARAMMODE_BYDESC ) then return (b.mode = FB_PARAMMODE_BYDESC)
+	if( b.mode <> FB_PARAMMODE_BYDESC ) then return TRUE
 
-	'' Any BYDESC?
-	if( (a->param.mode = FB_PARAMMODE_BYDESC) or _
-	    (b->param.mode = FB_PARAMMODE_BYDESC) ) then
-		'' Both BYDESC?
-		if( (a->param.mode = FB_PARAMMODE_BYDESC) and _
-		    (b->param.mode = FB_PARAMMODE_BYDESC) ) then
-			'' No unknown dimensions?
-			if( (a->param.bydescdimensions > 0) and _
-			    (b->param.bydescdimensions > 0) ) then
-				'' Different dimension count?
-				function = (a->param.bydescdimensions <> b->param.bydescdimensions)
-			end if
-		else
-			'' Only one is BYDESC; can allow the overload
-			function = TRUE
-		end if
-	end if
-
+	'' An array of unknown rank could match either overload.
+	if( (a.bydescdimensions <= 0) orelse (b.bydescdimensions <= 0) ) then return FALSE
+	return (a.bydescdimensions <> b.bydescdimensions)
 end function
 
 private function hAddOvlProc _
@@ -635,7 +641,7 @@ private function hAddOvlProc _
 				'' If both overloads are BYREF/BYVAL though, then only the dtype
 				'' matters.
 
-				if( hCanOverloadBydesc( param, ovl_param ) ) then
+				if( hCanOverloadBydesc( param->param, ovl_param->param ) ) then
 					exit do
 				end if
 
@@ -773,64 +779,38 @@ end function
 
 private sub hSetupProcRegisterParameters _
 	( _
-		byval proc as FBSYMBOL ptr _
+		byref proc as FBSYMBOL _
 	)
 
-	assert( proc <> NULL )
-	dim regnum as integer = 1
-	dim maxregnum as integer = 0
-
-	select case proc->proc.mode
+	'' regnum is a one-based ABI slot. Zero means the parameter is on
+	'' the stack. THISCALL uses ECX, FASTCALL can also use EDX.
+	const ECX_SLOT = 1
+	const EDX_SLOT = 2
+	dim as integer maxregnum
+	select case proc.proc.mode
 	case FB_FUNCMODE_THISCALL
-		'' should never get here if "-z no-thiscall" is active
 		assert( env.clopt.nothiscall = FALSE )
-		maxregnum = 1
+		maxregnum = ECX_SLOT
 	case FB_FUNCMODE_FASTCALL
-		'' should never get here if "-z no-fastcall" is active
 		assert( env.clopt.nofastcall = FALSE )
-		maxregnum = 2
+		maxregnum = EDX_SLOT
 	case else
-		'' The remaining conventions pass all parameters on the stack.
-		exit select
+		exit sub
 	end select
 
-	if( maxregnum > 0 ) then
-		'' pass the first integer sized argument in ECX
-		'' pass the second integer size argument in EDX
-
-		'' Allow:
-		''   - instance params
-		''   - pointers
-		''   - integers where (symbGetSizeOf() <= env.pointersize)
-		''   - byref parameters
-
-		var param = symbGetProcHeadParam( proc )
-
-		'' A zero-argument callback still selects fastcall/thiscall, but has
-		'' no head parameter to inspect or assign to a register.
-		if( (param <> NULL) andalso symbIsInstanceParam( param ) ) then
-			'' pass argument in ECX register
+	dim as integer regnum = ECX_SLOT
+	var param = symbGetProcHeadParam( @proc )
+	while( (param <> NULL) andalso (regnum <= maxregnum) )
+		'' The instance pointer comes first. Other BYREF parameters and
+		'' word-sized integers (including pointers) take remaining slots.
+		if( symbIsInstanceParam( param ) orelse (symbGetParamMode( param ) = FB_PARAMMODE_BYREF) orelse _
+		    ((typeGetClass( symbGetType( param ) ) = FB_DATACLASS_INTEGER) andalso _
+		     (symbGetSizeOf( param ) <= env.pointersize)) ) then
 			param->param.regnum = regnum
 			regnum += 1
-			param = symbGetParamNext( param )
 		end if
-
-		while( (param <> NULL) andalso (regnum <= maxregnum) )
-			if( symbGetParamMode( param ) = FB_PARAMMODE_BYREF ) then
-				param->param.regnum = regnum
-				regnum += 1
-			elseif( typeGetClass( symbGetType( param ) ) = FB_DATACLASS_INTEGER ) then
-				if( symbGetSizeOf( param ) <= env.pointersize ) then
-					'' pass argument in ECX/EDX register
-					param->param.regnum = regnum
-					regnum += 1
-				end if
-			end if
-			param = symbGetParamNext( param )
-		wend
-
-	end if
-
+		param = symbGetParamNext( param )
+	wend
 end sub
 
 private sub hSetupProcMethod _
@@ -939,11 +919,15 @@ private sub hLinkProcOverload _
 		byval head_proc as FBSYMBOL ptr _
 	)
 
-	dim as integer params = symbGetProcParams( @proc )
+	dim as short params = symbGetProcParams( @proc )
 
 	if( symbIsMethod( @proc ) ) then
 		'' The hidden instance pointer is not part of the callable arity.
-		params -= 1
+		if( params = 0 ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			exit sub
+		end if
+		params = cshort( params - 1 )
 	end if
 
 	if( head_proc <> NULL ) then
@@ -1018,6 +1002,7 @@ private function hSetupProc _
 
 	dim as integer stats = any, preserve_case = any
 	dim as FBSYMBOL ptr proc = any, head_proc = any
+	if( (sym = NULL) orelse (parent = NULL) ) then return NULL
 
 #if __FB_DEBUG__
 	'' Member procs generally must have either STATIC or METHOD attributes,
@@ -1079,6 +1064,7 @@ private function hSetupProc _
 			proc = symbNewSymbol( FB_SYMBOPT_NONE, sym, symtb, hashtb, _
 			                      FB_SYMBCLASS_PROC, NULL, id_alias, _
 			                      FB_DATATYPE_VOID, NULL, attrib, pattrib )
+			if( proc = NULL ) then return NULL
 
 			'' ctor?
 			if( (pattrib and FB_PROCATTRIB_CONSTRUCTOR) <> 0 ) then
@@ -1126,6 +1112,7 @@ private function hSetupProc _
 			proc = symbNewSymbol( FB_SYMBOPT_NONE, sym, symtb, hashtb, _
 			                      FB_SYMBCLASS_PROC, NULL, id_alias, _
 			                      dtype, subtype, attrib, pattrib )
+			if( proc = NULL ) then return NULL
 
 			symbSetCompOpOvlHead( parent, proc )
 
@@ -1206,7 +1193,7 @@ private function hSetupProc _
 	'' Adding method to UDT?
 	hSetupProcMethod( *proc, parent, id, options )
 
-	hSetupProcRegisterParameters( proc )
+	hSetupProcRegisterParameters( *proc )
 
 	return proc
 end function
@@ -1232,6 +1219,7 @@ function symbAddProc _
 	'' the current scope is ignored here -- they're not allowed inside
 	'' scopes anyways.
 	parent = symbGetCurrentNamespc( )
+	if( (parent = NULL) orelse (proc = NULL) ) then return NULL
 	symtb = @symbGetCompSymbTb( parent )
 	hashtb = @symbGetCompHashTb( parent )
 
@@ -1241,8 +1229,8 @@ function symbAddProc _
 	assert( (proc->attrib and FB_SYMBATTRIB_LOCAL) = 0 )
 	assert( (attrib and FB_SYMBATTRIB_LOCAL) = 0 )
 
-	function = hSetupProc( proc, parent, symtb, hashtb, id, id_alias, _
-	                       dtype, subtype, attrib, pattrib, mode, options )
+	return hSetupProc( proc, parent, symtb, hashtb, id, id_alias, _
+	                   dtype, subtype, attrib, pattrib, mode, options )
 
 end function
 
@@ -1261,6 +1249,7 @@ function symbAddOperator _
 
 	dim as FBSYMBOL ptr sym = any
 
+	if( proc = NULL ) then return NULL
 	symbProcAllocExt( proc )
 	proc->proc.ext->opovl.op = op
 
@@ -1341,7 +1330,7 @@ function symbLookupInternallyMangledSubtype _
 			dim as FBSYMBOL ptr sym = chain_->sym
 			dim as FBSYMBOL ptr lookup_param = any
 			dim as FBSYMBOL ptr proc_param = any
-			do
+			while( sym <> NULL )
 				lookup_param = symbGetProcHeadParam( sym )
 				proc_param = symbGetProcHeadParam( proc )
 				while( (lookup_param <> NULL) andalso (proc_param <> NULL) )
@@ -1358,7 +1347,7 @@ function symbLookupInternallyMangledSubtype _
 				end if
 
 				sym = sym->hash.next
-			loop while( sym )
+			wend
 
 			chain_ = symbChainGetNext( chain_ )
 		loop while( chain_ )
@@ -1404,6 +1393,8 @@ function symbAddProcPtr _
 	'' also requires them to be scoped locally.
 	''
 
+	if( proc = NULL ) then return NULL
+
 	'' Add information to the prototype so we can pass the PROC subtype to
 	'' C++ mangling functions directly (instead of having to encode
 	'' parameters & function result manually).
@@ -1436,7 +1427,7 @@ function symbAddProcPtr _
 	'' conventions to be seen as different types though, even though that's
 	'' not encoded in the C++ mangling, as with g++/clang++.
 	id += "$"
-	id += hex( mode )
+	id += hex( cuint( mode ) )
 
 	sym = symbLookupInternallyMangledSubtype( id, proc, attrib, pattrib, parent, symtb, hashtb )
 	if( sym ) then
@@ -1457,11 +1448,23 @@ function symbAddProcPtr _
 end function
 
 '':::::
+private sub hDelParams( byval param as FBSYMBOL ptr )
+	while( param )
+		var nxt = param->next
+
+		'' Note: astEnd() will already free the optexpr
+		symbFreeSymbol( param )
+
+		param = nxt
+	wend
+end sub
+
 function symbAddProcPtrFromFunction _
 	( _
 		byval base_proc as FBSYMBOL ptr _
 	) as FBSYMBOL ptr
 
+	if( base_proc = NULL ) then return NULL
 	var proc = symbPreAddProc( NULL )
 
 	proc->proc.returnMethod = base_proc->proc.returnMethod
@@ -1472,11 +1475,19 @@ function symbAddProcPtrFromFunction _
 		var p = symbAddProcParam( proc, NULL, param->typ, param->subtype, _
 		                          param->param.bydescdimensions, param->param.mode, param->attrib, param->pattrib )
 
+		if( p = NULL ) then
+			'' The prototype is still private. Only its parameters have
+			'' been linked, so unlink those before returning its slot.
+			hDelParams( symbGetProcHeadParam( proc ) )
+			symbFreeSymbol_RemOnly( proc )
+			return NULL
+		end if
+
 		if( symbGetDontInit( param ) ) then
 			symbSetDontInit( p )
 		end if
 
-		symbMakeParamOptional( proc, p, param->param.optexpr )
+		symbMakeParamOptional( p, param->param.optexpr )
 
 		param = param->next
 	loop
@@ -1489,8 +1500,7 @@ function symbAddProcPtrFromFunction _
 	var pattribmask = FB_PROCATTRIB_RETURNBYREF '' return byref
 	pattribmask or = FB_PROCATTRIB_NOTHISCONSTNESS '' method call THIS CONSTness checking
 
-	function = _
-		symbAddProcPtr( proc, _
+	return symbAddProcPtr( proc, _
 			symbGetFullType( base_proc ), symbGetSubtype( base_proc ), _
 			base_proc->attrib and attribmask, base_proc->pattrib and pattribmask, _
 			symbGetProcMode( base_proc ) )
@@ -1508,7 +1518,7 @@ function symbPreAddProc( byval symbol as zstring ptr ) as FBSYMBOL ptr
 	proc->class = FB_SYMBCLASS_PROC
 	proc->attrib = FB_SYMBATTRIB_NONE
 	proc->pattrib = FB_PROCATTRIB_NONE
-	proc->stats = 0
+	proc->stats = FB_SYMBSTATS_NONE
 	proc->id.name = symbol
 	proc->id.alias = NULL
 	proc->id.mangled = NULL
@@ -1588,6 +1598,12 @@ sub symbGetRealParamDtype overload _
 		byref subtype as FBSYMBOL ptr _
 	)
 
+	if( param = NULL ) then
+		dtype = FB_DATATYPE_INVALID
+		subtype = NULL
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	assert( param->class = FB_SYMBCLASS_PARAM )
 
 	dtype = symbGetFullType( param )
@@ -1741,6 +1757,10 @@ sub symbAddProcInstanceParam _
 	)
 
 	dim as integer dtype = any
+	if( (parent = NULL) orelse (proc = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	select case symbGetClass( parent )
 	case FB_SYMBCLASS_STRUCT
 		dtype = FB_DATATYPE_STRUCT
@@ -1835,7 +1855,12 @@ function symbFindOverloadProc _
 			ovl_param = symbGetProcTailParam( ovl )
 			param = symbGetProcTailParam( proc )
 			do
-				if( fbSemanticModelPrototypeParameter(semantic_prototype, semantic_candidate, ovl_params, "bydesc", param, ovl_param, hCanOverloadBydesc( param, ovl_param )) ) then
+				'' Error recovery can leave a prototype with fewer
+				'' parameter nodes than its declared count.
+				if( (param = NULL) orelse (ovl_param = NULL) ) then
+					return fbSemanticModelPrototypeEnd(semantic_prototype, 0, NULL, "invalid-input")
+				end if
+				if( fbSemanticModelPrototypeParameter(semantic_prototype, semantic_candidate, ovl_params, "bydesc", param, ovl_param, hCanOverloadBydesc( param->param, ovl_param->param )) ) then
 					exit do
 				end if
 
@@ -1877,6 +1902,7 @@ function symbFindOpOvlProc _
 
 	dim as FBSYMBOL ptr ovl = any
 
+	if( proc = NULL ) then return NULL
 	'' if it's not type casting op, handle is as an ordinary proc
 	if( op <> AST_OP_CAST ) then
 		return symbFindOverloadProc( ovl_head_proc, proc )
@@ -1907,6 +1933,7 @@ function symbFindCtorProc _
 		byval proc as FBSYMBOL ptr _
 	) as FBSYMBOL ptr
 
+	if( ovl_head_proc = NULL ) then return NULL
 	'' dtor? can't overload..
 	if( symbIsDestructor1( ovl_head_proc ) or symbIsDestructor0( ovl_head_proc ) ) then
 		return ovl_head_proc
@@ -1928,15 +1955,13 @@ const STR_MATCH_CHANGE_WIDTH_PTR = 4
 private function hCalcStringParamDiff _
 	( _
 		byval arg_dtype as integer, _
-		byval arg_dclass as integer _
+		byval arg_dclass as FB_DATACLASS _
 	) as FB_OVLPROC_MATCH_SCORE
-
-	function = FB_OVLPROC_NO_MATCH
 
 	select case arg_dclass
 	'' okay if it's a fixed-len string
 	case FB_DATACLASS_STRING
-		function = FB_OVLPROC_FULLMATCH
+		return FB_OVLPROC_FULLMATCH
 
 	'' integer if it's a z/wstring (no matter whether a
 	'' variable/literal or DEREF, it can all be treated as string)
@@ -1944,11 +1969,15 @@ private function hCalcStringParamDiff _
 		select case arg_dtype
 		case FB_DATATYPE_CHAR
 			'' zstring => string
-			function = FB_OVLPROC_FULLMATCH - STR_MATCH_DESCRIPTOR
+			return FB_OVLPROC_FULLMATCH - STR_MATCH_DESCRIPTOR
 		case FB_DATATYPE_WCHAR
 			'' wstring => string
-			function = FB_OVLPROC_HALFMATCH - STR_MATCH_DESCRIPTOR
+			return FB_OVLPROC_HALFMATCH - STR_MATCH_DESCRIPTOR
+		case else
+			return FB_OVLPROC_NO_MATCH
 		end select
+	case else
+		return FB_OVLPROC_NO_MATCH
 	end select
 
 end function
@@ -1964,10 +1993,8 @@ private function hCalcTypesDiff _
 		byval mode as FB_PARAMMODE = 0 _
 	) as FB_OVLPROC_MATCH_SCORE
 
-	dim as integer arg_dclass = any
+	dim as FB_DATACLASS arg_dclass = any
 	dim as integer param_dtype, arg_dtype
-
-	function = FB_OVLPROC_NO_MATCH
 
 	'' don't take the const qualifier into account
 
@@ -2135,8 +2162,12 @@ private function hCalcTypesDiff _
 			case typeAddrOf( FB_DATATYPE_WCHAR )
 				'' string => wstring ptr
 				return FB_OVLPROC_HALFMATCH - STR_MATCH_CHANGE_WIDTH_PTR
+			case else
+				return FB_OVLPROC_NO_MATCH
 			end select
 
+		case else
+			return FB_OVLPROC_NO_MATCH
 		end select
 
 	'' floating-point?
@@ -2160,6 +2191,8 @@ private function hCalcTypesDiff _
 		case FB_DATACLASS_FPOINT
 			return FB_OVLPROC_HALFMATCH - symb_dtypeMatchTB( typeGet( arg_dtype ), typeGet( param_dtype ) )
 
+		case else
+			return FB_OVLPROC_NO_MATCH
 		end select
 
 	'' string?
@@ -2170,9 +2203,10 @@ private function hCalcTypesDiff _
 			return FB_OVLPROC_HALFMATCH - STR_MATCH_DESCRIPTOR
 		end if
 		return hCalcStringParamDiff( arg_dtype, arg_dclass )
-
+	case else
+		'' No built-in conversion for a procedure or aggregate parameter.
+		return FB_OVLPROC_NO_MATCH
 	end select
-
 end function
 
 private function hRemapCastMatch( byval match as FB_OVLPROC_MATCH_SCORE ) as FB_OVLPROC_MATCH_SCORE
@@ -2432,6 +2466,14 @@ private function hCheckOvlParam _
 end function
 
 '':::::
+'' A zero-argument overload may match with a zero score. Keep that
+'' decision and the exact-match count together for each candidate.
+type OVLPROC_RESULT
+	matchscore as FB_OVLPROC_MATCH_SCORE = FB_OVLPROC_NO_MATCH
+	exact_matches as integer
+	is_match as integer
+end type
+
 private function hCheckOvlProc _
 	( _
 		byref ovl_head_proc as FBSYMBOL, _
@@ -2439,22 +2481,18 @@ private function hCheckOvlProc _
 		byval arg_head as FB_CALL_ARG ptr, _
 		byval options as FB_SYMBFINDOPT, _
 		byref ovl as FBSYMBOL, _
-		byref exact_matches as integer, _
-		byref is_match as integer, _
 		byval semantic_candidate as longint _
-	) as integer
+	) as OVLPROC_RESULT
 
 	dim as FBSYMBOL ptr param = any
 	dim as FB_OVLPROC_MATCH_SCORE arg_matchscore = any
-	dim as FB_OVLPROC_MATCH_SCORE matchscore = FB_OVLPROC_NO_MATCH
+	dim as OVLPROC_RESULT result
 	dim as FB_CALL_ARG ptr arg = any
 
 	dim as string semantic_reason = "argument-count"
 	dim as integer semantic_exact_known = FALSE, semantic_exact = -1
 
 	dim as integer is_property = symbIsProperty( @ovl_head_proc )
-
-	is_match = FALSE
 
 	dim as integer params = symbGetProcParams( @ovl )
 	if( symbIsMethod( @ovl ) ) then
@@ -2489,18 +2527,18 @@ private function hCheckOvlProc _
 			if( param <> NULL ) then param = param->next
 		end if
 
-		exact_matches = 0
 
 		'' for each arg..
 		arg = arg_head
-		for i as integer = 0 to args-1
+		dim as integer i
+		for i = 0 to args-1
 
 			'' Check for matching parameter.
 			'' An omitted argument has a node with a NULL expression.
 			'' A missing node means the counts and lists disagree.
 			if( (param = NULL) orelse (arg = NULL) ) then
 				semantic_reason = "incomplete-argument-list"
-				matchscore = FB_OVLPROC_NO_MATCH
+				result.matchscore = FB_OVLPROC_NO_MATCH
 				exit for
 			end if
 
@@ -2514,16 +2552,16 @@ private function hCheckOvlProc _
 
 			if( arg_matchscore = FB_OVLPROC_NO_MATCH ) then
 				semantic_reason = "argument-mismatch"
-				matchscore = FB_OVLPROC_NO_MATCH
+				result.matchscore = FB_OVLPROC_NO_MATCH
 				exit for
 			end if
 
 			'' exact checks are required for operator overload candidates
 			if( arg_matchscore >= FB_OVLPROC_TYPEMATCH ) then
-				exact_matches += 1
+				result.exact_matches += 1
 			end if
 
-			matchscore += arg_matchscore
+			result.matchscore += arg_matchscore
 
 			'' next param
 			param = param->next
@@ -2532,14 +2570,21 @@ private function hCheckOvlProc _
 
 		'' If there were no args, then assume it's a match and
 		'' then check the remaining params, if any.
-		is_match = (args = 0) orelse (matchscore > FB_OVLPROC_NO_MATCH)
+		result.is_match = (args = 0) orelse (result.matchscore > FB_OVLPROC_NO_MATCH)
 
-		'' Fewer args than params? Check whether the missing ones are optional.
-		for i as integer = args to params-1
+		'' A mismatch ends scoring at the rejected argument. Skip the
+		'' rest of the supplied arguments without evaluating them, so
+		'' the omitted suffix starts at its actual formal parameter.
+		while( (i < args) andalso (param <> NULL) )
+			param = param->next
+			i += 1
+		wend
+
+		for i = args to params-1
 			'' not optional? exit
 			if( param = NULL ) then
 				semantic_reason = "incomplete-parameter-list"
-				is_match = FALSE
+				result.is_match = FALSE
 				exit for
 			end if
 			if( symbParamIsOptional( param ) = FALSE ) then
@@ -2547,7 +2592,7 @@ private function hCheckOvlProc _
 				semantic_reason = "missing-required"
 				fbSemanticModelResolutionArgument(semantic_candidate, i + 1, param, NULL, _
 					INVALID, -1, "trailing-required")
-				is_match = FALSE
+				result.is_match = FALSE
 				exit for
 			end if
 
@@ -2559,10 +2604,10 @@ private function hCheckOvlProc _
 
 	end if
 
-	if( semantic_exact_known ) then semantic_exact = exact_matches
-	fbSemanticModelResolutionScore(semantic_candidate, matchscore, is_match, semantic_exact_known, _
+	if( semantic_exact_known ) then semantic_exact = result.exact_matches
+	fbSemanticModelResolutionScore(semantic_candidate, result.matchscore, result.is_match, semantic_exact_known, _
 		semantic_exact, params, semantic_reason, 0)
-	return matchscore
+	return result
 
 end function
 
@@ -2577,10 +2622,16 @@ function symbFindClosestOvlProc _
 	) as FBSYMBOL ptr
 
 	dim as FBSYMBOL ptr ovl = any, closest_proc = any
-	dim as FB_OVLPROC_MATCH_SCORE matchscore = any, max_matchscore = any
-	dim as integer exact_matches = any, matchcount = any, is_match = any
+	dim as FB_OVLPROC_MATCH_SCORE max_matchscore = any
+	dim as integer matchcount = any
+	dim as OVLPROC_RESULT candidate
 
 	if( err_num = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	if( args < 0 ) then
+		*err_num = FB_ERRMSG_INTERNAL
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 		return NULL
 	end if
@@ -2594,7 +2645,6 @@ function symbFindClosestOvlProc _
 
 	closest_proc = NULL
 	matchcount = 0       '' number of matching procedures found
-	is_match = FALSE
 	max_matchscore = FB_OVLPROC_NO_MATCH
 
 	'' for each proc..
@@ -2602,30 +2652,28 @@ function symbFindClosestOvlProc _
 	do
 		semantic_candidate = fbSemanticModelResolutionCandidate(semantic_scope, ovl, "screen")
 		dim as string semantic_action = "rejected"
-		matchscore = hCheckOvlProc( _
+		candidate = hCheckOvlProc( _
 			*ovl_head_proc, _
 			args, _
 			arg_head, _
 			options or FB_SYMBFINDOPT_NO_ERROR, _
 			*ovl, _
-			exact_matches, _
-			is_match, _
 			semantic_candidate )
 
-		if( is_match ) then
+		if( candidate.is_match ) then
 			'' First match, or better match than any previous overload?
-			if( (matchcount = 0) orelse (matchscore > max_matchscore) ) then
+			if( (matchcount = 0) orelse (candidate.matchscore > max_matchscore) ) then
 				dim as integer eligible = TRUE
 				'' an operator overload candidate is only eligible if
 				'' there is at least one exact arg match
 				if( options and FB_SYMBFINDOPT_BOP_OVL ) then
-					eligible = (exact_matches >= 1)
+					eligible = (candidate.exact_matches >= 1)
 				end if
 
 				'' it's eligible, update
 				if( eligible ) then
 					closest_proc = ovl
-					max_matchscore = matchscore
+					max_matchscore = candidate.matchscore
 					matchcount = 1
 					semantic_closest = semantic_candidate
 					semantic_action = "better"
@@ -2634,7 +2682,7 @@ function symbFindClosestOvlProc _
 				end if
 
 			'' Same score as best previous overload?
-			elseif( matchscore = max_matchscore ) then
+			elseif( candidate.matchscore = max_matchscore ) then
 				matchcount += 1
 				semantic_action = "tie"
 			else
@@ -2656,17 +2704,15 @@ function symbFindClosestOvlProc _
 	else
 		if( closest_proc ) then
 			semantic_confirmation = fbSemanticModelResolutionCandidate(semantic_scope, closest_proc, "confirm")
-			matchscore = hCheckOvlProc( _
+			candidate = hCheckOvlProc( _
 				*ovl_head_proc, _
 				args, _
 				arg_head, _
 				options, _
 				*closest_proc, _
-				exact_matches, _
-				is_match, _
 				semantic_confirmation )
 
-			if( is_match = FALSE ) then
+			if( candidate.is_match = FALSE ) then
 				return fbSemanticModelResolutionEnd(semantic_scope, 0, semantic_confirmation, max_matchscore, matchcount, *err_num, NULL)
 			else
 				fbSemanticModelConstructorString(ovl_head_proc, closest_proc, args, arg_head, options)
@@ -2693,6 +2739,11 @@ function symbFindBopOvlProc _
 	dim as FBSYMBOL ptr proc = any
 
 	if( err_num = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	if( (op < 0) orelse (op >= AST_OPCODES) ) then
+		*err_num = FB_ERRMSG_INTERNAL
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 		return NULL
 	end if
@@ -2724,7 +2775,8 @@ function symbFindBopOvlProc _
 	arg2.mode = INVALID
 	arg2.next = NULL
 
-	proc = symbFindClosestOvlProc( symb.globOpOvlTb(op).head, 2, @arg1, err_num, FB_SYMBFINDOPT_BOP_OVL )
+	const BINARY_OPERANDS = 2
+	proc = symbFindClosestOvlProc( symb.globOpOvlTb(op).head, BINARY_OPERANDS, @arg1, err_num, FB_SYMBFINDOPT_BOP_OVL )
 
 	if( proc = NULL ) then
 		if( *err_num <> FB_ERRMSG_OK ) then
@@ -2752,26 +2804,15 @@ function symbFindSelfBopOvlProc _
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 		return NULL
 	end if
-	*err_num = FB_ERRMSG_OK
-	if( l = NULL ) then return NULL
-
-	'' lhs must be an UDT
-	select case astGetDataType( l )
-	case FB_DATATYPE_STRUCT
-		dim as FBSYMBOL ptr subtype = astGetSubType( l )
-
-		if( (subtype = NULL) orelse (subtype->udt.ext = NULL) ) then
-			return NULL
-		end if
-
-		head_proc = symbGetUDTOpOvlTb( subtype )(op - AST_OP_SELFBASE)
-
-	'case FB_DATATYPE_CLASS
-
-	case else
+	if( (op < AST_OP_SELFBASE) orelse (op > AST_OP_CAST) ) then
+		*err_num = FB_ERRMSG_INTERNAL
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 		return NULL
-	end select
-
+	end if
+	*err_num = FB_ERRMSG_OK
+	if( (l = NULL) orelse (r = NULL) ) then return NULL
+	if( astGetDataType( l ) <> FB_DATATYPE_STRUCT ) then return NULL
+	head_proc = symbGetCompOpOvlHead( astGetSubType( l ), op )
 	if( head_proc = NULL ) then
 		return NULL
 	end if
@@ -2814,6 +2855,11 @@ function symbFindUopOvlProc _
 	dim as FBSYMBOL ptr proc = any
 
 	if( err_num = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
+	if( (op < 0) orelse (op >= AST_OPCODES) ) then
+		*err_num = FB_ERRMSG_INTERNAL
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 		return NULL
 	end if
@@ -2860,26 +2906,15 @@ function symbFindSelfUopOvlProc _
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 		return NULL
 	end if
+	if( (op < AST_OP_SELFBASE) orelse (op > AST_OP_CAST) ) then
+		*err_num = FB_ERRMSG_INTERNAL
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 	*err_num = FB_ERRMSG_OK
 	if( l = NULL ) then return NULL
-
-	'' lhs must be an UDT
-	select case astGetDataType( l )
-	case FB_DATATYPE_STRUCT
-		dim as FBSYMBOL ptr subtype = astGetSubType( l )
-
-		if( (subtype = NULL) orelse (subtype->udt.ext = NULL) ) then
-			return NULL
-		end if
-
-		head_proc = symbGetUDTOpOvlTb( subtype )(op - AST_OP_SELFBASE)
-
-	'case FB_DATATYPE_CLASS
-
-	case else
-		return NULL
-	end select
-
+	if( astGetDataType( l ) <> FB_DATATYPE_STRUCT ) then return NULL
+	head_proc = symbGetCompOpOvlHead( astGetSubType( l ), op )
 	if( head_proc = NULL ) then
 		return NULL
 	end if
@@ -3157,25 +3192,9 @@ end function
 '' del
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
-private sub hDelParams( byval proc as FBSYMBOL ptr )
-	dim as FBSYMBOL ptr param = any, nxt = any
-
-	param = proc->proc.paramtb.head
-	while( param )
-		nxt = param->next
-
-		'' Note: astEnd() will already free the optexpr
-		symbFreeSymbol( param )
-
-		param = nxt
-	wend
-end sub
-
 sub symbDelPrototype( byval s as FBSYMBOL ptr )
-	'' del args..
-	if( s->proc.params > 0 ) then
-		hDelParams( s )
-	end if
+	if( s = NULL ) then exit sub
+	hDelParams( symbGetProcHeadParam( s ) )
 
 	symbProcFreeExt( s )
 
@@ -3219,15 +3238,19 @@ private function hAddToGlobCtorList _
 end function
 
 function symbAddGlobalCtor( byval proc as FBSYMBOL ptr ) as FB_GLOBCTORLIST_ITEM ptr
+	if( proc = NULL ) then return NULL
 	symbSetIsGlobalCtor( proc )
-	function = hAddToGlobCtorList( symb.globctorlist, proc )
+	var item = hAddToGlobCtorList( symb.globctorlist, proc )
 	fbSemanticModelStartupRegistration(proc, "constructor")
+	return item
 end function
 
 function symbAddGlobalDtor( byval proc as FBSYMBOL ptr ) as FB_GLOBCTORLIST_ITEM ptr
+	if( proc = NULL ) then return NULL
 	symbSetIsGlobalDtor( proc )
-	function = hAddToGlobCtorList( symb.globdtorlist, proc )
+	var item = hAddToGlobCtorList( symb.globdtorlist, proc )
 	fbSemanticModelStartupRegistration(proc, "destructor")
+	return item
 end function
 
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
@@ -3236,25 +3259,25 @@ end function
 
 private function symbCalcParamMatch _
 	( _
-		byval l as FBSYMBOL ptr, _
-		byval r as FBSYMBOL ptr _
+		byref l as const FBSYMBOL, _
+		byref r as const FBSYMBOL _
 	) as FB_OVLPROC_MATCH_SCORE
 
-	assert( l->class = FB_SYMBCLASS_PARAM )
-	assert( r->class = FB_SYMBCLASS_PARAM )
+	assert( l.class = FB_SYMBCLASS_PARAM )
+	assert( r.class = FB_SYMBCLASS_PARAM )
 
-	var match = typeCalcMatch( l->typ, l->subtype, l->param.mode, r->typ, r->subtype )
+	var match = typeCalcMatch( l.typ, l.subtype, l.param.mode, r.typ, r.subtype )
 	if( match = FB_OVLPROC_NO_MATCH ) then
 		return FB_OVLPROC_NO_MATCH
 	end if
 
-	if( l->param.mode <> r->param.mode or symbIsByvalArray( l ) <> symbIsByvalArray( r ) ) then
+	if( l.param.mode <> r.param.mode or symbIsByvalArray( @l ) <> symbIsByvalArray( @r ) ) then
 		return FB_OVLPROC_NO_MATCH
 	end if
 
 	'' Check Bydesc dimensions
-	if( l->param.mode = FB_PARAMMODE_BYDESC ) then
-		if( l->param.bydescdimensions <> r->param.bydescdimensions ) then
+	if( l.param.mode = FB_PARAMMODE_BYDESC ) then
+		if( l.param.bydescdimensions <> r.param.bydescdimensions ) then
 			return FB_OVLPROC_NO_MATCH
 		end if
 	end if
@@ -3386,7 +3409,7 @@ function symbCalcProcMatch _
 			errmsg = FB_ERRMSG_OVERRIDEPARAMSDIFFER
 			return FB_OVLPROC_NO_MATCH
 		end if
-		var parammatch = symbCalcParamMatch( rparam, lparam )
+		var parammatch = symbCalcParamMatch( *rparam, *lparam )
 		if( parammatch = FB_OVLPROC_NO_MATCH ) then
 			errmsg = FB_ERRMSG_OVERRIDEPARAMSDIFFER
 			return FB_OVLPROC_NO_MATCH
@@ -3416,6 +3439,7 @@ sub symbProcCheckOverridden _
 
 	dim as FBSYMBOL ptr overridden = any
 
+	if( proc = NULL ) then exit sub
 	overridden = symbProcGetOverridden( proc )
 
 	'' Overriding anything?
@@ -3448,26 +3472,30 @@ sub symbProcCheckOverridden _
 end sub
 
 sub symbProcSetVtableIndex( byval proc as FBSYMBOL ptr, byval i as integer )
+	if( proc = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 	symbProcAllocExt( proc )
 	proc->proc.ext->vtableindex = i
 end sub
 
 function symbProcGetVtableIndex( byval proc as FBSYMBOL ptr ) as integer
-	if( proc->proc.ext ) then
+	if( (proc <> NULL) andalso (proc->proc.ext <> NULL) ) then
 		return proc->proc.ext->vtableindex
 	end if
 	return 0
 end function
 
 function symbProcGetOverridden( byval proc as FBSYMBOL ptr ) as FBSYMBOL ptr
-	if( proc->proc.ext ) then
+	if( (proc <> NULL) andalso (proc->proc.ext <> NULL) ) then
 		return proc->proc.ext->overridden
 	end if
 	return NULL
 end function
 
 function symbGetProcResult( byval proc as FBSYMBOL ptr ) as FBSYMBOL ptr
-	if( proc->proc.ext ) then
+	if( (proc <> NULL) andalso (proc->proc.ext <> NULL) ) then
 		return proc->proc.ext->res
 	end if
 	return NULL
@@ -3476,6 +3504,7 @@ end function
 function symbProcHasFwdRefInSignature( byval proc as FBSYMBOL ptr ) as integer
 	dim as FBSYMBOL ptr param = any
 
+	if( proc = NULL ) then return FALSE
 	assert( symbIsProc( proc ) )
 
 	'' Check result type
@@ -3497,8 +3526,8 @@ function symbProcHasFwdRefInSignature( byval proc as FBSYMBOL ptr ) as integer
 	return FALSE
 end function
 
-private sub hSubOrFuncToStr( byref s as string, byval proc as FBSYMBOL ptr )
-	if( symbGetType( proc ) = FB_DATATYPE_VOID ) then
+private sub hSubOrFuncToStr( byref s as string, byref proc as const FBSYMBOL )
+	if( symbGetType( @proc ) = FB_DATATYPE_VOID ) then
 		s += "sub"
 	else
 		s += "function"
@@ -3506,10 +3535,10 @@ private sub hSubOrFuncToStr( byref s as string, byval proc as FBSYMBOL ptr )
 end sub
 
 '' Append calling convention, if it differs from the default
-private sub hProcModeToStr( byref s as string, byval proc as FBSYMBOL ptr )
+private sub hProcModeToStr( byref s as string, byref proc as const FBSYMBOL )
 	'' Ctors/Dtors currently always default to CDECL, see cProcHeader()
-	if( symbIsConstructor( proc ) or symbIsDestructor1( proc ) or symbIsDestructor0( proc ) ) then
-		select case( symbGetProcMode( proc ) )
+	if( symbIsConstructor( @proc ) or symbIsDestructor1( @proc ) or symbIsDestructor0( @proc ) ) then
+		select case( symbGetProcMode( @proc ) )
 		case FB_FUNCMODE_STDCALL, FB_FUNCMODE_STDCALL_MS
 			s += " stdcall"
 		case FB_FUNCMODE_THISCALL
@@ -3526,7 +3555,7 @@ private sub hProcModeToStr( byref s as string, byval proc as FBSYMBOL ptr )
 		end select
 	else
 		'' Others default to FBCALL
-		select case( symbGetProcMode( proc ) )
+		select case( symbGetProcMode( @proc ) )
 		case FB_FUNCMODE_STDCALL, FB_FUNCMODE_STDCALL_MS
 			select case( env.target.fbcall )
 			case FB_FUNCMODE_STDCALL, FB_FUNCMODE_STDCALL_MS
@@ -3573,23 +3602,24 @@ function hDumpDynamicArrayDimensions( byval dimensions as integer ) as string
 	DZstrAllocate( s, 0 )
 end function
 
-private sub hParamsToStr( byref s as string, byval proc as FBSYMBOL ptr )
+private sub hParamsToStr( byref s as string, byref proc as const FBSYMBOL )
 	s += "("
 	dim as DZSTRING params
 	DZstrZero( params )
 
-	var param = symbGetProcHeadParam( proc )
+	dim as FBSYMBOL ptr param = symbGetProcHeadParam( @proc )
 
 	'' Method? Skip the instance pointer
-	if( (param <> NULL) and symbIsMethod( proc ) ) then
+	if( (param <> NULL) andalso symbIsMethod( @proc ) ) then
 		param = symbGetParamNext( param )
 	end if
 
 	while( param )
 		var parammode = symbGetParamMode( param )
 
-		select case( parammode )
-		case FB_PARAMMODE_BYVAL, FB_PARAMMODE_BYREF, FB_PARAMMODE_BYDESC
+		if( parammode = FB_PARAMMODE_VARARG ) then
+			DZstrConcatAssign( params, "..." )
+		else
 			select case( parammode )
 			case FB_PARAMMODE_BYVAL, FB_PARAMMODE_BYREF
 				'' Byval/Byref, if different from default, at least in -lang fb.
@@ -3610,19 +3640,12 @@ private sub hParamsToStr( byref s as string, byval proc as FBSYMBOL ptr )
 					DZstrConcatAssign( params, "byval " )
 				end if
 				DZstrConcatAssign( params, hDumpDynamicArrayDimensions( param->param.bydescdimensions ) )
-				case else
-					'' The outer dispatch accepts only BYVAL, BYREF and BYDESC.
-					errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-				end select
-
-			'' Parameter's data type
+			case else
+				errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+				exit while
+			end select
 			DZstrConcatAssign( params, "as " + symbTypeToStr( param->typ, param->subtype ) )
-
-		case FB_PARAMMODE_VARARG
-			DZstrConcatAssign( params, "..." )
-		case else
-			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-		end select
+		end if
 
 		param = symbGetParamNext( param )
 		if( param ) then
@@ -3638,25 +3661,26 @@ private sub hParamsToStr( byref s as string, byval proc as FBSYMBOL ptr )
 	s += ")"
 end sub
 
-private sub hResultToStr( byref s as string, byval proc as FBSYMBOL ptr )
+private sub hResultToStr( byref s as string, byref proc as const FBSYMBOL )
 	'' Function result
-	if( symbGetType( proc ) <> FB_DATATYPE_VOID ) then
-		if( symbIsReturnByRef( proc ) ) then
+	if( symbGetType( @proc ) <> FB_DATATYPE_VOID ) then
+		if( symbIsReturnByRef( @proc ) ) then
 			s += " byref"
 		end if
-		s += " as " + symbTypeToStr( proc->typ, proc->subtype )
+		s += " as " + symbTypeToStr( proc.typ, proc.subtype )
 	end if
 end sub
 
 function symbProcPtrToStr( byval proc as FBSYMBOL ptr ) as string
+	if( proc = NULL ) then return ""
 	dim s as string
 
-	hSubOrFuncToStr( s, proc )
-	hProcModeToStr( s, proc )
-	hParamsToStr( s, proc )
-	hResultToStr( s, proc )
+	hSubOrFuncToStr( s, *proc )
+	hProcModeToStr( s, *proc )
+	hParamsToStr( s, *proc )
+	hResultToStr( s, *proc )
 
-	function = s
+	return s
 end function
 
 function symbGetFullProcName( byval proc as FBSYMBOL ptr ) as zstring ptr
@@ -3699,9 +3723,9 @@ end function
 function symbMethodToStr( byval proc as FBSYMBOL ptr ) as string
 	if( proc = NULL ) then return ""
 	var s = *symbGetFullProcName( proc )
-	hProcModeToStr( s, proc )
-	hParamsToStr( s, proc )
-	hResultToStr( s, proc )
+	hProcModeToStr( s, *proc )
+	hParamsToStr( s, *proc )
+	hResultToStr( s, *proc )
 	return s
 end function
 
@@ -3732,6 +3756,7 @@ function symbAreProcModesEqual _
 
 	dim as integer a = any, b = any
 
+	if( (proca = NULL) orelse (procb = NULL) ) then return FALSE
 	a = symbGetProcMode( proca )
 	b = symbGetProcMode( procb )
 

@@ -156,6 +156,10 @@ private const SEMANTIC_MODEL_MAX_IMPLICIT_CALLS_PER_MODEL = 1000000
 '' the reader's row ceiling while the finite byte cap remains the final bound.
 private const SEMANTIC_MODEL_MAX_DETAILS_PER_MODEL = 83886080
 private const SEMANTIC_MODEL_MAX_OPERATION_WRAPPER_DEPTH = 64
+'' Identities and traversal marks reserve zero. Never wrap a live counter.
+private const SEMANTIC_MODEL_LAST_IDENTITY = &hFFFFFFFFFFFFFFFFull
+private const SEMANTIC_MODEL_LAST_DETAIL_ID = &h7fffffffffffffffLL
+private const SEMANTIC_MODEL_SHA256_HEX_DIGITS = 64
 '' Keep one malformed or pathological procedure from expanding a sidecar without bound.
 private const SEMANTIC_MODEL_MAX_CALL_SIGNATURE_BYTES = 1048576
 private const SEMANTIC_MODEL_MAX_SOURCE_CONTEXTS = FB_MAXINCRECLEVEL + 1
@@ -209,6 +213,13 @@ end type
 private type SEMANTIC_MODEL_SYMBOL_SLOT
 	identity    as ulongint
 	id          as integer
+end type
+
+'' A rehash builds a private table, then publishes both fields together.
+'' The serial exporter owns the slot storage across module resets.
+private type SEMANTIC_MODEL_SYMBOL_INDEX
+	slots       as SEMANTIC_MODEL_SYMBOL_SLOT ptr
+	capacity    as integer
 end type
 
 private type SEMANTIC_MODEL_NODEFRAME
@@ -319,8 +330,7 @@ dim shared as uinteger semantic_model_module_buffer_capacity
 dim shared as integer semantic_model_symbol_count
 dim shared as SEMANTIC_MODEL_SYMBOL ptr semantic_model_symbols
 dim shared as integer semantic_model_symbol_capacity
-dim shared as SEMANTIC_MODEL_SYMBOL_SLOT ptr semantic_model_symbol_index
-dim shared as integer semantic_model_symbol_index_capacity
+dim shared as SEMANTIC_MODEL_SYMBOL_INDEX symbol_index
 dim shared as ulongint semantic_model_next_symbol_identity
 dim shared as ulongint semantic_model_visit
 dim shared as longint semantic_model_detail_count
@@ -423,8 +433,8 @@ end function
 #define hModelByteNeedsEscape(b) (((b) < asc(" ")) orelse ((b) > asc("~")) orelse ((b) = asc("%")))
 
 private function hSemanticModelEscape(byref value as const string) as string
-	const HEXDIGITS = "0123456789ABCDEF"
-	const HEX_BASE = len(HEXDIGITS)
+	const HEX_BASE = 16
+	static as const zstring * (HEX_BASE + 1) HEXDIGITS = "0123456789ABCDEF"
 	const ESCAPE_BYTES = len("%00")
 	const EXTRA_BYTES = ESCAPE_BYTES - 1
 	dim as integer i, output_position, output_length
@@ -459,8 +469,8 @@ private function hSemanticModelEscape(byref value as const string) as string
 		bytevalue = value[i]
 		if( hModelByteNeedsEscape(bytevalue) ) then
 			result[output_position] = asc("%")
-			result[output_position + 1] = asc(HEXDIGITS, (bytevalue \ HEX_BASE) + 1)
-			result[output_position + EXTRA_BYTES] = asc(HEXDIGITS, (bytevalue mod HEX_BASE) + 1)
+			result[output_position + 1] = HEXDIGITS[bytevalue \ HEX_BASE]
+			result[output_position + EXTRA_BYTES] = HEXDIGITS[bytevalue mod HEX_BASE]
 			output_position += ESCAPE_BYTES
 		else
 			result[output_position] = bytevalue
@@ -562,7 +572,8 @@ private sub hSemanticModelAppendBytes(byval source as const any ptr, _
 	memcpy(semantic_model_module_buffer + semantic_model_module_buffer_len, source, _
 		byte_count)
 	semantic_model_module_buffer_len = required
-	semantic_model_module_buffer[semantic_model_module_buffer_len] = 0
+	'' The module cap keeps the trailing NUL within signed pointer offsets.
+	semantic_model_module_buffer[cint(required)] = 0
 end sub
 
 private sub hFlushParserObservations( )
@@ -603,25 +614,30 @@ private sub hSemanticModelAppendLine(byref value as const string)
 		semantic_model_last_expression_shape = ""
 		semantic_model_last_expression_had_operator_override = FALSE
 	end if
-	dim as integer record_bytes
+	dim as uinteger record_bytes
 	if( is_expression ) then semantic_binary_expression_checkpoint = semantic_binary_dictionary.count
 	if( semantic_binary_text ) then
 		dim as string line_text = value + NEWLINE
-		record_bytes = len(line_text)
+		if( len(line_text) <> len(value) + len(NEWLINE) ) then
+			fbSemanticModelFailAt("text semantic record allocation failed")
+			exit sub
+		end if
+		record_bytes = cuint(len(line_text))
 		hSemanticModelAppendBytes(strptr(line_text), record_bytes)
 	else
-		if( FbcSemBuildFrame(semantic_binary_frame, semantic_binary_dictionary, value) = 0 ) then
+		if( (FbcSemBuildFrame(semantic_binary_frame, semantic_binary_dictionary, value) = 0) orelse _
+		    (semantic_binary_frame.used <= 0) orelse (semantic_binary_frame.used > len(semantic_binary_frame.data)) ) then
 			fbSemanticModelFailAt("binary semantic record encoding failed")
 			exit sub
 		end if
-		record_bytes = semantic_binary_frame.used
+		record_bytes = cuint(semantic_binary_frame.used)
 		hSemanticModelAppendBytes(strptr(semantic_binary_frame.data), record_bytes)
 		'' Avoid retaining an unusually long literal for the rest of the file.
 		if( len(semantic_binary_frame.data) > SEMANTIC_MODEL_WINDOW_BYTES ) then semantic_binary_frame.data = ""
 	end if
 
 	'' A spill can move the start of this record back to byte zero.
-	if( is_expression and (semantic_model_module_failed = FALSE) ) then
+	if( is_expression andalso (semantic_model_module_failed = FALSE) ) then
 		semantic_model_last_expression_buffer_start = semantic_model_module_buffer_len - record_bytes
 	end if
 end sub
@@ -715,7 +731,7 @@ sub fbSemanticModelFail( )
 		dim as string reason = semantic_model_failure_reason
 		if( len(reason) = 0 ) then reason = "export invariant or output failure"
 		semantic_model_failure_summary = reason + _
-			" buffer=" + hSemanticModelNumber(semantic_model_journal_bytes + semantic_model_module_buffer_len) + "/" + _
+			" buffer=" + hSemanticModelNumber(clngint(semantic_model_journal_bytes) + clngint(semantic_model_module_buffer_len)) + "/" + _
 			hSemanticModelNumber(SEMANTIC_MODEL_MAX_MODULE_BUFFER_BYTES) + _
 			" symbols=" + hSemanticModelNumber(semantic_model_symbol_count) + "/" + _
 			hSemanticModelNumber(SEMANTIC_MODEL_MAX_SYMBOLS) + _
@@ -744,7 +760,7 @@ function fbSemanticModelNumber(byval value as longint) as string
 end function
 
 function fbSemanticModelNextDetailIdentity( ) as longint
-	if( semantic_model_observation_identity = &h7fffffffffffffffLL ) then
+	if( semantic_model_observation_identity = SEMANTIC_MODEL_LAST_DETAIL_ID ) then
 		fbSemanticModelFailAt("observation identity overflow")
 		return 0
 	end if
@@ -760,6 +776,15 @@ function fbSemanticModelEscape(byref value as const string) as string
 	return hSemanticModelEscape(value)
 end function
 
+private function hStartsIdentifier(byval firstchar as integer) as integer
+	select case firstchar
+	case asc("A") to asc("Z"), asc("a") to asc("z"), asc("_")
+		return TRUE
+	case else
+		return FALSE
+	end select
+end function
+
 '' The lexer supplies actual consumed tokens. Raw input coordinates avoid
 '' #LINE remapping, and replacement text has no invented physical spacing.
 '' One million receipts is a finite per-module bound in addition to the
@@ -769,16 +794,12 @@ sub fbSemanticModelConsumedKeyword(byval token as FBTOKEN ptr)
 	if( fbSemanticModelFullEnabled( ) = FALSE ) then exit sub
 	if( (semantic_model_module_open = FALSE) or semantic_model_module_failed ) then exit sub
 	if( token = NULL ) then exit sub
+	if( (token->source.raw_valid = FALSE) orelse (token->source.source_context < 1) orelse _
+		(token->source.macro_identity <> 0) ) then exit sub
 	select case token->class
 	case FB_TKCLASS_KEYWORD, FB_TKCLASS_QUIRKWD, FB_TKCLASS_OPERATOR
-	case else: exit sub
-	end select
-	if( (token->source.raw_valid = FALSE) or (token->source.source_context < 1) or _
-		(token->source.macro_identity <> 0) ) then exit sub
-	dim as integer firstchar = asc(token->text)
-	select case firstchar
-	case asc("A") to asc("Z"), asc("a") to asc("z"), asc("_")
 		'' Named keywords and operators start like an identifier.
+		if( hStartsIdentifier(asc(token->text)) = FALSE ) then exit sub
 	case else
 		exit sub
 	end select
@@ -860,7 +881,7 @@ private function hSemanticModelReplaceLastExpressionFact(byref expression_fact a
 
 	'' Keep the existing expression identity and replace only the staged E record.
 	semantic_model_module_buffer_len = semantic_model_last_expression_buffer_start
-	semantic_model_module_buffer[semantic_model_module_buffer_len] = 0
+	semantic_model_module_buffer[cint(semantic_model_module_buffer_len)] = 0
 	FbcSemRollback(semantic_binary_dictionary, semantic_binary_expression_checkpoint)
 	hSemanticModelAppendLine("E" + TABCHAR + _
 		hSemanticModelNumber(semantic_model_expression_count + _
@@ -868,6 +889,13 @@ private function hSemanticModelReplaceLastExpressionFact(byref expression_fact a
 	if( semantic_model_module_failed ) then return FALSE
 	semantic_model_last_expression_fact = expression_fact
 	return TRUE
+end function
+
+'' Headers, dependencies and the footer are complete records written outside
+'' the module buffer. Both encoders return an empty string on failure.
+private function hSemanticModelWriteRecord( byref record as const string ) as integer
+	if( len(record) = 0 ) then return FALSE
+	return fbSemanticOutputWrite(semantic_model_output, strptr(record), cuint(len(record)))
 end function
 
 private sub hSemanticModelWriteDependencies( )
@@ -879,8 +907,8 @@ private sub hSemanticModelWriteDependencies( )
 		else
 			line_text = FbcSemEncodeRecord(semantic_binary_dictionary, line_text)
 		end if
-		if( (len(line_text) = 0) orelse (fbSemanticOutputWrite(semantic_model_output, strptr(line_text), len(line_text)) = 0) ) then
-			fbSemanticModelFailAt("semantic-model.bas:441")
+		if( hSemanticModelWriteRecord(line_text) = FALSE ) then
+			fbSemanticModelFailAt("dependency record write failed")
 			exit sub
 		end if
 	next
@@ -954,7 +982,7 @@ sub fbSemanticModelInitializeSymbol(byval sym as FBSYMBOL ptr)
 	if( sym = NULL ) then exit sub
 	if( sym->semantic_model_identity <> 0 ) then exit sub
 	if( semantic_model_file_open = FALSE ) then exit sub
-	if( semantic_model_next_symbol_identity = &hFFFFFFFFFFFFFFFFull ) then
+	if( semantic_model_next_symbol_identity = SEMANTIC_MODEL_LAST_IDENTITY ) then
 		fbSemanticModelFailAt("symbol identity exhausted")
 		exit sub
 	end if
@@ -979,54 +1007,71 @@ end sub
 '' Capacities are powers of two. Identity zero denotes an empty slot.
 '' Lookup, rehash and insertion must all follow the same probe sequence.
 private function hSemanticModelSymbolSlot _
-	( byval slots as SEMANTIC_MODEL_SYMBOL_SLOT ptr, byval capacity as integer, byval identity as ulongint ) as integer
+	( byref lookup as const SEMANTIC_MODEL_SYMBOL_INDEX, byval identity as ulongint ) as integer
 
-	dim as integer mask = capacity - 1
+	if( (lookup.slots = NULL) orelse (lookup.capacity <= 0) orelse (identity = 0) ) then return INVALID
+
+	'' Fold all 64 identity bits down to the low byte used by the smallest
+	'' table. Larger tables use the additional bits selected by the mask.
+	const BITS_PER_BYTE = 8
 	dim as ulongint key = identity
-	key xor= key shr 4
-	key xor= key shr 13
-	key xor= key shr 23
-	key xor= key shr 37
-	dim as integer slot = cint(key and culngint(mask))
-	while( (slots[slot].identity <> 0) andalso (slots[slot].identity <> identity) )
+	key xor= key shr (sizeof(ulong) * BITS_PER_BYTE)
+	key xor= key shr (sizeof(ushort) * BITS_PER_BYTE)
+	key xor= key shr BITS_PER_BYTE
+
+	dim as integer mask = lookup.capacity - 1
+	dim as integer first = cint(key and culngint(mask))
+	dim as integer slot = first
+	do
+		var found = lookup.slots[slot].identity
+		if( (found = 0) orelse (found = identity) ) then return slot
 		slot = (slot + 1) and mask
-	wend
-	return slot
+	loop until( slot = first )
+
+	'' A valid index is less than half full. Do not loop indefinitely if
+	'' an internal count disagrees with the occupied slots.
+	return INVALID
 end function
 
 private function hSemanticModelGrowSymbolIndex(byval new_capacity as integer) as integer
-	dim as SEMANTIC_MODEL_SYMBOL_SLOT ptr new_index
-	dim as integer slot_index
+	dim as SEMANTIC_MODEL_SYMBOL_INDEX replacement
 
 	if( (new_capacity <= semantic_model_symbol_count) orelse _
-		(new_capacity > SEMANTIC_MODEL_MAX_SYMBOL_INDEX_CAPACITY) ) then return FALSE
-	new_index = callocate(cuint(new_capacity), sizeof(SEMANTIC_MODEL_SYMBOL_SLOT))
-	if( new_index = NULL ) then return FALSE
+	    (new_capacity > SEMANTIC_MODEL_MAX_SYMBOL_INDEX_CAPACITY) ) then return FALSE
+	if( (new_capacity and (new_capacity - 1)) <> 0 ) then return FALSE
+
+	replacement.capacity = new_capacity
+	replacement.slots = callocate(cuint(new_capacity), sizeof(SEMANTIC_MODEL_SYMBOL_SLOT))
+	if( replacement.slots = NULL ) then return FALSE
 
 	for i as integer = 0 to semantic_model_symbol_count - 1
-		slot_index = hSemanticModelSymbolSlot(new_index, new_capacity, semantic_model_symbols[i].identity)
-		new_index[slot_index].identity = semantic_model_symbols[i].identity
-		new_index[slot_index].id = i + 1
+		var identity = semantic_model_symbols[i].identity
+		var slot = hSemanticModelSymbolSlot(replacement, identity)
+		if( (slot = INVALID) orelse (replacement.slots[slot].identity <> 0) ) then
+			deallocate(replacement.slots)
+			return FALSE
+		end if
+		replacement.slots[slot].identity = identity
+		replacement.slots[slot].id = i + 1
 	next
 
-	if( semantic_model_symbol_index <> NULL ) then deallocate(semantic_model_symbol_index)
-	semantic_model_symbol_index = new_index
-	semantic_model_symbol_index_capacity = new_capacity
+	if( symbol_index.slots <> NULL ) then deallocate(symbol_index.slots)
+	symbol_index = replacement
 	return TRUE
 end function
 
 private function hSemanticModelEnsureSymbolIndex() as integer
-	if( semantic_model_symbol_index_capacity = 0 ) then
+	if( symbol_index.capacity = 0 ) then
 		return hSemanticModelGrowSymbolIndex(SEMANTIC_MODEL_INITIAL_SYMBOL_INDEX_CAPACITY)
 	end if
 
 	if( (semantic_model_symbol_count + 1) * SEMANTIC_MODEL_SLOTS_PER_SYMBOL >= _
-		semantic_model_symbol_index_capacity ) then
-		if( semantic_model_symbol_index_capacity >= _
+		symbol_index.capacity ) then
+		if( symbol_index.capacity >= _
 			SEMANTIC_MODEL_MAX_SYMBOL_INDEX_CAPACITY ) then
 			return FALSE
 		end if
-		return hSemanticModelGrowSymbolIndex(fbSemanticModelNextCapacity(semantic_model_symbol_index_capacity, _
+		return hSemanticModelGrowSymbolIndex(fbSemanticModelNextCapacity(symbol_index.capacity, _
 			SEMANTIC_MODEL_MAX_SYMBOL_INDEX_CAPACITY))
 	end if
 
@@ -1038,17 +1083,54 @@ private function hSemanticModelFindSymbol(byval sym as FBSYMBOL ptr) as integer
 	if( hSemanticModelHasSymbol(sym) = FALSE ) then return -1
 	dim as ulongint identity = sym->semantic_model_identity
 
-	if( (identity = 0) orelse (semantic_model_symbol_index_capacity = 0) ) then return -1
-	slot_index = hSemanticModelSymbolSlot(semantic_model_symbol_index, semantic_model_symbol_index_capacity, identity)
-	return semantic_model_symbol_index[slot_index].id - 1
+	if( (identity = 0) orelse (symbol_index.capacity = 0) ) then return -1
+	slot_index = hSemanticModelSymbolSlot(symbol_index, identity)
+	if( slot_index = INVALID ) then
+		fbSemanticModelFailAt("invalid symbol lookup table")
+		return INVALID
+	end if
+	return symbol_index.slots[slot_index].id - 1
+end function
+
+private function hSemanticModelReserveSymbol( ) as integer
+	dim as SEMANTIC_MODEL_SYMBOL ptr resized_symbols
+	if( semantic_model_total_symbol_count + semantic_model_symbol_count >= _
+		SEMANTIC_MODEL_MAX_SYMBOL_IDENTITIES ) then
+		fbSemanticModelFailAt("symbol identity limit")
+		return FALSE
+	end if
+	if( semantic_model_symbol_count >= SEMANTIC_MODEL_MAX_SYMBOLS ) then
+		fbSemanticModelFailAt("symbol count limit")
+		return FALSE
+	end if
+	if( hSemanticModelEnsureSymbolIndex() = FALSE ) then
+		fbSemanticModelFailAt("symbol index capacity or allocation failure")
+		return FALSE
+	end if
+
+	if( semantic_model_symbol_count >= semantic_model_symbol_capacity ) then
+		dim as integer new_capacity
+		if( semantic_model_symbol_capacity = 0 ) then
+			new_capacity = SEMANTIC_MODEL_INITIAL_SYMBOL_CAPACITY
+			resized_symbols = callocate(cuint(new_capacity), sizeof(SEMANTIC_MODEL_SYMBOL))
+		else
+			new_capacity = fbSemanticModelNextCapacity(semantic_model_symbol_capacity, SEMANTIC_MODEL_MAX_SYMBOLS)
+			resized_symbols = reallocate(semantic_model_symbols, cuint(new_capacity) * sizeof(SEMANTIC_MODEL_SYMBOL))
+		end if
+		if( resized_symbols = NULL ) then
+			fbSemanticModelFailAt("symbol table allocation failed")
+			return FALSE
+		end if
+		semantic_model_symbols = resized_symbols
+		semantic_model_symbol_capacity = new_capacity
+	end if
+	return TRUE
 end function
 
 private function hSemanticModelSymbolId(byval sym as FBSYMBOL ptr) as longint
 	dim as integer index
 	dim as longint symbolid
 	dim as longint subtypeid, parentid
-	dim as integer slot_index
-	dim as SEMANTIC_MODEL_SYMBOL ptr resized_symbols
 	dim as string symbolname
 
 	if( hSemanticModelHasSymbol(sym) = FALSE ) then
@@ -1060,53 +1142,24 @@ private function hSemanticModelSymbolId(byval sym as FBSYMBOL ptr) as longint
 	end if
 
 	index = hSemanticModelFindSymbol(sym)
-	'' Publish the ID before following parent/type links. A recursive UDT
-	'' can then reuse its ID while its first record is still being built.
-	if( index >= 0 ) then
-		return semantic_model_total_symbol_count + index + 1
-	else
-		if( semantic_model_total_symbol_count + semantic_model_symbol_count >= _
-			SEMANTIC_MODEL_MAX_SYMBOL_IDENTITIES ) then
-			fbSemanticModelFailAt("symbol identity limit")
-			return 0
-		end if
-		if( semantic_model_symbol_count >= SEMANTIC_MODEL_MAX_SYMBOLS ) then
-			fbSemanticModelFailAt("symbol count limit")
-			return 0
-		end if
-		if( hSemanticModelEnsureSymbolIndex() = FALSE ) then
-			fbSemanticModelFailAt("symbol index capacity or allocation failure")
-			return 0
-		end if
+	if( index >= 0 ) then return semantic_model_total_symbol_count + index + 1
+	if( hSemanticModelReserveSymbol( ) = FALSE ) then return 0
 
-		if( semantic_model_symbol_count >= semantic_model_symbol_capacity ) then
-			dim as integer new_capacity
-			if( semantic_model_symbol_capacity = 0 ) then
-				new_capacity = SEMANTIC_MODEL_INITIAL_SYMBOL_CAPACITY
-				resized_symbols = callocate(new_capacity, sizeof(SEMANTIC_MODEL_SYMBOL))
-			else
-				new_capacity = fbSemanticModelNextCapacity(semantic_model_symbol_capacity, SEMANTIC_MODEL_MAX_SYMBOLS)
-				resized_symbols = reallocate(semantic_model_symbols, new_capacity * sizeof(SEMANTIC_MODEL_SYMBOL))
-			end if
-			if( resized_symbols = NULL ) then
-				fbSemanticModelFailAt("symbol table allocation failed")
-				return 0
-			end if
-			semantic_model_symbols = resized_symbols
-			semantic_model_symbol_capacity = new_capacity
-		end if
-
-		index = semantic_model_symbol_count
-		'' A slot may be reused after a module commits. Clear all export flags
-		'' together, including any added to SEMANTIC_MODEL_SYMBOL in future.
-		semantic_model_symbols[index] = type<SEMANTIC_MODEL_SYMBOL>(sym, sym->semantic_model_identity)
-		semantic_model_symbol_count += 1
-
-		slot_index = hSemanticModelSymbolSlot(semantic_model_symbol_index, _
-			semantic_model_symbol_index_capacity, sym->semantic_model_identity)
-		semantic_model_symbol_index[slot_index].identity = sym->semantic_model_identity
-		semantic_model_symbol_index[slot_index].id = index + 1
+	'' Reserve can grow the index. Find the insertion slot in the new
+	'' table before publishing anything that can refer back to this symbol.
+	var slot = hSemanticModelSymbolSlot(symbol_index, sym->semantic_model_identity)
+	if( (slot = INVALID) orelse (symbol_index.slots[slot].identity <> 0) ) then
+		fbSemanticModelFailAt("invalid symbol insertion slot")
+		return 0
 	end if
+
+	'' Clear flags from the preceding module, then publish the ID before
+	'' following any parent or subtype links. Recursive UDTs reuse this ID.
+	index = semantic_model_symbol_count
+	semantic_model_symbols[index] = type<SEMANTIC_MODEL_SYMBOL>(sym, sym->semantic_model_identity)
+	semantic_model_symbol_count += 1
+	symbol_index.slots[slot].identity = sym->semantic_model_identity
+	symbol_index.slots[slot].id = index + 1
 
 	symbolid = semantic_model_total_symbol_count + index + 1
 
@@ -1157,7 +1210,7 @@ function fbSemanticModelClaimWideLiteralPrefix( byval sym as FBSYMBOL ptr ) as i
 end function
 
 function fbSemanticModelNextVisit( ) as ulongint
-	if( semantic_model_visit = &hFFFFFFFFFFFFFFFFull ) then
+	if( semantic_model_visit = SEMANTIC_MODEL_LAST_IDENTITY ) then
 		fbSemanticModelFailAt("semantic-model.bas:711")
 		return 0
 	end if
@@ -1207,13 +1260,13 @@ sub fbSemanticModelSetDeclarationName(byval sym as FBSYMBOL ptr, byval declared_
 	if( index < 0 ) then exit sub
 	dim as integer bytes = len(*declared_name)
 	if( bytes > FB_MAXNAMELEN ) then
-		fbSemanticModelFailAt("semantic-model.bas:760")
+		fbSemanticModelFailAt("declaration name exceeds identifier length")
 		exit sub
 	end if
 	if( semantic_model_symbols[index].declaration_name = NULL ) then
-		semantic_model_symbols[index].declaration_name = allocate(bytes + 1)
+		semantic_model_symbols[index].declaration_name = allocate(cuint(bytes) + 1)
 		if( semantic_model_symbols[index].declaration_name = NULL ) then
-			fbSemanticModelFailAt("semantic-model.bas:766")
+			fbSemanticModelFailAt("declaration name allocation failed")
 			exit sub
 		end if
 		*semantic_model_symbols[index].declaration_name = *declared_name
@@ -2256,13 +2309,14 @@ end function
 '' A member can be declared in an enum nested in its aggregate. Stop at any
 '' other owner: procedure locals are not members of the enclosing type.
 private function hSemanticModelIsNonfieldMember(byval sym as FBSYMBOL ptr) as integer
-	if( symbIsField(sym) ) then return FALSE
+	if( hSemanticModelHasSymbol(sym) = FALSE ) then return FALSE
+	if( symbIsField(sym) orelse (sym->symtb = NULL) ) then return FALSE
 	dim as FBSYMBOL ptr owner = symbGetParent(sym)
 	'' Bound a malformed owner chain; ordinary declarations need one step.
 	for depth as integer = 0 to SEMANTIC_MODEL_MAX_MEMBER_DEPTH - 1
 		if( owner = NULL ) then return FALSE
 		if( symbIsStruct(owner) ) then return TRUE
-		if( symbIsEnum(owner) = FALSE ) then return FALSE
+		if( (symbIsEnum(owner) = FALSE) orelse (owner->symtb = NULL) ) then return FALSE
 		owner = symbGetParent(owner)
 	next
 	fbSemanticModelFailAt("nonfield member owner depth")
@@ -2374,10 +2428,7 @@ end sub
 sub fbSemanticModelCaptureIdentifierHint(byval token as FBTOKEN ptr)
 	if( fbSemanticExtraFactsEnabled(FB_SEMEXTRA_HINTS) = FALSE ) then exit sub
     if( (fbSemanticModelFullEnabled( ) = FALSE) orelse (semantic_model_module_open = FALSE) orelse (token = NULL) ) then exit sub
-    select case token->class
-    case FB_TKCLASS_IDENTIFIER, FB_TKCLASS_QUIRKWD, FB_TKCLASS_KEYWORD
-    case else: exit sub
-    end select
+    if( (token->class < FB_TKCLASS_IDENTIFIER) orelse (token->class > FB_TKCLASS_QUIRKWD) ) then exit sub
     dim as string key = hHintKey(token->source)
     dim as integer bucket = hHintBucket(key)
     dim as integer slot = semantic_hint_buckets(bucket)
@@ -2848,7 +2899,7 @@ sub fbSemanticModelExplicitConstruction _
 	dim as longint typeid = hSemanticModelSymbolId(owner_type)
 	dim as longint targetid = hSemanticModelSymbolId(selected->sym)
 	dim as longint sourceid = fbSemanticModelCurrentSource( )
-	if( (typeid <= 0) or (targetid <= 0) or (sourceid <= 0) or semantic_model_module_failed ) then exit sub
+	if( (typeid <= 0) orelse (targetid <= 0) orelse (sourceid <= 0) orelse semantic_model_module_failed ) then exit sub
 	semantic_model_module_temporary_construction_count += 1
 	dim as string role = "temporary-construction:" + hSemanticModelNumber(semantic_model_module_temporary_construction_count)
 	dim as string payload = hSemanticModelNumber(targetid) + TABCHAR + _
@@ -2870,10 +2921,10 @@ private sub hSemanticModelEmitImplicitCall _
 	)
 
 	if( hSemanticModelImplicitCallKindSupported(call_kind) = FALSE ) then exit sub
-	if( (semantic_model_file_open = FALSE) or _
-		(semantic_model_module_open = FALSE) or _
-		(semantic_model_expressions_only) or _
-		(semantic_model_module_failed) or _
+	if( (semantic_model_file_open = FALSE) orelse _
+		(semantic_model_module_open = FALSE) orelse _
+		(semantic_model_expressions_only) orelse _
+		(semantic_model_module_failed) orelse _
 		(hSemanticModelHasSymbol(owner) = FALSE) orelse _
 		(hSemanticModelHasSymbol(target) = FALSE) ) then
 		exit sub
@@ -2931,7 +2982,7 @@ private sub hSemanticModelEmitImplicitCall _
 	dim as longint ownerid = hSemanticModelSymbolId(owner)
 	dim as longint targetid = hSemanticModelSymbolId(target)
 	dim as longint typeid = hSemanticModelSymbolId(owner_type)
-	if( (ownerid = 0) or (targetid = 0) or (typeid = 0) or _
+	if( (ownerid = 0) orelse (targetid = 0) orelse (typeid = 0) orelse _
 		(semantic_model_module_failed) ) then exit sub
 
 	hSemanticModelAppendLine("I" + TABCHAR + hSemanticModelNumber(ownerid) + _
@@ -2981,9 +3032,9 @@ sub fbSemanticModelSetPendingScopeExitSource _
 		byval nonphysical_tokens as longint _
 	)
 	semantic_model_pending_scope_exit_valid = FALSE
-	if( (semantic_model_file_open = FALSE) or _
-		(semantic_model_module_open = FALSE) or _
-		(semantic_model_expressions_only) or _
+	if( (semantic_model_file_open = FALSE) orelse _
+		(semantic_model_module_open = FALSE) orelse _
+		(semantic_model_expressions_only) orelse _
 		(semantic_model_module_failed) ) then
 		exit sub
 	end if
@@ -3162,21 +3213,18 @@ sub fbSemanticModelExportVariable(byval sym as FBSYMBOL ptr)
 	hSemanticModelExportVariableType(sym, procname)
 end sub
 
-private function hSemanticModelNodeOperator(byval node as ASTNODE ptr) as integer
-	select case node->class
+private function hSemanticModelNodeOperator(byref node as const ASTNODE) as integer
+	select case node.class
 	case AST_NODECLASS_ASSIGN, AST_NODECLASS_BOP, AST_NODECLASS_UOP, _
 		AST_NODECLASS_ADDROF, AST_NODECLASS_BRANCH
-		return node->op.op
+		return node.op.op
 	case AST_NODECLASS_MEM
-		return node->mem.op
-	case AST_NODECLASS_CONV
-		'' CONV uses AST_NODE_CAST, not AST_NODE_OP. Its union member contains
-		'' conversion flags, so there is no raw operator code to report.
-		return -1
+		return node.mem.op
 	case AST_NODECLASS_DBG
-		return node->dbg.op
+		return node.dbg.op
 	case else
-		'' Most node classes do not carry an AST operator payload.
+		'' CONV holds cast flags in the union, not an AST operator.
+		'' All other nodes without an operator use the same sentinel.
 		return -1
 	end select
 end function
@@ -3306,9 +3354,7 @@ function fbSemanticModelSelectedOperationTarget _
 				targetid = hSemanticModelSymbolId(selected)
 			end if
 			exit do
-		case AST_NODECLASS_CALLCTOR
-			node = node->l
-		case AST_NODECLASS_CONV
+		case AST_NODECLASS_CALLCTOR, AST_NODECLASS_CONV
 			node = node->l
 		case AST_NODECLASS_LINK
 			select case node->link.ret
@@ -3428,13 +3474,14 @@ sub fbSemanticModelSourceMemoryApplication(byval expression as ASTNODE ptr, _
 	end if
 	dim as string role = hSemanticModelConceptOperatorCode(op)
 	dim as string operation_kind
+	dim as longint targetid
 	select case role
 	case "allocate", "allocate-array", "deallocate", "deallocate-array"
+		targetid = fbSemanticModelSelectedOperationTarget(expression, operation_kind)
 	case else
 		fbSemanticModelFailAt("source memory application role is invalid")
 		exit sub
 	end select
-	dim as longint targetid = fbSemanticModelSelectedOperationTarget(expression, operation_kind)
 	dim as longint ownerid = fbSemanticModelSymbolId(@symbGetGlobalNamespc( ))
 	dim as longint statementid = fbSemanticModelCurrentStatement( )
 	dim as longint sourceid = fbSemanticModelCurrentSource( )
@@ -3549,7 +3596,7 @@ private function hSemanticModelConceptOperator(byval node as ASTNODE ptr, _
 			op = AST_OP_CAST
 		case AST_NODECLASS_BOP, AST_NODECLASS_UOP, _
 			AST_NODECLASS_ADDROF, AST_NODECLASS_MEM
-			op = hSemanticModelNodeOperator(node)
+			op = hSemanticModelNodeOperator(*node)
 		case else
 			return ""
 		end select
@@ -3562,13 +3609,15 @@ private function hSemanticModelConceptOperator(byval node as ASTNODE ptr, _
 end function
 
 private function hSemanticModelSourceLineLimitBytes() as longint
-	dim as integer bytes_per_column = 1
+	dim as integer bytes_per_column
 	select case env.inf.format
 	case FBFILE_FORMAT_UTF8, FBFILE_FORMAT_UTF32LE, FBFILE_FORMAT_UTF32BE
 		'' A UTF-8 scalar takes at most one UTF-32 word of input.
 		bytes_per_column = sizeof(ulong)
 	case FBFILE_FORMAT_UTF16LE, FBFILE_FORMAT_UTF16BE
 		bytes_per_column = sizeof(ushort)
+	case else
+		bytes_per_column = sizeof(ubyte)
 	end select
 	return clngint(LEX_MAXBUFFCHARS) * bytes_per_column
 end function
@@ -3616,7 +3665,7 @@ private function hSemanticModelReadCurrentSourceLine _
 
 	function = FALSE
 	source_line = ""
-	if( (current_physical_line < 1) or (file_length < bom_length) or _
+	if( (current_physical_line < 1) orelse (file_length < bom_length) orelse _
 		(((file_length - bom_length) And (unit_width - 1)) <> 0) ) then
 		seek #env.inf.num, old_file_position
 		exit function
@@ -3766,7 +3815,7 @@ private sub hSemanticModelAssociateTypeIniSourceRange _
 	dim as integer stack_capacity = SEMANTIC_MODEL_INITIAL_STACK_CAPACITY
 	dim as integer stack_failed = FALSE
 
-	stack = callocate(stack_capacity, sizeof(SEMANTIC_MODEL_NODEFRAME))
+	stack = callocate(cuint(stack_capacity), sizeof(SEMANTIC_MODEL_NODEFRAME))
 	if( stack = NULL ) then
 		fbSemanticModelFailAt("AST traversal stack allocation failed")
 		exit sub
@@ -3799,7 +3848,7 @@ private sub hSemanticModelAssociateTypeIniSourceRange _
 					exit while
 				end if
 				var new_capacity = fbSemanticModelNextCapacity(stack_capacity, SEMANTIC_MODEL_MAX_NODES_PER_MODEL)
-				resized_stack = reallocate(stack, new_capacity * sizeof(SEMANTIC_MODEL_NODEFRAME))
+				resized_stack = reallocate(stack, cuint(new_capacity) * sizeof(SEMANTIC_MODEL_NODEFRAME))
 				if( resized_stack = NULL ) then
 					fbSemanticModelFailAt("AST traversal stack allocation failed")
 					stack_failed = TRUE
@@ -4149,6 +4198,19 @@ private function hSemanticModelCanFormatExpressionType( byval expr as ASTNODE pt
 	return FALSE
 end function
 
+'' A BYREF index operator returns a CALL wrapped in an implicit DEREF.
+'' Preserve the selected operator in E while recording the actual AST
+'' class and value type. Ordinary BYREF calls still describe the deref.
+private function hIsByrefIndexResult( byref expr as ASTNODE ) as integer
+	if( astIsByrefResultDeref(@expr) = FALSE ) then return FALSE
+	if( expr.l = NULL ) then return FALSE
+	var proc = expr.l->sym
+	if( hSemanticModelHasSymbol(proc) = FALSE ) then return FALSE
+	if( symbIsProc(proc) = FALSE ) then return FALSE
+	if( symbIsOperator(proc) = FALSE ) then return FALSE
+	return (symbGetProcOpOvl(proc) = AST_OP_PTRINDEX)
+end function
+
 sub fbSemanticModelExportExpression _
 	( _
 		byval expr as ASTNODE ptr, _
@@ -4161,12 +4223,8 @@ sub fbSemanticModelExportExpression _
 	)
 	semantic_model_last_exported_expression = 0
 
-	if( (semantic_model_file_open = FALSE) or _
-		(semantic_model_module_open = FALSE) or _
-		(semantic_model_bindings_only) or _
-		(semantic_model_module_failed) or (expr = NULL) ) then
-		exit sub
-	end if
+	if( fbSemanticModelTypedExpressionsEnabled( ) = FALSE ) then exit sub
+	if( expr = NULL ) then exit sub
 	if( hSemanticModelCanFormatExpressionType(expr) = FALSE ) then exit sub
 
 	dim as LEX_LOCATION observed_start = source_start
@@ -4214,18 +4272,8 @@ sub fbSemanticModelExportExpression _
 		end if
 		semantic_model_pending_operator_override = -1
 	end if
-	'' A BYREF index call has an implicit DEREF around its selected CALL.
-	'' The E receipt describes the written index expression, so keep that
-	'' operator/target while leaving the raw AST class and value type intact.
-	'' Explicit dereferences and ordinary BYREF function calls remain unchanged.
 	dim as ASTNODE ptr operator_expr = expr
-	if( astIsByrefResultDeref(expr) ) then
-		if( hSemanticModelHasSymbol(expr->l->sym) ) then
-			if( symbIsProc(expr->l->sym) andalso symbIsOperator(expr->l->sym) ) then
-				if( symbGetProcOpOvl(expr->l->sym) = AST_OP_PTRINDEX ) then operator_expr = expr->l
-			end if
-		end if
-	end if
+	if( hIsByrefIndexResult(*expr) ) then operator_expr = expr->l
 	dim as string operator_kind = "none"
 	dim as string operator_code = hSemanticModelConceptOperator(operator_expr, operator_kind)
 	if( effective_operator_override >= 0 ) then
@@ -4254,7 +4302,7 @@ sub fbSemanticModelExportExpression _
 		hSemanticModelNumber(observed_end.end_line) + TABCHAR + _
 		hSemanticModelNumber(observed_end.end_column) + TABCHAR + _
 		hSemanticModelNumber(expr->class) + TABCHAR + _
-		hSemanticModelNumber(hSemanticModelNodeOperator(expr)) + TABCHAR + _
+		hSemanticModelNumber(hSemanticModelNodeOperator(*expr)) + TABCHAR + _
 		hSemanticModelEscape(operator_code) + _
 		TABCHAR + hSemanticModelEscape(operator_kind) + TABCHAR + _
 		fbSemanticModelTypeNumber(culng(astGetFullType(expr))) + TABCHAR + _
@@ -4269,7 +4317,7 @@ sub fbSemanticModelExportExpression _
 		hSemanticModelNumber(observed_end.end_line) + TABCHAR + _
 		hSemanticModelNumber(observed_end.end_column) + TABCHAR + _
 		hSemanticModelNumber(expr->class) + TABCHAR + _
-		hSemanticModelNumber(hSemanticModelNodeOperator(expr)) + TABCHAR + _
+		hSemanticModelNumber(hSemanticModelNodeOperator(*expr)) + TABCHAR + _
 		fbSemanticModelTypeNumber(culng(astGetFullType(expr))) + TABCHAR + _
 		hSemanticModelNumber(symbolid) + TABCHAR + _
 		hSemanticModelNumber(subtypeid) + TABCHAR + _
@@ -4409,7 +4457,7 @@ sub fbSemanticModelExportParserExpression _
 	'' bytes or decoded numeric value supplied by full C records.
 	dim as string value_digest = fbSemanticValueDigest(value_kind, value_text)
 	if( len(value_kind) > 0 ) then
-		if( len(value_digest) <> 64 ) then
+		if( len(value_digest) <> SEMANTIC_MODEL_SHA256_HEX_DIGITS ) then
 			fbSemanticModelFailAt("parser value digest failed")
 			exit sub
 		end if
@@ -4418,7 +4466,7 @@ sub fbSemanticModelExportParserExpression _
 	dim as string payload = hSemanticModelEscape(source_start.source_file) + TABCHAR + _
 		hSemanticModelNumber(source_start.start_line) + TABCHAR + hSemanticModelNumber(source_start.start_column) + TABCHAR + _
 		hSemanticModelNumber(source_end.end_line) + TABCHAR + hSemanticModelNumber(source_end.end_column) + TABCHAR + _
-		hSemanticModelNumber(expr->class) + TABCHAR + hSemanticModelNumber(hSemanticModelNodeOperator(expr)) + TABCHAR + _
+		hSemanticModelNumber(expr->class) + TABCHAR + hSemanticModelNumber(hSemanticModelNodeOperator(*expr)) + TABCHAR + _
 		fbSemanticModelTypeNumber(culng(astGetFullType(expr))) + TABCHAR + hSemanticModelEscape(type_name) + TABCHAR + _
 		hSemanticModelNumber(semantic_operator_override) + TABCHAR + value_kind + TABCHAR + value_digest
 	fbSemanticModelExportExpression(expr, source_start, source_end, nonphysical_tokens_at_start, _
@@ -4477,7 +4525,7 @@ private function hSemanticModelPushNode _
 	end if
 	if( count = capacity ) then
 		var new_capacity = fbSemanticModelNextCapacity(capacity, SEMANTIC_MODEL_MAX_NODES_PER_MODEL)
-		dim as SEMANTIC_MODEL_NODEFRAME ptr resized = reallocate(stack, new_capacity * sizeof(SEMANTIC_MODEL_NODEFRAME))
+		dim as SEMANTIC_MODEL_NODEFRAME ptr resized = reallocate(stack, cuint(new_capacity) * sizeof(SEMANTIC_MODEL_NODEFRAME))
 		if( resized = NULL ) then
 			'' The previous allocation remains owned by the caller. No frame
 			'' may be pushed after failure, even though that pointer is non-NULL.
@@ -4519,7 +4567,7 @@ function fbSemanticModelExportTree _
 	dim as string sourcefile, operator_kind, operator_code
 
 	stack_capacity = SEMANTIC_MODEL_INITIAL_STACK_CAPACITY
-	stack = callocate(stack_capacity, sizeof(SEMANTIC_MODEL_NODEFRAME))
+	stack = callocate(cuint(stack_capacity), sizeof(SEMANTIC_MODEL_NODEFRAME))
 	if( stack = NULL ) then
 		fbSemanticModelFailAt("AST traversal stack allocation failed")
 		return 0
@@ -4555,7 +4603,7 @@ function fbSemanticModelExportTree _
 		hSemanticModelAppendLine("N" + TABCHAR + hSemanticModelNumber(current.nodeid) + TABCHAR + _
 			hSemanticModelNumber(current.parentid) + TABCHAR + hSemanticModelEdgeName(current.edge) + _
 			TABCHAR + hSemanticModelNumber(current.node->class) + TABCHAR + _
-			hSemanticModelNumber(hSemanticModelNodeOperator(current.node)) + TABCHAR + _
+			hSemanticModelNumber(hSemanticModelNodeOperator(*current.node)) + TABCHAR + _
 			hSemanticModelEscape(operator_code) + TABCHAR + _
 			hSemanticModelEscape(operator_kind) + TABCHAR + _
 			fbSemanticModelTypeNumber(culng(current.node->dtype)) + TABCHAR + hSemanticModelNumber(symbolid) + _
@@ -4646,7 +4694,7 @@ function fbSemanticModelBegin(byref filename as string, byval expressions_only a
 		semantic_model_source_bound_valid = FALSE
 	semantic_model_source_scan_valid = FALSE
 	semantic_model_expressions_only = (expressions_only <> FALSE)
-	semantic_model_bindings_only = (bindings_only <> FALSE) and _
+	semantic_model_bindings_only = (bindings_only <> FALSE) andalso _
 		(semantic_model_expressions_only = FALSE)
 	semantic_model_macro_provenance_enabled = (macros_enabled <> FALSE)
 	semantic_model_output = fbSemanticOutputOpen(strptr(filename))
@@ -4685,7 +4733,7 @@ function fbSemanticModelBegin(byref filename as string, byval expressions_only a
 		if( semantic_model_bindings_only ) then mode = "bindings"
 		header = FbcSemHeader(FB_VERSION, mode, macros_enabled)
 	end if
-	if( fbSemanticOutputWrite(semantic_model_output, strptr(header), len(header)) = 0 ) then
+	if( hSemanticModelWriteRecord(header) = FALSE ) then
 		fbSemanticOutputFinish(semantic_model_output, FALSE)
 		semantic_model_output = NULL
 		semantic_model_file_open = FALSE
@@ -4864,9 +4912,17 @@ sub fbSemanticModelTypeAliasDeclaration(byval subject as FBSYMBOL ptr, byval ali
 	hSemanticModelTypeAlias("symbol", fbSemanticModelSymbolId(subject), alias_symbol)
 	if( semantic_type_alias_count = previous_count ) then exit sub
 	if( fbSemanticModelMacroProvenanceEnabled( ) = FALSE ) then exit sub
+	dim as integer rank
 	select case subject->class
-	case FB_SYMBCLASS_VAR, FB_SYMBCLASS_CONST, FB_SYMBCLASS_PARAM, FB_SYMBCLASS_FIELD
-	case else: exit sub
+	case FB_SYMBCLASS_VAR, FB_SYMBCLASS_FIELD
+		rank = symbGetArrayDimensions(subject)
+	case FB_SYMBCLASS_PARAM
+		rank = iif( subject->param.mode = FB_PARAMMODE_BYDESC, subject->param.bydescdimensions, 0 )
+	case FB_SYMBCLASS_CONST
+		'' Named constants always describe a scalar.
+		rank = 0
+	case else
+		exit sub
 	end select
 	dim as integer index = hSemanticModelFindSymbol(subject)
 	if( index < 0 ) then fbSemanticModelFailAt("typedef declaration owner"): exit sub
@@ -4893,13 +4949,6 @@ sub fbSemanticModelTypeAliasDeclaration(byval subject as FBSYMBOL ptr, byval ali
 		fbSemanticModelFailAt("typedef declaration source site")
 		exit sub
 	end if
-	dim as integer rank = 0
-	select case subject->class
-	case FB_SYMBCLASS_VAR, FB_SYMBCLASS_FIELD
-		rank = symbGetArrayDimensions(subject)
-	case FB_SYMBCLASS_PARAM
-		if( subject->param.mode = FB_PARAMMODE_BYDESC ) then rank = subject->param.bydescdimensions
-	end select
 	dim as string payload = kind + TABCHAR + fbSemanticModelNumber(identity) + TABCHAR + fbSemanticModelNumber(rank)
 	fbSemanticModelAppendDetail("K" + TABCHAR + "symbol" + TABCHAR + fbSemanticModelNumber(fbSemanticModelSymbolId(subject)) + _
 		TABCHAR + "type-alias-declaration-site:" + fbSemanticModelNumber(semantic_type_alias_count) + TABCHAR + fbSemanticModelEscape(payload))
@@ -4919,6 +4968,47 @@ declare function fbSemanticModelNativeByteCount( ) as longint
 private sub hAppendCapability _
 	( byref module_prefix as const string, byref feature as const string, byref coverage as const string )
 	fbSemanticModelAppendProvenance(module_prefix + feature + TABCHAR + coverage)
+end sub
+
+'' A requested fact may still be unavailable in a reduced model.
+'' Some source observations also need macro expansion provenance.
+private sub hAppendExtraCapability _
+	( _
+		byref module_prefix as const string, _
+		byval extra as uinteger, _
+		byref feature as const string, _
+		byval needs_macros as boolean = FALSE _
+	)
+
+	dim as integer available = fbSemanticModelFullEnabled( ) andalso fbSemanticExtraFactsEnabled(extra)
+	if( needs_macros ) then available and= fbSemanticModelMacroProvenanceEnabled( )
+	hAppendCapability(module_prefix, feature, iif(available, "available", "unavailable"))
+end sub
+
+private sub hExportExtendedCapabilities(byref module_prefix as const string)
+	dim as integer full_model = fbSemanticModelFullEnabled( )
+	dim as string full_coverage = iif(full_model, "available", "unavailable")
+	dim as string macro_coverage = iif(full_model andalso fbSemanticModelMacroProvenanceEnabled( ), "available", "unavailable")
+	hAppendCapability(module_prefix, "extended-integer-type-abi", "available")
+	hAppendCapability(module_prefix, "stable-primitive-type-abi-v1", _
+		iif(fbSemanticTypeAbiStable(), "available", "unavailable"))
+	hAppendCapability(module_prefix, "for-step-style-inputs", full_coverage)
+	hAppendCapability(module_prefix, "external-variable-linkage", full_coverage)
+	hAppendExtraCapability(module_prefix, FB_SEMEXTRA_HINTS, "identifier-type-hints")
+	hAppendExtraCapability(module_prefix, FB_SEMEXTRA_KEYWORDS, "consumed-lexical-keywords")
+	hAppendExtraCapability(module_prefix, FB_SEMEXTRA_MACRO_ACCESS, "macro-source-access-roles", TRUE)
+	hAppendExtraCapability(module_prefix, FB_SEMEXTRA_MACRO_ACCESS, "macro-source-access-node-bindings", TRUE)
+	hAppendCapability(module_prefix, "native-array-variable-mutation-inputs", macro_coverage)
+
+	'' Declaration lists retain independent closure, alongside the older groups.
+	hAppendExtraCapability(module_prefix, FB_SEMEXTRA_DECLARATORS, "native-declarator-lists")
+	hAppendExtraCapability(module_prefix, FB_SEMEXTRA_DECLARATORS, "source-formal-list-closure")
+	hAppendExtraCapability(module_prefix, FB_SEMEXTRA_BUILTINS, "counted-builtin-function-uses", TRUE)
+	hAppendExtraCapability(module_prefix, FB_SEMEXTRA_INCLUDES, "counted-include-requests")
+	hAppendExtraCapability(module_prefix, FB_SEMEXTRA_INCLUDES, "include-request-scopes")
+	hAppendExtraCapability(module_prefix, FB_SEMEXTRA_LITERAL_GROUPS, "string-literal-adjacency-inputs")
+	hAppendExtraCapability(module_prefix, FB_SEMEXTRA_PREPROCESSOR, "counted-preprocessor-events", TRUE)
+	hAppendExtraCapability(module_prefix, FB_SEMEXTRA_INITIALIZERS, "array-initializer-input-closure")
 end sub
 
 private sub hExportModuleCapabilities( )
@@ -5179,43 +5269,7 @@ private sub hExportModuleCapabilities( )
 	hAppendCapability(module_prefix, "variable-cleanup-inputs", full_coverage)
 	hAppendCapability(module_prefix, "value-initializer-copies", full_coverage)
 
-	'' Extra source observations are available only when requested by the client.
-	hAppendCapability(module_prefix, "extended-integer-type-abi", "available")
-	hAppendCapability(module_prefix, "stable-primitive-type-abi-v1", _
-		iif(fbSemanticTypeAbiStable(), "available", "unavailable"))
-	hAppendCapability(module_prefix, "for-step-style-inputs", full_coverage)
-	hAppendCapability(module_prefix, "external-variable-linkage", full_coverage)
-	hAppendCapability(module_prefix, "identifier-type-hints", _
-		iif(full_model andalso fbSemanticExtraFactsEnabled(FB_SEMEXTRA_HINTS), "available", "unavailable"))
-	hAppendCapability(module_prefix, "consumed-lexical-keywords", _
-		iif(full_model andalso fbSemanticExtraFactsEnabled(FB_SEMEXTRA_KEYWORDS), "available", "unavailable"))
-	hAppendCapability(module_prefix, "macro-source-access-roles", _
-		iif(full_model andalso _
-			macro_provenance andalso fbSemanticExtraFactsEnabled(FB_SEMEXTRA_MACRO_ACCESS), "available", "unavailable"))
-	hAppendCapability(module_prefix, "macro-source-access-node-bindings", _
-		iif(full_model andalso _
-			macro_provenance andalso fbSemanticExtraFactsEnabled(FB_SEMEXTRA_MACRO_ACCESS), "available", "unavailable"))
-	hAppendCapability(module_prefix, "native-array-variable-mutation-inputs", macro_coverage)
-
-	'' Declaration lists retain independent closure, alongside the older groups.
-	hAppendCapability(module_prefix, "native-declarator-lists", _
-		iif(full_model andalso fbSemanticExtraFactsEnabled(FB_SEMEXTRA_DECLARATORS), "available", "unavailable"))
-	hAppendCapability(module_prefix, "source-formal-list-closure", _
-		iif(full_model andalso fbSemanticExtraFactsEnabled(FB_SEMEXTRA_DECLARATORS), "available", "unavailable"))
-	hAppendCapability(module_prefix, "counted-builtin-function-uses", _
-		iif(fbSemanticExtraFactsEnabled(FB_SEMEXTRA_BUILTINS) andalso _
-			full_model andalso macro_provenance, "available", "unavailable"))
-	hAppendCapability(module_prefix, "counted-include-requests", _
-		iif(fbSemanticExtraFactsEnabled(FB_SEMEXTRA_INCLUDES) andalso full_model, "available", "unavailable"))
-	hAppendCapability(module_prefix, "include-request-scopes", _
-		iif(fbSemanticExtraFactsEnabled(FB_SEMEXTRA_INCLUDES) andalso full_model, "available", "unavailable"))
-	hAppendCapability(module_prefix, "string-literal-adjacency-inputs", _
-		iif(fbSemanticExtraFactsEnabled(FB_SEMEXTRA_LITERAL_GROUPS) andalso full_model, "available", "unavailable"))
-	hAppendCapability(module_prefix, "counted-preprocessor-events", _
-		iif(fbSemanticExtraFactsEnabled(FB_SEMEXTRA_PREPROCESSOR) andalso _
-			full_model andalso macro_provenance, "available", "unavailable"))
-	hAppendCapability(module_prefix, "array-initializer-input-closure", _
-		iif(fbSemanticExtraFactsEnabled(FB_SEMEXTRA_INITIALIZERS) andalso full_model, "available", "unavailable"))
+	hExportExtendedCapabilities(module_prefix)
 end sub
 
 sub fbSemanticModelBeginModule(byref filename as string)
@@ -5295,9 +5349,9 @@ sub fbSemanticModelBeginModule(byref filename as string)
 	fbSemanticModelResetPreprocessor( )
 	fbSemanticModelResetMacros( )
 	semantic_model_symbol_count = 0
-	if( semantic_model_symbol_index <> NULL ) then
-		memset(semantic_model_symbol_index, 0, _
-			semantic_model_symbol_index_capacity * sizeof(SEMANTIC_MODEL_SYMBOL_SLOT))
+	if( symbol_index.slots <> NULL ) then
+		memset(symbol_index.slots, 0, _
+			cuint(symbol_index.capacity) * sizeof(SEMANTIC_MODEL_SYMBOL_SLOT))
 	end if
 	semantic_model_module_failed = FALSE
 	semantic_model_module_proc_count = 0
@@ -5334,36 +5388,37 @@ sub fbSemanticModelBeginModule(byref filename as string)
 	fbSemanticModelBeginFlags( )
 end sub
 
-sub fbSemanticModelFinishModule(byval commit as integer)
-	if( semantic_model_module_open = FALSE ) then exit sub
-	if( commit and (semantic_model_module_expression_count > 0) ) then
+'' Finish the parser's delayed records before emitting the module counts.
+'' A count can trigger the final value record, so keep the original order.
+private sub hFinishModuleObservations( )
+	if( semantic_model_module_expression_count > 0 ) then
 		hFlushParserObservations( )
 		fbSemanticModelAppendProvenance("K" + TABCHAR + "expression" + TABCHAR + _
 			hSemanticModelNumber(semantic_model_expression_count + semantic_model_module_expression_count) + TABCHAR + _
 			"parser-observation-count" + TABCHAR + hSemanticModelNumber(semantic_parser_observation_count))
 	end if
 	semantic_pending_parser_observations = ""
-	if( commit and (len(semantic_model_pending_expression_type) > 0) ) then
+	if( len(semantic_model_pending_expression_type) > 0 ) then
 		dim as string pending_type = semantic_model_pending_expression_type
 		semantic_model_pending_expression_type = ""
 		fbSemanticModelAppendDetail(pending_type)
 	end if
 	semantic_model_pending_expression_type = ""
-	if( commit ) then fbSemanticModelExportAccess( )
-	if( commit ) then fbSemanticModelMacroReplacementCounts()
-	if( commit ) then fbSemanticModelMathConstantCounts()
-	if( commit ) then fbSemanticModelExportArrayInitializerInputCount( )
-	if( commit ) then fbSemanticModelExportSubscriptReplacementCount( )
-	if( commit ) then fbSemanticModelExportContainerDataPointerCount( )
-	if( commit ) then fbSemanticModelExportCompareContractCount( )
-	if( commit ) then fbSemanticModelExportCollectionEmptyCount( )
-	if( commit ) then fbSemanticModelConstructorStringCount( )
-	if( commit ) then fbSemanticModelIndexConversionCounts( )
-	if( commit ) then fbSemanticModelNumberLiteralCounts()
-	if( commit ) then fbSemanticModelConstantAtomCounts()
-	if( commit ) then fbSemanticModelGroupInputCounts()
-	if( commit ) then fbSemanticModelPointerAddressCounts()
-	if( commit and fbSemanticModelFullEnabled() ) then
+	fbSemanticModelExportAccess( )
+	fbSemanticModelMacroReplacementCounts()
+	fbSemanticModelMathConstantCounts()
+	fbSemanticModelExportArrayInitializerInputCount( )
+	fbSemanticModelExportSubscriptReplacementCount( )
+	fbSemanticModelExportContainerDataPointerCount( )
+	fbSemanticModelExportCompareContractCount( )
+	fbSemanticModelExportCollectionEmptyCount( )
+	fbSemanticModelConstructorStringCount( )
+	fbSemanticModelIndexConversionCounts( )
+	fbSemanticModelNumberLiteralCounts()
+	fbSemanticModelConstantAtomCounts()
+	fbSemanticModelGroupInputCounts()
+	fbSemanticModelPointerAddressCounts()
+	if( fbSemanticModelFullEnabled() ) then
 		'' Count actual source-argument emissions, independently of consumers.
 		'' Optional/default and compiler-created arguments are not source inputs.
 		fbSemanticModelAppendDetail("K" + TABCHAR + "symbol" + TABCHAR + _
@@ -5375,68 +5430,72 @@ sub fbSemanticModelFinishModule(byval commit as integer)
 			"parsed-call-target-count:" + fbSemanticModelNumber(fbSemanticModelModuleIdentity()) + TABCHAR + _
 			fbSemanticModelNumber(semantic_model_call_target_input_count))
 	end if
-	if( commit ) then fbSemanticModelStringInputCounts()
-	if( commit and fbSemanticExtraFactsEnabled(FB_SEMEXTRA_PREPROCESSOR) and fbSemanticModelFullEnabled( ) and _
+	fbSemanticModelStringInputCounts()
+	if( fbSemanticExtraFactsEnabled(FB_SEMEXTRA_PREPROCESSOR) andalso fbSemanticModelFullEnabled( ) andalso _
 		fbSemanticModelMacroProvenanceEnabled( ) ) then
-		dim as string event_counts = ""
-		for event_slot as integer = 0 to ubound(semantic_model_pp_event_counts)
-			if( event_slot > 0 ) then event_counts += TABCHAR
-			event_counts += fbSemanticModelNumber(semantic_model_pp_event_counts(event_slot))
-		next
+		'' Keep the five columns in wire order. Adding an event requires
+		'' agreeing on its position with readers of this schema.
+		#assert PP_EVENT_COUNT = 5
+		dim as string event_counts = _
+			fbSemanticModelNumber(semantic_model_pp_event_counts(PP_EVENT_PPB)) + TABCHAR + _
+			fbSemanticModelNumber(semantic_model_pp_event_counts(PP_EVENT_PPD)) + TABCHAR + _
+			fbSemanticModelNumber(semantic_model_pp_event_counts(PP_EVENT_PPE)) + TABCHAR + _
+			fbSemanticModelNumber(semantic_model_pp_event_counts(PP_EVENT_PPT)) + TABCHAR + _
+			fbSemanticModelNumber(semantic_model_pp_event_counts(PP_EVENT_ML))
 		fbSemanticModelAppendDetail("K" + TABCHAR + "symbol" + TABCHAR + _
 			fbSemanticModelNumber(fbSemanticModelSymbolId(@symbGetGlobalNamespc( ))) + TABCHAR + _
 			"preprocessor-event-counts:" + fbSemanticModelNumber(fbSemanticModelModuleIdentity( )) + TABCHAR + _
 			fbSemanticModelEscape(event_counts))
 	end if
-	if( commit and fbSemanticExtraFactsEnabled(FB_SEMEXTRA_LITERAL_GROUPS) and fbSemanticModelFullEnabled( ) ) then
+	if( fbSemanticExtraFactsEnabled(FB_SEMEXTRA_LITERAL_GROUPS) andalso fbSemanticModelFullEnabled( ) ) then
 		fbSemanticModelAppendDetail("K" + TABCHAR + "symbol" + TABCHAR + _
 			fbSemanticModelNumber(fbSemanticModelSymbolId(@symbGetGlobalNamespc( ))) + _
 			TABCHAR + "string-literal-adjacency-count" + TABCHAR + fbSemanticModelNumber(semantic_literal_adjacency_count))
 	end if
-	if( commit ) then fbSemanticModelExportStringInitializerCopies( )
-	if( commit ) then fbSemanticModelFinishNumericConversions( )
-	if( commit ) then fbSemanticModelFinishComments( )
-	if( commit and fbSemanticModelFullEnabled( ) and fbSemanticExtraFactsEnabled(FB_SEMEXTRA_KEYWORDS) ) then
+	fbSemanticModelExportStringInitializerCopies( )
+	fbSemanticModelFinishNumericConversions( )
+	fbSemanticModelFinishComments( )
+	if( fbSemanticModelFullEnabled( ) andalso fbSemanticExtraFactsEnabled(FB_SEMEXTRA_KEYWORDS) ) then
 		dim as string keyword_count_row = "K" + TABCHAR + "symbol" + TABCHAR + _
 			fbSemanticModelNumber(fbSemanticModelSymbolId(@symbGetGlobalNamespc( ))) + _
 			TABCHAR + "consumed-keyword-count:" + fbSemanticModelNumber(fbSemanticModelModuleIdentity( )) + _
 			TABCHAR + fbSemanticModelNumber(semantic_model_module_keyword_count)
 		fbSemanticModelAppendDetail(keyword_count_row)
 	end if
-	if( commit and fbSemanticModelFullEnabled( ) ) then
+	if( fbSemanticModelFullEnabled( ) ) then
 		fbSemanticModelAppendDetail("K" + TABCHAR + "symbol" + TABCHAR + _
 			fbSemanticModelNumber(fbSemanticModelSymbolId(@symbGetGlobalNamespc( ))) + TABCHAR + _
 			"pp-assert-count:" + fbSemanticModelNumber(fbSemanticModelModuleIdentity( )) + TABCHAR + _
 			fbSemanticModelNumber(semantic_model_pp_assert_count))
 	end if
-	if( commit ) then fbSemanticModelFinishVariableNames( )
-	if( commit ) then fbSemanticModelFinishPrimitiveTypes( )
-	if( commit ) then fbSemanticModelFinishStringSearches()
-	if( commit ) then fbSemanticModelFinishTypeShapes( )
-	if( commit ) then fbSemanticModelFinishArrayMutations( )
-	if( commit ) then fbSemanticModelFinishData( )
-	if( commit ) then hFinishIdentifierHints( )
-	if( commit ) then hSemanticModelFinishNativeLists( )
-	if( commit ) then fbSemanticModelFinishMemberNames( )
-	if( commit and fbSemanticExtraFactsEnabled(FB_SEMEXTRA_BUILTINS) and _
-		fbSemanticModelFullEnabled( ) and fbSemanticModelMacroProvenanceEnabled( ) ) then
+	fbSemanticModelFinishVariableNames( )
+	fbSemanticModelFinishPrimitiveTypes( )
+	fbSemanticModelFinishStringSearches()
+	fbSemanticModelFinishTypeShapes( )
+	fbSemanticModelFinishArrayMutations( )
+	fbSemanticModelFinishData( )
+	hFinishIdentifierHints( )
+	hSemanticModelFinishNativeLists( )
+	fbSemanticModelFinishMemberNames( )
+	if( fbSemanticExtraFactsEnabled(FB_SEMEXTRA_BUILTINS) andalso _
+		fbSemanticModelFullEnabled( ) andalso fbSemanticModelMacroProvenanceEnabled( ) ) then
 		fbSemanticModelAppendDetail("K" + TABCHAR + "symbol" + TABCHAR + _
 			fbSemanticModelNumber(fbSemanticModelSymbolId(@symbGetGlobalNamespc( ))) + TABCHAR + _
 			"builtin-function-use-count:" + fbSemanticModelNumber(fbSemanticModelModuleIdentity( )) + TABCHAR + _
 			fbSemanticModelNumber(semantic_model_builtin_function_count))
 	end if
-	if( commit ) then fbSemanticModelExportModuleLibraries( )
-	if( (commit <> FALSE) and (len(semantic_model_pending_expression_value) > 0) ) then
+	fbSemanticModelExportModuleLibraries( )
+	if( len(semantic_model_pending_expression_value) > 0 ) then
 		dim as string pending_value = semantic_model_pending_expression_value
 		semantic_model_pending_expression_value = ""
 		fbSemanticModelAppendDetail(pending_value)
 	end if
 	semantic_model_pending_expression_value = ""
 
-	if( commit and fbSemanticModelFullEnabled( ) and (semantic_model_memory_context_depth <> 0) ) then
+	if( fbSemanticModelFullEnabled( ) and (semantic_model_memory_context_depth <> 0) ) then
 		fbSemanticModelFailAt("source memory context remains open at module finish")
 	end if
-	if( commit and fbSemanticModelFullEnabled( ) ) then
+	if( fbSemanticModelFullEnabled( ) ) then
 		if( fbSemanticModelMacroProvenanceEnabled( ) ) then
 			fbSemanticModelAppendDetail("K" + TABCHAR + "symbol" + TABCHAR + _
 				fbSemanticModelNumber(fbSemanticModelSymbolId(@symbGetGlobalNamespc( ))) + _
@@ -5486,12 +5545,22 @@ sub fbSemanticModelFinishModule(byval commit as integer)
 				hSemanticModelNumber(semantic_model_module_memory_application_count))
 		end if
 	end if
+end sub
 
+sub fbSemanticModelFinishModule(byval commit as integer)
+	if( semantic_model_module_open = FALSE ) then exit sub
 	if( commit ) then
+		hFinishModuleObservations( )
 		fbSemanticModelFinishEmissionNames( )
 	else
+		'' Discard delayed observations without appending any more records.
+		semantic_pending_parser_observations = ""
+		semantic_model_pending_expression_type = ""
+		semantic_model_pending_expression_value = ""
 		fbSemanticModelResetEmissionNames( )
 	end if
+
+	'' These exporters also release per-module state when a parse fails.
 	fbSemanticModelFinishNamespaceVisibility(commit)
 	fbSemanticModelFinishFlags(commit)
 	fbSemanticModelFinishLayouts(commit)
@@ -5585,8 +5654,8 @@ sub fbSemanticModelExportProc(byval proc as FBSYMBOL ptr, byval astproc as ASTNO
 	dim as integer source_line = 0
 	dim as longint procid, next_node_id
 
-	if( (semantic_model_file_open = FALSE) or (semantic_model_module_open = FALSE) or _
-		(semantic_model_expressions_only) or (semantic_model_bindings_only) or _
+	if( (semantic_model_file_open = FALSE) orelse (semantic_model_module_open = FALSE) orelse _
+		(semantic_model_expressions_only) orelse (semantic_model_bindings_only) orelse _
 		(semantic_model_module_failed) ) then
 		exit sub
 	end if
@@ -5659,8 +5728,8 @@ sub fbSemanticModelExportProc(byval proc as FBSYMBOL ptr, byval astproc as ASTNO
 end sub
 
 sub fbSemanticModelExportGlobals(byval symbol as FBSYMBOL ptr)
-	if( (semantic_model_file_open = FALSE) or (semantic_model_module_open = FALSE) or _
-		(semantic_model_expressions_only) or (semantic_model_bindings_only) ) then
+	if( (semantic_model_file_open = FALSE) orelse (semantic_model_module_open = FALSE) orelse _
+		(semantic_model_expressions_only) orelse (semantic_model_bindings_only) ) then
 		exit sub
 	end if
 	fbSemanticModelExportContext(semantic_model_module_source)
@@ -5713,7 +5782,7 @@ function fbSemanticModelEnd(byval succeeded as integer) as integer
 		else
 			footer = FbcSemEncodeRecord(semantic_binary_dictionary, footer)
 		end if
-		if( (len(footer) = 0) orelse (fbSemanticOutputWrite(semantic_model_output, strptr(footer), len(footer)) = 0) ) then
+		if( hSemanticModelWriteRecord(footer) = FALSE ) then
 			fbSemanticModelFailAt("semantic footer write failed")
 		end if
 	end if
@@ -5723,7 +5792,7 @@ function fbSemanticModelEnd(byval succeeded as integer) as integer
 	dim as integer published = fbSemanticOutputFinish(semantic_model_output, semantic_model_any_failed = FALSE)
 	semantic_model_output = NULL
 	semantic_binary_frame.data = ""
-	dim as integer model_complete = abs((published <> 0) and (semantic_model_any_failed = FALSE))
+	dim as integer model_complete = abs((published <> 0) andalso (semantic_model_any_failed = FALSE))
 	if( model_complete = FALSE ) then
 		if( len(semantic_model_failure_summary) = 0 ) then
 			semantic_model_failure_summary = "compiler rejected the semantic module"
@@ -5750,13 +5819,13 @@ function fbSemanticModelEnd(byval succeeded as integer) as integer
 		deallocate(semantic_model_symbols)
 		semantic_model_symbols = NULL
 	end if
-	if( semantic_model_symbol_index <> NULL ) then
-		deallocate(semantic_model_symbol_index)
-		semantic_model_symbol_index = NULL
+	if( symbol_index.slots <> NULL ) then
+		deallocate(symbol_index.slots)
+		symbol_index.slots = NULL
 	end if
 	semantic_model_symbol_capacity = 0
 	semantic_model_symbol_count = 0
-	semantic_model_symbol_index_capacity = 0
+	symbol_index.capacity = 0
 	fbSemanticModelResetConstructs( )
 	fbSemanticModelResetExpressions( )
 	fbSemanticModelResetAccess( )

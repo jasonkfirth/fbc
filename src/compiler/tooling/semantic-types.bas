@@ -17,8 +17,9 @@ function fbSemanticModelKnownStorageBytes( byval expr as ASTNODE ptr ) as longin
 		'' Fixed-string width belongs to the selected variable or field. It is
 		'' not recoverable from the primitive datatype entry or its spelling.
 		return expr->sym->lgt
+	case else
+		return 0
 	end select
-	return 0
 end function
 
 function fbSemanticModelTypeFact _

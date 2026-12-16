@@ -231,13 +231,6 @@ sub rtlConsoleModInit( )
 end sub
 
 '':::::
-sub rtlConsoleModEnd( )
-
-	'' procs will be deleted when symbEnd is called
-
-end sub
-
-'':::::
 function rtlConsoleView _
 	( _
 		byval topexpr as ASTNODE ptr, _

@@ -32,6 +32,10 @@ reg_freeable("cmp ra, 0")
 reg_freeable("mov")
 reg_freeable("cv")
 reg_freeable("")
+reg_freeable("push 123")
+reg_freeable("call rax_label")
+reg_freeable("jmp local_label")
+reg_freeable("jmp QWORD PTR [rip+4]")
 assert(ctx.jmppass = 0)
 for slot as integer = lbound(reghandle) to ubound(reghandle)
 	assert(reghandle(slot) = slot)
@@ -69,6 +73,19 @@ assert(reghandle(KREG_R15) = KREGFREE)
 '' A jump to a label must not release a register with the same prefix.
 reg_freeable("jmp rax_label")
 assert(reghandle(KREG_RAX) = KREG_RAX)
+
+'' Both base and index expire, unless a register also holds the result.
+reg_freeable("add eax, DWORD PTR [rbx+rsi*4]")
+assert(reghandle(KREG_RBX) = KREGFREE)
+assert(reghandle(KREG_RSI) = KREGFREE)
+reghandle(KREG_R12) = KREG_R12
+reg_freeable("sub QWORD PTR [rdx+r12], 1")
+assert(reghandle(KREG_RDX) = KREGFREE)
+assert(reghandle(KREG_R12) = KREGFREE)
+reghandle(KREG_R8) = KREG_R8
+reg_freeable("add rax, QWORD PTR [rax+r8]")
+assert(reghandle(KREG_RAX) = KREG_RAX)
+assert(reghandle(KREG_R8) = KREGFREE)
 
 print "GAS64 register lifetimes passed"
 

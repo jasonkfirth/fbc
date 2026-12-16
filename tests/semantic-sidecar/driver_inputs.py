@@ -5,6 +5,8 @@ Responsibilities: Positive observations, deliberate omissions and corrupt groups
 This file intentionally does NOT resolve linker inputs or parse BASIC syntax.
 """
 
+import os
+import shutil
 import subprocess
 
 from semantic_driver import FEATURE
@@ -153,6 +155,109 @@ def check_rejection(test):
                  or row[:3] == ["CAP", "1", FEATURE])]
     Model(text_rows(old_rows))
 
+def check_archive_failure(test, source, archive):
+    # Compile the user's object first. The only C input to the subsequent
+    # archive command is the driver's generated __fb_ct.inf module.
+    member = test.working / "member.o"
+    test.invoke([source], mode="off", emit=False, extra=("-c", "-o", str(member)))
+    original = archive.read_bytes()
+    before = set(test.working.iterdir())
+    options = ("-v", "-lib", "-x", str(archive))
+    bad_option = "-fno-fbc-driver-invalid-option"
+    for backend in ("gcc", "clang"):
+        if backend == "clang" and not shutil.which(os.environ.get("CLANG") or "clang"):
+            continue
+        with test.subTest(metadata_compiler=backend):
+            result, _ = test.invoke([member], mode="off", backend=backend, success=False,
+                                    emit=False, extra=options + ("-Wc", bad_option))
+            report = result.stdout + result.stderr
+            test.assertIn("compiling C failed", report)
+            test.assertIn(bad_option, report)
+            test.assertNotIn("assembling:", report)
+            test.assertNotIn("archiving:", report)
+            test.assertEqual(archive.read_bytes(), original)
+            test.assertEqual(set(test.working.iterdir()), before)
+
+    # Suppress the metadata lookup so that ar itself sees the missing
+    # member, after it has already had an opportunity to write member.o.
+    missing = test.working / "missing.o"
+    result, _ = test.invoke([member, missing], mode="off", success=False, emit=False,
+                            extra=options + ("-noobjinfo",))
+    test.assertIn("archiving failed", result.stdout + result.stderr)
+    test.assertEqual(archive.read_bytes(), original)
+    test.assertEqual(set(test.working.iterdir()), before)
+    member.unlink()
+
+
+def check_resource_failure(test):
+    if test.native_host not in ("win32", "win64"):
+        return
+    if not any(shutil.which(os.environ.get(name) or name.lower()) for name in ("WINDRES", "GORC")):
+        return
+    source = test.source("invalid resource script\n", "broken resource.rc")
+    output = test.working / "existing resource.o"
+    original = b"previous resource object"
+    output.write_bytes(original)
+    before = set(test.working.iterdir())
+    # Linking normally removes temporary objects. A failed tool never
+    # produced this object, so neither mode may claim it for cleanup.
+    for flags in ((), ("-c",)):
+        with test.subTest(resource_flags=flags):
+            result, _ = test.invoke([source], mode="off", success=False, emit=False,
+                                    extra=("-v", *flags, "-o", str(output)))
+            test.assertIn("compiling rc failed", result.stdout + result.stderr)
+            test.assertEqual(output.read_bytes(), original)
+            test.assertEqual(set(test.working.iterdir()), before)
+
+    source.write_text("1 RCDATA { 7, 8, 9 }\n", encoding="ascii")
+    test.invoke([source], mode="off", emit=False, extra=("-c", "-o", str(output)))
+    test.assertGreater(output.stat().st_size, len(original))
+    test.assertEqual(set(test.working.iterdir()), before)
+
+
+def check_retained_assembly(test, source):
+    # Win64 normally skips the assembly file with these two backends. An
+    # explicit output request must still select the name derived from -o.
+    if test.native_host != "win64" or not shutil.which(os.environ.get("CLANG") or "clang"):
+        return
+    obj = test.working / "retained module.o"
+    assembly = obj.with_suffix(".asm")
+    for backend in ("clang", "llvm"):
+        if backend == "llvm" and not shutil.which(os.environ.get("LLC") or "llc"):
+            continue
+        for flag in ("-rr", "-RR"):
+            with test.subTest(backend=backend, assembly=flag):
+                test.invoke([source], mode="off", backend=backend, emit=False,
+                            extra=("-c", flag, "-o", str(obj)))
+                test.assertIn(b"libraryentry", assembly.read_bytes().lower())
+                test.assertEqual(obj.exists(), flag == "-RR")
+                if obj.exists():
+                    test.assertGreater(obj.stat().st_size, 0)
+                    obj.unlink()
+                assembly.unlink()
+
+
+def check_icon_assembly(test, icon, target):
+    # Clang can produce Linux assembly without a sysroot. Select the
+    # installed compiler explicitly when the driver would prefix its name.
+    clang = shutil.which(os.environ.get("CLANG") or "clang")
+    if not clang:
+        return
+    environment = {"CLANG": clang}
+    options = target + ("-Wc", "--target=x86_64-linux-gnu")
+    test.invoke([icon], mode="off", backend="clang", emit=False, environment=environment,
+                extra=options + ("-rr",))
+    assembly = test.working / "icon.xpm.asm"
+    test.assertIn(b"fb_program_icon", assembly.read_bytes())
+    assembly.unlink()
+    result, _ = test.invoke([icon], mode="off", backend="clang", success=False, emit=False,
+                            environment=environment,
+                            extra=options + ("-v", "-c", "-Wc", "-fno-fbc-driver-invalid-option"))
+    report = result.stdout + result.stderr
+    test.assertIn("compiling C failed", report)
+    test.assertNotIn("assembling:", report)
+
+
 def check_generated(test):
     source = test.source('#inclib "MetadataLibrary"\nsub LibraryEntry()\nend sub\n')
     archive = test.working / "example.a"
@@ -175,11 +280,15 @@ def check_generated(test):
             test.assertIn(blocked.name, result.stdout + result.stderr)
             test.assertEqual(archive.read_bytes(), original)
     blocked.rmdir()
+    check_archive_failure(test, source, archive)
+    check_resource_failure(test)
+    check_retained_assembly(test, source)
 
     icon = test.source('/* XPM */\nstatic char * icon[] = {\n"1 1 1 1",\n"a c #ffffff",\n"a"\n};\n', "icon.xpm")
     # XPM is a Unix resource format. Emission needs no Linux SDK and must
     # exercise resource metadata even when this test runs on Windows.
     target = ("-target", "linux-x86_64")
+    check_icon_assembly(test, icon, target)
     for mode in ("full", "bindings", "expressions"):
         with test.subTest(mode=mode):
             observed = test.compile(icon, mode=mode, extra=target)

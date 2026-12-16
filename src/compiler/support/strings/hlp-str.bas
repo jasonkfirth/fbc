@@ -547,11 +547,26 @@ private function hDecodeWstrChar _
 	ch = 0
 	if( src = NULL ) then return 0
 	if( src >= src_end ) then return 0
-	ch = src[0]
-	if( ch <> FB_INTSCAPECHAR ) then return 1
+	ch = (*src)[0]
+	if( ch <> FB_INTSCAPECHAR ) then
+		#if sizeof( wstring ) = FB_UTF16_UNIT_BYTES
+			'' A supplementary source character occupies two raw host
+			'' units. Explicit escapes and WCHR operands instead start
+			'' with FB_INTSCAPECHAR and must remain separate values.
+			if( (ch >= FB_UTF16_LEAD_BASE) andalso (ch < FB_UTF16_TRAIL_BASE) andalso _
+			    (src + 1 < src_end) ) then
+				var scalar = fbUtf16PairScalar( culng( ch ), culng( (*src)[1] ) )
+				if( scalar <> 0 ) then
+					ch = scalar
+					return FB_UTF16_PAIR_UNITS
+				end if
+			end if
+		#endif
+		return 1
+	end if
 	if( src + 1 >= src_end ) then return 0
 
-	ch = src[1]
+	ch = (*src)[1]
 	dim as integer digits, shift_bits
 	select case ch
 	case 1 to OCTAL_WCHAR_DIGITS
@@ -1121,42 +1136,26 @@ function hGetTargetWstrLength _
 		byval text as const wstring ptr _
 	) as integer
 
-	const UTF16_HIGH_MIN = &hD800ul
-	const UTF16_HIGH_MAX = &hDBFFul
-	const UTF16_LOW_MIN = &hDC00ul
-	const UTF16_LOW_MAX = &hDFFFul
-	dim as integer source_chars
-	dim as wstring ptr source = hUnescapeW( text, source_chars )
-	dim as integer target_chars = 0
-	dim as integer target_wchar_size = fbGetTargetWcharSize( )
-	dim as integer index = 0
-
-	while( index < source_chars )
-		dim as ulong codepoint = culng( (*source)[index] )
-
-		if( target_wchar_size = FB_UTF16_UNIT_BYTES ) then
-			if( (codepoint >= FB_UTF16_FIRST_SUPPLEMENTARY) andalso _
-			    (codepoint <= FB_UNICODE_MAX) ) then
-				target_chars += FB_UTF16_PAIR_UNITS
-			else
-				target_chars += 1
-			end if
-		elseif( (target_wchar_size = 4) andalso _
-		        (codepoint >= UTF16_HIGH_MIN) andalso _
-		        (codepoint <= UTF16_HIGH_MAX) andalso _
-		        (index + 1 < source_chars) andalso _
-		        (culng( (*source)[index + 1] ) >= UTF16_LOW_MIN) andalso _
-		        (culng( (*source)[index + 1] ) <= UTF16_LOW_MAX) ) then
-			target_chars += 1
-			index += 1
+	'' Count the same internal characters that the emitters read. Going
+	'' through a host WSTRING would collapse two explicit surrogate escapes
+	'' and a single supplementary scalar into identical UTF-16 storage.
+	if( text = NULL ) then return 0
+	dim as const wstring ptr src = text, src_end = text + len( *text )
+	dim as integer units = 0
+	var wcharlen = fbGetTargetWcharSize( )
+	while( src < src_end )
+		dim as uinteger ch
+		var consumed = hDecodeWstrChar( src, src_end, ch )
+		if( consumed = 0 ) then exit while
+		src += consumed
+		if( (wcharlen = FB_UTF16_UNIT_BYTES) andalso _
+		    (ch >= FB_UTF16_FIRST_SUPPLEMENTARY) andalso (ch <= FB_UNICODE_MAX) ) then
+			units += FB_UTF16_PAIR_UNITS
 		else
-			target_chars += 1
+			units += 1
 		end if
-
-		index += 1
 	wend
-
-	function = target_chars
+	return units
 end function
 
 function hCharNeedsEscaping _

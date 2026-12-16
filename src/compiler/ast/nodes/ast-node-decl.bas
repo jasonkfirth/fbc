@@ -31,69 +31,66 @@
 '':::::
 private function hCtorList _
 	( _
-		byval sym as FBSYMBOL ptr _
+		byref sym as FBSYMBOL _
 	) as ASTNODE ptr
 
 	dim as FBSYMBOL ptr cnt = any, label = any, this_ = any, subtype = any
 	dim as ASTNODE ptr tree = NULL
 
-	subtype = symbGetSubtype( sym )
+	subtype = symbGetSubtype( @sym )
 
 	cnt = symbAddTempVar( FB_DATATYPE_INTEGER )
 	label = symbAddLabel( NULL )
-	this_ = symbAddTempVar( typeAddrOf( symbGetType( sym ) ), subtype )
+	this_ = symbAddTempVar( typeAddrOf( symbGetType( @sym ) ), subtype )
 
 	'' fld = @sym(0)
-	tree = astNewLINK( tree, astBuildVarAssign( this_, astNewADDROF( astNewVAR( sym ) ), AST_OPOPT_ISINI ), AST_LINK_RETURN_NONE )
+	tree = astNewLINK( tree, astBuildVarAssign( this_, astNewADDROF( astNewVAR( @sym ) ), AST_OPOPT_ISINI ), AST_LINK_RETURN_NONE )
 
-	'' for cnt = 0 to symbGetArrayElements( sym )-1
+	'' for cnt = 0 to symbGetArrayElements( @sym )-1
 	tree = astBuildForBegin( tree, cnt, label, 0 )
 
 	'' sym.constructor( )
-	tree = astNewLINK( tree, astBuildCtorCall( symbGetSubtype( sym ), astBuildVarDeref( this_ ) ), AST_LINK_RETURN_NONE )
+	tree = astNewLINK( tree, astBuildCtorCall( subtype, astBuildVarDeref( this_ ) ), AST_LINK_RETURN_NONE )
 
 	'' this_ += 1
 	tree = astNewLINK( tree, astBuildVarInc( this_, 1 ), AST_LINK_RETURN_NONE )
 
 	'' next
-	tree = astBuildForEnd( tree, cnt, label, astNewCONSTi( symbGetArrayElements( sym ) ) )
+	tree = astBuildForEnd( tree, cnt, label, astNewCONSTi( symbGetArrayElements( @sym ) ) )
 
 	function = tree
 
 end function
 
-private function hDefaultInit( byval sym as FBSYMBOL ptr ) as ASTNODE ptr
+private function hDefaultInit( byref sym as FBSYMBOL ) as ASTNODE ptr
 	function = NULL
 	'' static, shared (includes extern/public) or common? do nothing..
-	if( (symbGetAttrib( sym ) and (FB_SYMBATTRIB_STATIC or _
+	if( (symbGetAttrib( @sym ) and (FB_SYMBATTRIB_STATIC or _
 		                           FB_SYMBATTRIB_SHARED or _
 		                           FB_SYMBATTRIB_COMMON or _
 		                           FB_SYMBATTRIB_DYNAMIC)) <> 0 ) then
 		exit function
 	end if
 
-	'' local..
-	dim as long fillchar = 0
-
 	'' Do not initialize?
-	if( symbGetDontInit( sym ) ) then
+	if( symbGetDontInit( @sym ) ) then
 		exit function
 	end if
 
 	'' has a default ctor?
-	if( symbHasDefCtor( sym ) ) then
+	if( symbHasDefCtor( @sym ) ) then
 		'' proc result? astProcEnd() will take care of this
-		if( (symbGetAttrib( sym ) and FB_SYMBATTRIB_FUNCRESULT) <> 0 ) then
+		if( (symbGetAttrib( @sym ) and FB_SYMBATTRIB_FUNCRESULT) <> 0 ) then
 			exit function
 		end if
 
 		'' scalar?
-		if( symbGetArrayDimensions( sym ) = 0 ) then
+		if( symbGetArrayDimensions( @sym ) = 0 ) then
 			'' sym.constructor( )
-			function = astBuildCtorCall( symbGetSubtype( sym ), astNewVAR( sym ) )
+			function = astBuildCtorCall( symbGetSubtype( @sym ), astNewVAR( @sym ) )
 		'' array..
 		else
-			assert( symbIsDynamic( sym ) = FALSE )
+			assert( symbIsDynamic( @sym ) = FALSE )
 			function = hCtorList( sym )
 		end if
 
@@ -101,24 +98,10 @@ private function hDefaultInit( byval sym as FBSYMBOL ptr ) as ASTNODE ptr
 	end if
 
 
-	select case symbGetType( sym )
-
-	'' fixed string? initialize to spaces
-	case FB_DATATYPE_FIXSTR
-		fillchar = 32
-
-	'' UDT containing only fixed length string?
-	'' optimize to a memory fill instead of implicit constructor
-	case FB_DATATYPE_STRUCT
-		if( symbGetUDTHasFilledField( sym->subtype ) ) then
-			fillchar = 32
-		end if
-
-	end select
-
-	function = astNewMEM( AST_OP_MEMFILL, astNewVAR( sym ), _
-	                      astNewCONSTi( symbGetSizeOf( sym ) _
-	                      * symbGetArrayElements( sym ) ) _
+	dim as long fillchar = symbDefaultFillByte( sym.typ, sym.subtype )
+	function = astNewMEM( AST_OP_MEMFILL, astNewVAR( @sym ), _
+	                      astNewCONSTi( symbGetSizeOf( @sym ) _
+	                      * symbGetArrayElements( @sym ) ) _
 	                      , 0, fillchar )
 end function
 
@@ -130,6 +113,8 @@ function astNewDECL _
 
 	dim as ASTNODE ptr n = any
 
+	if( sym = NULL ) then return NULL
+
 	'' alloc new node
 	n = astNewNode( AST_NODECLASS_DECL, FB_DATATYPE_INVALID )
 
@@ -139,10 +124,10 @@ function astNewDECL _
 		astCProcRecordFieldCleanup(sym)
 	end if
 	if( do_defaultinit ) then
-		n->l = hDefaultInit( sym )
+		n->l = hDefaultInit( *sym )
 	end if
 
-	function = n
+	return n
 end function
 
 function astLoadDECL( byref n as ASTNODE ) as IRVREG ptr

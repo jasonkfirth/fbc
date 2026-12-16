@@ -44,9 +44,6 @@ sub ppCondInit( )
 	pp.level = 0
 end sub
 
-sub ppCondEnd( )
-end sub
-
 private function ppExpression( byref valid as integer ) as integer
 	dim as ASTNODE ptr expr = any
 	valid = TRUE

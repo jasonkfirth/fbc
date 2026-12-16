@@ -56,7 +56,7 @@ function astNewLABEL _
 		end if
 	end if
 
-	function = n
+	return n
 end function
 
 function astLoadLABEL( byref n as ASTNODE ) as IRVREG ptr
@@ -87,8 +87,6 @@ function astLoadLIT( byref n as ASTNODE ) as IRVREG ptr
 	if( ast.doemit ) then
 		irEmitCOMMENT( n.lit.text )
 	end if
-
-	ZstrFree( n.lit.text )
 
 	function = NULL
 end function
@@ -208,19 +206,6 @@ function astLoadASM( byref n as ASTNODE ) as IRVREG ptr
 		end if
 	end if
 
-	var node = n.asm.tokhead
-	while( node )
-		var nxt = node->next
-
-		select case( node->type )
-		case AST_ASMTOK_TEXT
-			ZstrFree( node->text )
-		end select
-
-		listDelNode( @ast.asmtoklist, node )
-		node = nxt
-	wend
-
 	function = NULL
 end function
 
@@ -278,7 +263,7 @@ function astNewNIDXARRAY( byval expr as ASTNODE ptr ) as ASTNODE ptr
 	n->sym  = expr->sym
 	n->l = expr
 
-	function = n
+	return n
 end function
 
 function astLoadNIDXARRAY( byref n as ASTNODE ) as IRVREG ptr
@@ -505,11 +490,13 @@ private function hMakeUintMask overload _
 
 	'' symbCheckBitField limits the width to the target word. A full
 	'' 64-bit field needs all bits set without shifting by the word size.
-	const MASK_BITS = sizeof(ulongint) * 8
+	const MASK_BITS = sizeof(ulongint) * FB_BITS_PER_BYTE
 	assert( (bits > 0) and (bits <= MASK_BITS) )
 	if( bits >= MASK_BITS ) then return astNewCONSTi( -1, dtype )
 	if( bits <= 0 ) then return astNewCONSTi( 0, dtype )
-	return astNewCONSTi( clngint((1ull shl bits) - 1ull), dtype )
+	'' The upper guard keeps the shift in range. Shifting an unsigned
+	'' word of ones also avoids a signed subtraction at the high bit.
+	return astNewCONSTi( clngint( (not 0ull) shr (MASK_BITS - bits) ), dtype )
 end function
 
 private function hMakeUintMask overload _
@@ -665,38 +652,39 @@ function astUpdateBitfields( byval n as ASTNODE ptr ) as ASTNODE ptr
 		return NULL
 	end if
 
-	select case( n->class )
-	case AST_NODECLASS_ASSIGN
-		'' Assigning to a bitfield?
-		if( n->l->class = AST_NODECLASS_FIELD ) then
-			var bitfield = n->l->sym
-			if( symbFieldIsBitfield( bitfield ) ) then
-				'' Detach the storage expression before returning the FIELD
-				'' to the node pool. Only the wrapper is discarded.
-				var wrapper = n->l
-				n->l = wrapper->l
-				ast.bitfieldcount -= 1
-				astDelNode( wrapper )
-
-				'' The lhs' type is adjusted, and the new rhs
-				'' is returned.
-				n->r = astSetBitfield( *bitfield, *n->l, n->r )
+	'' An assignment needs its FIELD intact until the store has been
+	'' lowered. Other nodes only replace a FIELD at the current position.
+	var assignment = (n->class = AST_NODECLASS_ASSIGN)
+	var wrapper = iif( assignment, n->l, n )
+	if( wrapper = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return n
+	end if
+	if( astIsFIELD( wrapper ) ) then
+		var bitfield = wrapper->sym
+		var storage = wrapper->l
+		if( (bitfield = NULL) orelse (storage = NULL) ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			return n
+		end if
+		if( symbFieldIsBitfield( bitfield ) ) then
+			if( assignment andalso (n->r = NULL) ) then
+				errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+				return n
+			end if
+			'' Storage survives the wrapper. Detach it before the node
+			'' pool can reuse the FIELD for a generated shift or mask.
+			wrapper->l = NULL
+			ast.bitfieldcount -= 1
+			astDelNode( wrapper )
+			if( assignment ) then
+				n->l = storage
+				n->r = astSetBitfield( *bitfield, *storage, n->r )
+			else
+				return astUpdateBitfields( astAccessBitfield( *bitfield, *storage ) )
 			end if
 		end if
-
-	case AST_NODECLASS_FIELD
-		if( symbFieldIsBitfield( n->sym ) ) then
-			var l = astAccessBitfield( *n->sym, *n->l )
-
-			'' Delete and link out the FIELD
-			ast.bitfieldcount -= 1
-			astDelNode( n )
-			n = l
-
-			return astUpdateBitfields( n )
-		end if
-
-	end select
+	end if
 
 	n->l = astUpdateBitfields( n->l )
 	n->r = astUpdateBitfields( n->r )
@@ -775,31 +763,32 @@ type NameInfo
 end type
 
 '':::::
+enum ASTDUMPSIDE
+	AST_DUMP_BRANCH
+	AST_DUMP_LEFT
+	AST_DUMP_RIGHT
+end enum
+
 private sub dbg_astOutput _
 	( _
 		byref s as string, _
 		byval col as integer, _
-		byval just as integer, _
-		byval depth as integer = -1 _
+		byval side as ASTDUMPSIDE = AST_DUMP_BRANCH, _
+		byval depth as integer = 0 _
 	)
-
-	dim pad as integer = any
-
-	select case just
-	case -1
-		pad = col - len(s)
-	case 1
-		pad = col - 1
-	case else
-		pad = col
-	end select
-
-	if( depth < 0 ) then
-		print space(pad-1); s
-	else
-		print str(depth); space(pad-1 - len(str(depth)) ); s
+	dim as string prefix
+	var pad = col - 1
+	'' Branch connectors have no depth label.
+	if( side <> AST_DUMP_BRANCH ) then
+		prefix = str( depth )
+		pad -= iif( side = AST_DUMP_LEFT, len( s ), 1 )
 	end if
 
+	'' A long name can extend past the left margin. Keep the complete
+	'' label and suppress only the indentation that no longer fits.
+	pad -= len( prefix )
+	if( pad < 0 ) then pad = 0
+	print prefix; space( pad ); s
 end sub
 
 ''
@@ -1014,6 +1003,7 @@ private function hSymbToStr _
 	elseif( s->id.alias ) then
 		return *(s->id.alias)
 	end if
+	return ""
 end function
 
 '':::::
@@ -1039,9 +1029,9 @@ private function hAstNodeToStr _
 	if( n = NULL ) then return "<null>"
 	select case as const n->class
 	case AST_NODECLASS_BOP
-		dim s as zstring * 2 = ""
+		dim as string s
 		select case n->op.op
-		case AST_OP_EQ, AST_OP_NE, AST_OP_LT, AST_OP_GT, AST_OP_LE, AST_OP_GE
+		case AST_OP_FIRST_RELATIONAL to AST_OP_LAST_RELATIONAL
 			if( (n->op.options and AST_OPOPT_DOINVERSE) <> 0 ) then
 				s = "!"
 			end if
@@ -1082,10 +1072,7 @@ private function hAstNodeToStr _
 	case AST_NODECLASS_SCOPEBEGIN
 		return "SCOPEBEGIN: " & hSymbToStr( n->sym )
 
-	case AST_NODECLASS_TYPEINI, AST_NODECLASS_TYPEINI_ASSIGN, _
-	     AST_NODECLASS_TYPEINI_PAD, _
-	     AST_NODECLASS_TYPEINI_CTORCALL, AST_NODECLASS_TYPEINI_CTORLIST, _
-	     AST_NODECLASS_TYPEINI_SCOPEINI, AST_NODECLASS_TYPEINI_SCOPEEND
+	case AST_NODECLASS_TYPEINI to AST_NODECLASS_TYPEINI_SCOPEEND
 
 		return hAstNodeClassToStr( n->class ) & "( offset=" & n->typeini.ofs & ", bytes=" & n->typeini.bytes & " ) " & NODE_TYPE
 
@@ -1118,9 +1105,12 @@ private sub astDumpTreeEx _
 	( _
 		byval n as ASTNODE ptr, _
 		byval col as integer, _
-		byval just as integer, _
+		byval side as ASTDUMPSIDE, _
 		byval depth as integer _
 	)
+	'' A branch connector spans the two columns between a parent
+	'' and the centre of either child.
+	const AST_DUMP_INDENT = 2
 	const AST_DUMP_MIN_COLUMN = 4
 	const AST_DUMP_MAX_COLUMN = 76
 	const AST_DUMP_DEFAULT_COLUMN = 40
@@ -1134,33 +1124,32 @@ private sub astDumpTreeEx _
 		exit sub
 	end if
 
-	dim as string s
-	's += "[" + hex( n, 8 ) + "] "
-	s += hAstNodeToStr( n )
+	var s = hAstNodeToStr( n )
 #if __FB_DEBUG__
 	s += " " + typeDumpToStr( n->dtype, n->subtype )
 #endif
-	dbg_astOutput( s, col, just, depth )
+	dbg_astOutput( s, col, side, depth )
 
+	var leftcol = col - AST_DUMP_INDENT
 	depth += 1
 
 	if( n->l <> NULL ) then
 		if( n->r <> NULL ) then
-			dbg_astOutput( "/ \", col-2, 0 )
+			dbg_astOutput( "/ \", leftcol )
 		else
-			dbg_astOutput( "/", col-2, 0 )
+			dbg_astOutput( "/", leftcol )
 		end if
 	elseif( n->r <> NULL ) then
-		dbg_astOutput( "  \", col-2, 0 )
+		dbg_astOutput( "  \", leftcol )
 	else
-		dbg_astOutput( "", 0, 0 )
+		print
 	end if
 
 	if( n->l <> NULL ) then
-		astDumpTreeEx( n->l, col-2, -1, depth )
+		astDumpTreeEx( n->l, leftcol, AST_DUMP_LEFT, depth )
 	end if
 	if( n->r <> NULL ) then
-		astDumpTreeEx( n->r, col+2, 1, depth )
+		astDumpTreeEx( n->r, col + AST_DUMP_INDENT, AST_DUMP_RIGHT, depth )
 	end if
 
 end sub
@@ -1172,7 +1161,7 @@ sub astDumpTree _
 		byval col as integer _
 	)
 
-	astDumpTreeEx( n, col, -1, 0 )
+	astDumpTreeEx( n, col, AST_DUMP_LEFT, 0 )
 
 end sub
 

@@ -8,7 +8,7 @@
 
 #include once "tooling/semantic-private.bi"
 #include once "tooling/semantic-source.bi"
-#include once "support/utf8.bi"
+#include once "support/source-encoding.bi"
 #include once "tooling/semantic-coordinates.bi"
 #include once "tooling/semantic-location-store.bi"
 #include once "file.bi"
@@ -129,11 +129,7 @@ sub fbSemanticModelResetCoordinates( )
 end sub
 
 function fbSemanticSourceUnitBytes( byval source_format as integer ) as integer
-	select case source_format
-	case FBFILE_FORMAT_UTF16LE, FBFILE_FORMAT_UTF16BE: return sizeof(ushort)
-	case FBFILE_FORMAT_UTF32LE, FBFILE_FORMAT_UTF32BE: return sizeof(ulong)
-	case else: return 1
-	end select
+	return fbSourceUnitBytes( source_format )
 end function
 
 function fbSemanticSourceBOMBytes( byval source_format as integer ) as integer
@@ -149,23 +145,8 @@ end function
 '' affect the value. The caller supplies a byte offset into a line or chunk.
 function fbSemanticSourceCodeUnit _
 	( byref value as const string, byval offset as integer, byval source_format as integer ) as ulong
-	dim as integer byte_count = fbSemanticSourceUnitBytes(source_format)
-	'' Reject a partial final unit with a value outside the Unicode range.
-	if( (offset < 0) orelse (offset > len(value) - byte_count) ) then return &hFFFFFFFFul
-	if( byte_count = 1 ) then return value[offset]
-
-	const BITS_PER_BYTE = 8
-	dim as ulong result = 0
-	if( (source_format = FBFILE_FORMAT_UTF16BE) orelse (source_format = FBFILE_FORMAT_UTF32BE) ) then
-		for index as integer = 0 to byte_count - 1
-			result = (result shl BITS_PER_BYTE) or value[offset + index]
-		next
-	else
-		for index as integer = byte_count - 1 to 0 step -1
-			result = (result shl BITS_PER_BYTE) or value[offset + index]
-		next
-	end if
-	return result
+	if( (offset < 0) orelse (offset >= len(value)) ) then return &hFFFFFFFFul
+	return fbSourceCodeUnit( @value[offset], len(value) - offset, source_format )
 end function
 
 private sub hRememberLineStart( byval line_number as integer, byval offset as longint )
@@ -320,44 +301,17 @@ end function
 '' A supplementary scalar occupies two UTF-16 columns. Validate the
 '' complete sequence before reporting its byte length to either reader.
 private function hScalarColumns _
-	( byref value as const string, byval index as integer, byval source_format as integer, _
-	  byval unit_width as integer, byref units as integer ) as integer
-	const UTF16_HIGH_MIN = &hD800ul
-	const UTF16_HIGH_MAX = &hDBFFul
-	const UTF16_LOW_MIN = &hDC00ul
-	const UTF16_LOW_MAX = &hDFFFul
-	const UTF16_PAIR_UNITS = 2
-	const BMP_MAX = &hFFFFul
-	const UNICODE_MAX = &h10FFFFul
+	( byref value as const string, byval index as integer, byval source_format as FBFILE_FORMAT, _
+		byref units as integer ) as integer
 
-	dim as ulong codepoint = fbSemanticSourceCodeUnit(value, index, source_format)
-	units = unit_width
-	dim as integer columns = 1
-	if( unit_width = 1 ) then
-		if( codepoint > FB_UTF8_ASCII_MAX ) then
-			dim as integer trailing = fbUtf8TrailingBytes(codepoint)
-			if( (trailing < 0) orelse (trailing >= len(value) - index) ) then return -1
-			for extra as integer = 1 to trailing
-				if( fbUtf8ValidContinuation(codepoint, value[index + extra], extra = 1) = FALSE ) then return -1
-			next
-			units = trailing + 1
-			if( trailing = FB_UTF8_SUPPLEMENTARY_TRAILS ) then columns = UTF16_PAIR_UNITS
-		end if
-	elseif( unit_width = sizeof(ushort) ) then
-		if( (codepoint >= UTF16_HIGH_MIN) andalso (codepoint <= UTF16_HIGH_MAX) ) then
-			if( len(value) - index < UTF16_PAIR_UNITS * unit_width ) then return -1
-			dim as ulong low = fbSemanticSourceCodeUnit(value, index + unit_width, source_format)
-			if( (low < UTF16_LOW_MIN) orelse (low > UTF16_LOW_MAX) ) then return -1
-			units = UTF16_PAIR_UNITS * unit_width
-			columns = UTF16_PAIR_UNITS
-		elseif( (codepoint >= UTF16_LOW_MIN) andalso (codepoint <= UTF16_LOW_MAX) ) then
-			return -1
-		end if
-	else
-		if( (codepoint > UNICODE_MAX) orelse ((codepoint >= UTF16_HIGH_MIN) andalso (codepoint <= UTF16_LOW_MAX)) ) then return -1
-		columns = iif(codepoint > BMP_MAX, UTF16_PAIR_UNITS, 1)
-	end if
-	return columns
+	if( (index < 0) orelse (index >= len(value)) ) then return -1
+	dim as ulong scalar
+	units = fbSourceDecode( @value[index], len(value) - index, source_format, scalar )
+	'' A replacement can keep parsing the file, but its bytes cannot
+	'' establish a verified edit boundary in the original text.
+	if( units = 0 ) then return -1
+	if( scalar >= FB_UTF16_FIRST_SUPPLEMENTARY ) then return FB_UTF16_PAIR_UNITS
+	return 1
 end function
 
 function fbSemanticUnicodeColumns( byref value as const string, byval source_format as integer ) as integer
@@ -367,7 +321,7 @@ function fbSemanticUnicodeColumns( byref value as const string, byval source_for
 	dim as integer index = 0, total = 0
 	while( index < len(value) )
 		dim as integer units = any
-		dim as integer columns = hScalarColumns(value, index, source_format, unit_width, units)
+		dim as integer columns = hScalarColumns(value, index, source_format, units)
 		if( columns < 0 ) then return -1
 		total += columns
 		index += units
@@ -414,7 +368,7 @@ private function hResolveColumn _
 			selected_column = canonical
 		end if
 		dim as integer units = any
-		dim as integer columns = hScalarColumns(coordinate_text, index, coordinate_format, unit_width, units)
+		dim as integer columns = hScalarColumns(coordinate_text, index, coordinate_format, units)
 		if( columns < 0 ) then return hInvalidCoordinateLine( )
 		if( (units <> unit_width) orelse (columns <> 1) ) then stride = 0
 		dim as integer decoder_columns = columns

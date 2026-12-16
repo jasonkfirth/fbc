@@ -1011,7 +1011,7 @@ declare function hIntegerTypeFromBitSize _
 ''
 '' macros
 ''
-#define cCompSetAllowmask(s, v) s->allowmask = v
+#define cCompSetAllowmask(s, v) (s)->allowmask = v
 
 #define hSkipStmt( ) _
 	hSkipUntil( INVALID, FALSE )

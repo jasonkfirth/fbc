@@ -29,16 +29,24 @@ function fbSemanticModelEscape( byref value as const string ) as string
 	'' This independent encoder implements the callback's documented byte ABI.
 	'' The production collector must call it once per inner string and again
 	'' for the outer K field; the test later compares that K value with DP.
-	dim as string result
+	'' The boundary case contains 400,000 escaped bytes. Reserve the
+	'' largest possible expansion once to avoid a realloc per escape.
+	const ESCAPE_LENGTH = len("%00")
+	if( len(value) > &h7FFFFFFF \ ESCAPE_LENGTH ) then end 10
+	dim as string result = space(len(value) * ESCAPE_LENGTH)
+	if( len(result) <> len(value) * ESCAPE_LENGTH ) then end 11
+	dim as integer used = 0
 	for index as integer = 0 to len(value) - 1
 		dim as ubyte ch = value[index]
 		if( (ch < 32) or (ch > 126) or (ch = asc("%")) ) then
-			result += "%" + hex(ch, 2)
+			mid(result, used + 1, ESCAPE_LENGTH) = "%" + hex(ch, 2)
+			used += ESCAPE_LENGTH
 		else
-			result += chr(ch)
+			result[used] = ch
+			used += 1
 		end if
 	next
-	return result
+	return left(result, used)
 end function
 sub fbSemanticModelAppendProvenance( byref value as const string )
 	captured += value + chr(10)

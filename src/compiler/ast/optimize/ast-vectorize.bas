@@ -61,23 +61,11 @@ private function hNodesMatch _
 	case AST_NODECLASS_CALL
 		'' A call inside a pointer expression must still run once per lane.
 		return FALSE
+	case AST_NODECLASS_CONST
+		'' A broadcast discards the second literal. Require the same bits
+		'' in every lane, including the sign of a floating-point zero.
+		return astIsTreeEqual( vn, n )
 	end select
-
-	if( astIsCONST( vn ) ) then
-		if( astGetDataType( vn ) <> astGetDataType( n ) ) then
-			return FALSE
-		end if
-
-		if( typeGetClass( vn->dtype ) = FB_DATACLASS_FPOINT ) then
-			if( astConstGetFloat( vn ) <> astConstGetFloat( n ) ) then
-				return FALSE
-			end if
-		else
-			if( astConstGetInt( vn ) <> astConstGetInt( n ) ) then
-				return FALSE
-			end if
-		end if
-	end if
 
 	return TRUE
 end function

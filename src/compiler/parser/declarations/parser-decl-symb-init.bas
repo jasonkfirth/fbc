@@ -752,12 +752,17 @@ function cInitializer _
 	dim as integer is_local = any, ok = any
 	dim as FB_INITCTX ctx = any
 
-	function = NULL
+	'' Leave no previous expression id behind on an early return.
+	if( semantic_expression <> NULL ) then *semantic_expression = 0
+	if( sym = NULL ) then
+		if( errGetCount() = 0 ) then errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
 	'' cannot initialize dynamic vars/fields
 	if( symbGetIsDynamic( sym ) or symbIsCommon( sym ) ) then
 		errReport( FB_ERRMSG_CANTINITDYNAMICARRAYS, TRUE )
-		exit function
+		return NULL
 	end if
 
 	if( symbIsVar( sym ) ) then
@@ -776,7 +781,6 @@ function cInitializer _
 	ctx.rec_cnt = 0
 	ctx.semantic_site = semantic_site
 	ctx.semantic_expression = semantic_expression
-	if( semantic_expression <> NULL ) then *semantic_expression = 0
 	hUpdateContextDtype( ctx, dtype, subtype )
 
 	ctx.tree = astTypeIniBegin( ctx.dtype, ctx.subtype, is_local, symbGetOfs( sym ) )
@@ -798,9 +802,16 @@ function cInitializer _
 		end if
 	end if
 
+	if( ok = FALSE ) then
+		'' Close the scope and unlink the tail before discarding a partial
+		'' list. It will never reach astAdd(), so do not register it there.
+		astTypeIniEnd( ctx.tree, TRUE )
+		astForgetBitfields( ctx.tree )
+		astTypeIniDelete( ctx.tree )
+		return NULL
+	end if
 	astTypeIniEnd( ctx.tree, (options and FB_INIOPT_ISINI) <> 0 )
-
-	function = iif( ok, ctx.tree, NULL )
+	return ctx.tree
 end function
 
 '' end of parser/declarations/parser-decl-symb-init.bas

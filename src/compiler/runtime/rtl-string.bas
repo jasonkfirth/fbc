@@ -2215,13 +2215,6 @@ sub rtlStringModInit( )
 end sub
 
 '':::::
-sub rtlStringModEnd( )
-
-	'' procs will be deleted when symbEnd is called
-
-end sub
-
-'':::::
 function rtlStrCompare _
 	( _
 		byval str1 as ASTNODE ptr, _
@@ -3141,26 +3134,15 @@ private function hDecodeUtf8Char _
 		byref index as integer _
 	) as ulong
 
-	const PAYLOAD_MASK = &h3Ful
-	const PAYLOAD_BITS = 6
-
 	if( (bytes = NULL) orelse (index < 0) orelse (index >= textlen) ) then return 0
-	dim as ulong lead = bytes[index]
-	index += 1
 
-	dim as integer trailing = fbUtf8TrailingBytes( lead )
-	if( (trailing <= 0) orelse (trailing > textlen - index) ) then return lead
-
-	'' Each additional continuation takes one more bit from the lead
-	'' byte's payload, leaving five, four or three bits respectively.
-	dim as ulong codepoint = lead and (PAYLOAD_MASK shr trailing)
-	for offset as integer = 0 to trailing - 1
-		dim as ulong b = bytes[index + offset]
-		if( fbUtf8ValidContinuation( lead, b, offset = 0 ) = FALSE ) then return lead
-		codepoint = (codepoint shl PAYLOAD_BITS) or (b and PAYLOAD_MASK)
-	next
-
-	index += trailing
+	dim as ulong codepoint
+	dim as integer consumed = fbUtf8Decode( bytes + index, textlen - index, codepoint )
+	if( consumed = 0 ) then
+		codepoint = bytes[index]
+		consumed = 1
+	end if
+	index += consumed
 	return codepoint
 end function
 

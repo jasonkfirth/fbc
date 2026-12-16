@@ -807,11 +807,16 @@ function cGfxDraw as integer
 		expr1 = hCheckFbImageExpr( expr1, FALSE )
 
 		'' Parse 2nd expression normally
-		hMatchExpression( expr2 )
+		expr2 = hMatchExpr( INVALID )
+		if( expr2 = NULL ) then
+			astDelTree( expr1 )
+			return FALSE
+		end if
 	else
 		'' 1st was the string expression, disallow NIDXARRAYs
 		if( astIsNIDXARRAY( expr1 ) ) then
 			errReport( FB_ERRMSG_EXPECTEDINDEX, TRUE )
+			astDelTree( expr1 )
 			return FALSE
 		end if
 		expr2 = expr1

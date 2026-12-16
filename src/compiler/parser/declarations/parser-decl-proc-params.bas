@@ -57,21 +57,15 @@ declare sub fbSemanticModelExportImplicitCall _
 
 declare function hParamDecl _
 	( _
-		byval proc as FBSYMBOL ptr, _
-		byval proc_mode as integer, _
-		byval isproto as integer, _
+		byref proc as FBSYMBOL, _
+		byval proc_mode as FB_FUNCMODE, _
+		byval isproto as boolean, _
 		byref formal_first as LEX_LOCATION, _
 		byref declaration_occurrence as longint _
 	) as FBSYMBOL ptr
 
 declare sub fbSemanticModelParameterModes(byval param as FBSYMBOL ptr, byval occurrence as longint, _
 	byval accepted_mode as integer, byval written_mode as integer, byval isproto as integer, byval expansion as longint)
-
-declare function hParamDeclInstPtr _
-	( _
-		byval parent as FBSYMBOL ptr, _
-		byval proc as FBSYMBOL ptr _
-	) as FBSYMBOL ptr
 
 '':::::
 ''Parameters=   '(' ParamDecl (',' ParamDecl)* ')' .
@@ -84,9 +78,11 @@ sub cParameters _
 		byval isproto as integer _
 	)
 
-	dim as longint length = any
-
-	length = 0
+	if( proc = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	dim as longint length = 0
 	dim as longint semantic_signature = fbSemanticModelSourceSignatureBegin(proc)
 	dim as integer semantic_count
 
@@ -119,7 +115,7 @@ sub cParameters _
 		dim as LEX_LOCATION formal_first = lexGetCurrentLocation( )
 		dim as longint formal_nonphysical = lexGetNonphysicalTokenCount( )
 		dim as longint declaration_occurrence = 0
-		dim as FBSYMBOL ptr param = hParamDecl(proc, procmode, isproto, formal_first, declaration_occurrence)
+		dim as FBSYMBOL ptr param = hParamDecl(*proc, procmode, isproto, formal_first, declaration_occurrence)
 		if( param = NULL ) then
 			exit do
 		end if
@@ -155,8 +151,9 @@ sub cParameters _
 		lexSkipToken( )
 	end if
 
-	'' param list too large? (pretty arbitrary limit)
-	if( length > (env.pointersize * 64) ) then
+	'' This stack-size advisory is independent of the symbol count limit.
+	const WARN_PARAM_WORDS = 64
+	if( length > (env.pointersize * WARN_PARAM_WORDS) ) then
 		errReportWarn( FB_WARNINGMSG_PARAMLISTSIZETOOBIG, symbGetName( proc ) )
 	end if
 	fbSemanticModelSourceSignatureEnd(semantic_signature, proc, semantic_count)
@@ -166,7 +163,7 @@ end sub
 '':::::
 private sub hParamError _
 	( _
-		byval proc as FBSYMBOL ptr, _
+		byref proc as FBSYMBOL, _
 		byval pid as const zstring ptr, _
 		byval msgnum as FB_ERRMSG = FB_ERRMSG_ILLEGALPARAMSPECAT, _
 		byval delta as integer = 1 _
@@ -175,14 +172,14 @@ private sub hParamError _
 	'' (This can be called before or after adding the parameter, so "delta"
 	'' should be used to ensure we report the proper parameter index)
 
-	errReportParam( proc, symbGetProcParams( proc ) + delta, pid, msgnum )
+	errReportParam( @proc, symbGetProcParams( @proc ) + delta, pid, msgnum )
 
 end sub
 
 '':::::
 private sub hParamWarning _
 	( _
-		byval proc as FBSYMBOL ptr, _
+		byref proc as FBSYMBOL, _
 		byval pid as zstring ptr, _
 		byval msgnum as FB_ERRMSG, _
 		byval delta as integer = 1 _
@@ -190,32 +187,27 @@ private sub hParamWarning _
 
 	'' (ditto)
 
-	errReportParamWarn( proc, symbGetProcParams( proc ) + delta, pid, msgnum )
+	errReportParamWarn( @proc, symbGetProcParams( @proc ) + delta, pid, msgnum )
 
 end sub
 
 private function hOptionalExpr _
 	( _
-		byval proc as FBSYMBOL ptr, _
+		byref proc as FBSYMBOL, _
 		byval pid as zstring ptr, _
-		byval param as FBSYMBOL ptr, _
+		byref param as FBSYMBOL, _
 		byref semantic_site as LEX_LOCATION, _
 		byref semantic_expression as longint _
 	) as ASTNODE ptr
 
 	dim as ASTNODE ptr expr = any
 
-	'' Must be BYVAL/BYREF in order to allow an optional expression
-	'' (not BYDESC nor VARARG)
-	if( symbGetParamMode( param ) <> FB_PARAMMODE_BYVAL ) then
-		if( symbGetParamMode( param ) <> FB_PARAMMODE_BYREF ) then
-			return NULL
-		end if
-	end if
+	if( (param.param.mode <> FB_PARAMMODE_BYVAL) andalso _
+	    (param.param.mode <> FB_PARAMMODE_BYREF) ) then return NULL
 
 	'' Complain if it's a forward reference or ANY (possible with BYREF),
 	'' since the type is unknown, we cannot parse an initializer for it.
-	select case( symbGetType( param ) )
+	select case( symbGetType( @param ) )
 	case FB_DATATYPE_VOID, FB_DATATYPE_FWDREF
 		errReport( FB_ERRMSG_INCOMPLETETYPE )
 		hSkipUntil( CHAR_RPRNT, FALSE, , TRUE )
@@ -224,7 +216,7 @@ private function hOptionalExpr _
 			"parser/declarations/parser-decl-proc-params.bas", __LINE__)
 	end select
 
-	expr = cInitializer( param, FB_INIOPT_ISINI, _
+	expr = cInitializer( @param, FB_INIOPT_ISINI, _
 		FB_DATATYPE_INVALID, NULL, @semantic_site, @semantic_expression )
 	if( expr = NULL ) then
 		return NULL
@@ -241,8 +233,8 @@ private function hOptionalExpr _
 	if( astTypeIniUsesLocals( expr, FB_SYMBATTRIB_TEMP or FB_SYMBATTRIB_DESCRIPTOR ) ) then
 		hParamError( proc, pid, FB_ERRMSG_INVALIDREFERENCETOLOCAL, 0 )
 		'' no error recovery, caller will take care
-		astDelTree( expr )
-		expr = NULL
+		astTypeIniDelete( expr )
+		return NULL
 	end if
 
 	return expr
@@ -250,7 +242,7 @@ end function
 
 private function hMockParam _
 	( _
-		byval proc as FBSYMBOL ptr, _
+		byref proc as FBSYMBOL, _
 		byval pmode as integer = INVALID _
 	) as FBSYMBOL ptr
 
@@ -267,7 +259,7 @@ private function hMockParam _
 	end if
 
 	function = fbSemanticModelRecoverySymbol( _
-		symbAddProcParam( proc, NULL, dtype, NULL, iif( pmode = FB_PARAMMODE_BYDESC, -1, 0 ), pmode, 0, 0 ), _
+		symbAddProcParam( @proc, NULL, dtype, NULL, iif( pmode = FB_PARAMMODE_BYDESC, -1, 0 ), pmode, 0, 0 ), _
 		__FUNCTION__, "parser/declarations/parser-decl-proc-params.bas", __LINE__)
 end function
 
@@ -284,6 +276,116 @@ private function hParseParamMode( ) as integer
 	return INVALID
 end function
 
+private function hVarargParam _
+	( _
+		byref proc as FBSYMBOL, _
+		byval proc_mode as FB_FUNCMODE, _
+		byval isproto as boolean, _
+		byref formal_first as LEX_LOCATION, _
+		byref declaration_occurrence as longint _
+	) as FBSYMBOL ptr
+
+	'' A malformed ellipsis occupies one recovery slot. Falling through
+	'' would also declare a real vararg and change the prototype's arity.
+	const ELLIPSIS_LENGTH = len( "..." )
+	for dot as integer = 1 to ELLIPSIS_LENGTH
+		if( hMatch( CHAR_DOT ) = FALSE ) then
+			hParamError( proc, "..." )
+			hSkipUntil( CHAR_RPRNT )
+			return hMockParam( proc, FB_PARAMMODE_VARARG )
+		end if
+	next
+
+	if( symbGetProcParams( @proc ) = 0 ) then
+		hParamError( proc, "...", FB_ERRMSG_VARARGNOTALLOWEDASFIRSTPARAM )
+		return hMockParam( proc, FB_PARAMMODE_VARARG )
+	end if
+	if( proc_mode <> FB_FUNCMODE_CDECL ) then
+		hParamError( proc, "...", FB_ERRMSG_VARARGONLYALLOWEDINCDECL )
+		return hMockParam( proc, FB_PARAMMODE_VARARG )
+	end if
+
+	var param = symbAddProcParam( @proc, NULL, FB_DATATYPE_INVALID, NULL, 0, FB_PARAMMODE_VARARG, 0, 0 )
+	if( param = NULL ) then return NULL
+	declaration_occurrence = fbSemanticModelExportParameterDeclaration(param, formal_first, formal_first, _
+		iif(isproto, "parameter-prototype", "parameter-definition"), "")
+	fbSemanticModelParameterModes(param, declaration_occurrence, FB_PARAMMODE_VARARG, 0, isproto, formal_first.macro_identity)
+	fbSemanticModelParameterType(param, "vararg")
+	return param
+end function
+
+'' Only the rank belongs to an array parameter. Parse explicit bounds
+'' for recovery and release them here, including incomplete pairs.
+private function hParamDimensions( byref proc as FBSYMBOL, byval id as zstring ptr ) as integer
+	dim as ASTNODE ptr exprTB(0 to FB_MAXARRAYDIMS-1, 0 to 1)
+	dim as integer dimensions, have_bounds
+	cArrayDecl( dimensions, have_bounds, exprTB() )
+	if( have_bounds ) then
+		hParamError( proc, id )
+		for i as integer = 0 to dimensions - 1
+			astDelTree( exprTB(i, 0) )
+			astDelTree( exprTB(i, 1) )
+		next
+	end if
+	return dimensions
+end function
+
+'' Fixed strings always require indirection. ZSTRING and WSTRING can
+'' be passed by reference, as can ANY in a prototype. A BYVAL array has
+'' descriptor mode too, but its elements still have to be copied.
+private function hNeedsPointerRecovery _
+	( _
+		byval dtype as integer, _
+		byval mode as FB_PARAMMODE, _
+		byval attrib as FB_SYMBATTRIB, _
+		byval isproto as boolean _
+	) as boolean
+
+	var copies_value = (mode = FB_PARAMMODE_BYVAL) orelse ((attrib and FB_SYMBATTRIB_BYVALARRAY) <> 0)
+	select case as const typeGet( dtype )
+	case FB_DATATYPE_FIXSTR
+		return TRUE
+	case FB_DATATYPE_VOID
+		return (isproto = FALSE) orelse copies_value
+	case FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR
+		return copies_value
+	case else
+		return FALSE
+	end select
+end function
+
+'' A descriptor accepts only the special = ANY form. Ordinary defaults
+'' have an expression and own its source-memory context until parsing ends.
+private sub hParamDefault _
+	( _
+		byref proc as FBSYMBOL, _
+		byval id as zstring ptr, _
+		byref param as FBSYMBOL, _
+		byref semantic_site as LEX_LOCATION _
+	)
+
+	if( param.param.mode = FB_PARAMMODE_BYDESC ) then
+		if( (lexGetToken( ) = FB_TK_ANY) andalso (symbIsByvalArray( @param ) = FALSE) ) then
+			lexSkipToken( LEXCHECK_POST_SUFFIX )
+			symbSetDontInit( @param )
+			exit sub
+		end if
+	else
+		dim as longint semantic_default = 0
+		var semantic_memory_context = fbSemanticModelBeginSourceMemoryContext(@param, "formal-default")
+		var optexpr = hOptionalExpr( proc, id, param, semantic_site, semantic_default )
+		fbSemanticModelEndSourceMemoryContext(semantic_memory_context)
+		if( optexpr <> NULL ) then
+			symbMakeParamOptional( @param, optexpr )
+			fbSemanticModelParameterDefault(@param, semantic_default)
+			exit sub
+		end if
+	end if
+
+	hParamError( proc, id, , 0 )
+	hSkipUntil( CHAR_COMMA )
+end sub
+
 '':::::
 '' ParamDecl      =   (BYVAL|BYREF)? ID (('(' ')')? (AS SymbolType)?)? ('=" (NUM_LIT|STR_LIT))? .
 ''
@@ -291,76 +393,35 @@ end function
 ''
 private function hParamDecl _
 	( _
-		byval proc as FBSYMBOL ptr, _
-		byval proc_mode as integer, _
-		byval isproto as integer, _
+		byref proc as FBSYMBOL, _
+		byval proc_mode as FB_FUNCMODE, _
+		byval isproto as boolean, _
 		byref formal_first as LEX_LOCATION, _
 		byref declaration_occurrence as longint _
 	) as FBSYMBOL ptr
 
-	static as zstring * FB_MAXNAMELEN+1 idTB(0 to FB_MAXARGRECLEVEL-1)
+	'' A bound or default expression can itself parse a nested signature.
+	'' Its identifier must not overwrite this parameter's spelling.
+	dim as zstring * (FB_MAXNAMELEN + 1) id_buffer
 	static as integer reclevel = 0
 
 	dim as zstring ptr id = any
 	dim as integer dtype = any, mode = any, attrib = any, dimensions = any
 	dim as integer readid = any, dotpos = any, doskip = any
-	dim as integer use_default = any, have_bounds = any
+	dim as integer use_default = any
 	dim as integer written_mode = 0
 	dim as FBSYMBOL ptr subtype = any, param = any
 	'' Unnamed prototype parameters never capture a name token. Their origin
 	'' must remain zero instead of publishing uninitialized macro identities.
 	dim as LEX_LOCATION semantic_site
 
-	'' unused, so overwriting during recursion doesn't matter
-	static as ASTNODE ptr exprTB(0 to FB_MAXARRAYDIMS-1, 0 to 1)
-
 	declaration_occurrence = 0
 
 	attrib = 0
 	semantic_site.start_line = 0
 
-	'' '...'?
 	if( lexGetToken( ) = CHAR_DOT ) then
-		if( lexGetLookAhead( 1 ) = CHAR_DOT ) then
-		    lexSkipToken( )
-		    lexSkipToken( )
-
-			if( lexGetToken( ) <> CHAR_DOT ) then
-				hParamError( proc, "..." )
-				'' error recovery: skip until next ')', this is the last param
-				hSkipUntil( CHAR_RPRNT )
-				hMockParam( proc, FB_PARAMMODE_VARARG )
-			else
-				lexSkipToken( )
-			end if
-
-			'' is it the first arg?
-			if( symbGetProcParams( proc ) = 0 ) then
-				hParamError( proc, "...", FB_ERRMSG_VARARGNOTALLOWEDASFIRSTPARAM )
-				return hMockParam( proc, FB_PARAMMODE_VARARG )
-			end if
-
-			'' not cdecl?
-			if( proc_mode <> FB_FUNCMODE_CDECL ) then
-				hParamError( proc, "...", FB_ERRMSG_VARARGONLYALLOWEDINCDECL )
-				return hMockParam( proc, FB_PARAMMODE_VARARG )
-			end if
-
-			param = symbAddProcParam( proc, NULL, FB_DATATYPE_INVALID, NULL, _
-			                         0, FB_PARAMMODE_VARARG, 0, 0 )
-			declaration_occurrence = fbSemanticModelExportParameterDeclaration(param, formal_first, formal_first, _
-				iif(isproto, "parameter-prototype", "parameter-definition"), "")
-			fbSemanticModelParameterModes(param, declaration_occurrence, FB_PARAMMODE_VARARG, 0, isproto, formal_first.macro_identity)
-			fbSemanticModelParameterType(param, "vararg")
-			return param
-
-		'' syntax error..
-		else
-			hParamError( proc, "..." )
-			'' error recovery: skip until next ')', this is the last param
-			hSkipUntil( CHAR_RPRNT )
-			return hMockParam( proc, FB_PARAMMODE_VARARG )
-		end if
+		return hVarargParam( proc, proc_mode, isproto, formal_first, declaration_occurrence )
 	end if
 
 	'' (BYVAL|BYREF)?
@@ -416,8 +477,7 @@ private function hParamDecl _
 		return hMockParam( proc, mode )
 	end if
 
-	id = @idTB(reclevel)
-	*id = ""
+	id = @id_buffer
 
 	'' ID (or keyword used as ID)
 	if( readid ) then
@@ -438,7 +498,6 @@ private function hParamDecl _
 	dim as FBSYMBOL ptr semantic_type_alias = NULL
 	dim as string semantic_written_type = iif(dtype = FB_DATATYPE_INVALID, "implicit", "suffix")
 	dimensions = 0
-	have_bounds = FALSE
 
 	'' '()' array parentheses, '('?
 	if( lexGetToken( ) = CHAR_LPRNT ) then
@@ -455,10 +514,7 @@ private function hParamDecl _
 		if( lexGetToken( ) = CHAR_RPRNT ) then
 			dimensions = -1
 		else
-			cArrayDecl( dimensions, have_bounds, exprTB() )
-			if( have_bounds ) then
-				hParamError( proc, id )
-			end if
+			dimensions = hParamDimensions( proc, id )
 		end if
 
 		'' ')'
@@ -551,49 +607,17 @@ private function hParamDecl _
 		hSkipUntil( CHAR_COMMA )
 	end if
 
-	'' check for invalid args
-	select case as const typeGet( dtype )
-	'' can't be a fixed-len string
-	case FB_DATATYPE_FIXSTR, FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR
-		if( mode = FB_PARAMMODE_BYVAL orelse (attrib and FB_SYMBATTRIB_BYVALARRAY) orelse _
-		    typeGet( dtype ) = FB_DATATYPE_FIXSTR ) then
-			hParamError( proc, id )
-			'' error recovery: fake correct type
-			dtype = fbSemanticModelRecoveryType( _
-				typeAddrOf( dtype ), "pointer", __FUNCTION__, _
-				"parser/declarations/parser-decl-proc-params.bas", __LINE__)
-		end if
-
-	'' can't be as ANY on non-prototypes
-	case FB_DATATYPE_VOID
-		if( isproto = FALSE ) then
-			hParamError( proc, id )
-			'' error recovery: fake correct type
-			dtype = fbSemanticModelRecoveryType( _
-				typeAddrOf( dtype ), "pointer", __FUNCTION__, _
-				"parser/declarations/parser-decl-proc-params.bas", __LINE__)
-		else
-			if( mode = FB_PARAMMODE_BYVAL orelse (attrib and FB_SYMBATTRIB_BYVALARRAY) ) then
-				hParamError( proc, id )
-				'' error recovery: fake correct param
-				dtype = fbSemanticModelRecoveryType( _
-					typeAddrOf( dtype ), "pointer", __FUNCTION__, _
-					"parser/declarations/parser-decl-proc-params.bas", __LINE__)
-			end if
-		end if
-
-	case FB_DATATYPE_STRUCT
-		if( isproto = FALSE ) then
-			'' contains a period?
-			if( dotpos > 0 ) then
-				hParamError( proc, id )
-			end if
-		end if
-
-	end select
+	if( hNeedsPointerRecovery( dtype, mode, attrib, isproto ) ) then
+		hParamError( proc, id )
+		dtype = fbSemanticModelRecoveryType( _
+			typeAddrOf( dtype ), "pointer", __FUNCTION__, _
+			"parser/declarations/parser-decl-proc-params.bas", __LINE__)
+	elseif( (typeGet( dtype ) = FB_DATATYPE_STRUCT) andalso (isproto = FALSE) andalso (dotpos > 0) ) then
+		hParamError( proc, id )
+	end if
 
 	'' Add new param
-	param = symbAddProcParam( proc, iif( isproto, cptr( zstring ptr, NULL ), id ), _
+	param = symbAddProcParam( @proc, iif( isproto, cptr( zstring ptr, NULL ), id ), _
 	                          dtype, subtype, dimensions, mode, attrib, FB_PROCATTRIB_NONE )
 	if( param = NULL ) then
 		return NULL
@@ -608,43 +632,14 @@ private function hParamDecl _
 	fbSemanticModelParameterType(param, semantic_written_type)
 	fbSemanticModelTypeAliasDeclaration(param, semantic_type_alias)
 
-	if( isproto = FALSE ) then
-		if( symbGetSizeOf( param ) > (env.pointersize * 4) ) then
-			if( fbPdCheckIsSet( FB_PDCHECK_PARAMSIZE ) ) then
-				hParamWarning( proc, id, FB_WARNINGMSG_PARAMSIZETOOBIG, 0 )
-			end if
-		end if
+	'' The per-parameter advisory measures four target pointer widths.
+	const WARN_SINGLE_PARAM_WORDS = 4
+	if( (isproto = FALSE) andalso fbPdCheckIsSet( FB_PDCHECK_PARAMSIZE ) andalso _
+	    (symbGetSizeOf( param ) > (env.pointersize * WARN_SINGLE_PARAM_WORDS)) ) then
+		hParamWarning( proc, id, FB_WARNINGMSG_PARAMSIZETOOBIG, 0 )
 	end if
 
-	'' ('=' (expr | ANY))?
-	if( cAssignToken( ) ) then
-		if( mode = FB_PARAMMODE_BYDESC ) then
-			'' ANY?
-			if( lexGetToken( ) = FB_TK_ANY andalso symbIsByvalArray( param ) = FALSE ) then
-				lexSkipToken( LEXCHECK_POST_SUFFIX )
-				symbSetDontInit( param )
-			else
-				hParamError( proc, id, , 0 )
-				'' error recovery: skip until next ',' or ')'
-				hSkipUntil( CHAR_COMMA )
-			end if
-		else
-			dim as longint semantic_default = 0
-			dim as integer semantic_memory_context = _
-				fbSemanticModelBeginSourceMemoryContext(param, "formal-default")
-			var optexpr = hOptionalExpr( proc, id, param, semantic_site, semantic_default )
-			fbSemanticModelEndSourceMemoryContext(semantic_memory_context)
-			if( optexpr ) then
-				symbMakeParamOptional( proc, param, optexpr )
-				fbSemanticModelParameterDefault(param, semantic_default)
-			else
-				hParamError( proc, id, , 0 )
-				'' error recovery: skip until next ',' or ')'
-				hSkipUntil( CHAR_COMMA )
-			end if
-		end if
-	end if
-
+	if( cAssignToken( ) ) then hParamDefault( proc, id, *param, semantic_site )
 	return param
 end function
 

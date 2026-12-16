@@ -77,9 +77,6 @@ sub symbVarInit( )
 	symb.fbarraydim_ubound = env.pointersize * 2  '' behind: elements, lbound
 end sub
 
-sub symbVarEnd( )
-end sub
-
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 '' add
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
@@ -742,6 +739,18 @@ end function
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 '' misc
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+
+function symbDefaultFillByte( byval dtype as integer, byval subtype as FBSYMBOL ptr ) as long
+	'' Mixed UDTs get an implicit constructor in symbStructEnd().
+	'' A single space fill is correct only for fixed strings and UDTs
+	'' whose fields can all be initialized that way.
+	dim as integer elementtype = typeGetDtAndPtrOnly( dtype )
+	if( elementtype = FB_DATATYPE_FIXSTR ) then return CHAR_SPACE
+	if( (elementtype = FB_DATATYPE_STRUCT) andalso (subtype <> NULL) ) then
+		if( symbGetUDTHasFilledField( subtype ) ) then return CHAR_SPACE
+	end if
+	return 0
+end function
 
 function symbGetRealSize( byval sym as FBSYMBOL ptr ) as longint
 	if( sym = NULL ) then return 0

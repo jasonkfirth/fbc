@@ -244,13 +244,6 @@ dim shared as const FB_RTL_PROCDEF targetdata(0 to ...) = _
 end sub
 
 '':::::
-sub rtlGosubModEnd( )
-
-	'' procs will be deleted when symbEnd is called
-
-end sub
-
-'':::::
 function rtlGosubPush _
 	( _
 		byval ctx as ASTNODE ptr _

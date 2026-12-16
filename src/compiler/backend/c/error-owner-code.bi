@@ -311,7 +311,8 @@ function irhlcErrorOriginalStatementNeeded(byval n as ASTNODE ptr) as integer
 	if( errorplan = NULL orelse errorhelper ) then return TRUE
 	if( errorplan->original_live = NULL ) then return TRUE
 	var index = errorplan->original_cursor
-	if( index >= errorplan->count orelse errorplan->statements[index] <> n ) then
+	if( n = NULL orelse index < 0 orelse index >= errorplan->count orelse _
+	    errorplan->statements[index] <> n ) then
 		errReportEx(FB_ERRMSG_INTERNAL, "C owner statement order")
 		return TRUE
 	end if
@@ -412,6 +413,10 @@ private function hCErrClone( byval n as ASTNODE ptr ) as ASTNODE ptr
 end function
 
 private function hCErrType( byval sym as FBSYMBOL ptr ) as string
+	if( sym = NULL ) then
+		errReportEx(FB_ERRMSG_INTERNAL, __FUNCTION__)
+		return ""
+	end if
 	if( sym->stats and FB_SYMBSTATS_ARGV ) then return "char**"
 	dim as integer dtype
 	dim as FBSYMBOL ptr subtype
@@ -555,11 +560,14 @@ private function hCErrZeroSafeObjectFields( byval udt as FBSYMBOL ptr, byval dep
 end function
 
 private function hCErrUserObject( byval resource as FBSYMBOL ptr ) as integer
+	if( resource = NULL ) then return FALSE
 	if( symbGetType(resource) <> FB_DATATYPE_STRUCT or symbGetArrayDimensions(resource) <> 0 ) then return FALSE
+	var udt = symbGetSubtype(resource)
+	if( udt = NULL ) then return FALSE
 	'' Resource collection already checked the complete recognized constructor
 	'' shape and field contract. Every such user destructor needs state
 	'' guarding, including plain records with no managed fields to retire.
-	var dtor = symbGetCompDtor1(symbGetSubtype(resource))
+	var dtor = symbGetCompDtor1(udt)
 	if( dtor = NULL ) then return FALSE
 	return (symbGetAttrib(dtor) and FB_SYMBATTRIB_INTERNAL) = 0
 end function
@@ -589,45 +597,49 @@ end function
 private function hCErrConstructionCallCount _
 	( _
 		byval n as ASTNODE ptr, _
-		byval sym as FBSYMBOL ptr, _
+		byref sym as FBSYMBOL, _
+		byref udt as FBSYMBOL, _
 		byref qualified as integer _
 	) as integer
 	if( n = NULL ) then return 0
 	if( n->class = AST_NODECLASS_CALL andalso n->sym <> NULL ) then
-		if( symbIsConstructor(n->sym) andalso hCErrCallObject(n) = sym ) then
-			var udt = symbGetSubtype(sym)
+		if( symbIsConstructor(n->sym) andalso hCErrCallObject(n) = @sym ) then
 			dim as integer selected = FALSE
-			if( n->call.args = 1 andalso n->sym = symbGetCompDefCtor(udt) ) then
+			if( n->call.args = 1 andalso n->sym = symbGetCompDefCtor(@udt) ) then
 				selected = TRUE
-			elseif( n->call.args = 2 andalso udt->udt.ext <> NULL ) then
+			elseif( n->call.args = 2 andalso udt.udt.ext <> NULL ) then
 				'' Generated copies use the existing zero-safe field contract.
 				'' Their two arguments are THIS and the source record. A user
 				'' overload has a separate construction contract and stays guarded.
 				if( symbGetAttrib(n->sym) and FB_SYMBATTRIB_INTERNAL ) then
-					selected = (n->sym = udt->udt.ext->copyctor or n->sym = udt->udt.ext->copyctorconst)
+					selected = (n->sym = udt.udt.ext->copyctor or n->sym = udt.udt.ext->copyctorconst)
 				end if
 			end if
 			qualified and= selected
 			return 1
 		end if
 	end if
-	return hCErrConstructionCallCount(n->l, sym, qualified) + hCErrConstructionCallCount(n->r, sym, qualified)
+	return hCErrConstructionCallCount(n->l, sym, udt, qualified) + _
+	       hCErrConstructionCallCount(n->r, sym, udt, qualified)
 end function
 
 private function hCErrConstructedObject( byval sym as FBSYMBOL ptr ) as integer
+	if( sym = NULL ) then return FALSE
 	if( symbGetType(sym) <> FB_DATATYPE_STRUCT or symbGetArrayDimensions(sym) <> 0 ) then return FALSE
 	if( symbGetDontInit(sym) or symbIsRef(sym) ) then return FALSE
-	var dtor = symbGetCompDtor1(symbGetSubtype(sym))
+	var udt = symbGetSubtype(sym)
+	if( udt = NULL ) then return FALSE
+	var dtor = symbGetCompDtor1(udt)
 	if( dtor = NULL orelse symbIsVirtual(dtor) ) then return FALSE
-	if( hCErrPlainObjectFields(symbGetSubtype(sym)) = FALSE andalso _
-	    hCErrZeroSafeObjectFields(symbGetSubtype(sym), 0, TRUE) = FALSE ) then return FALSE
+	if( hCErrPlainObjectFields(udt) = FALSE andalso _
+	    hCErrZeroSafeObjectFields(udt, 0, TRUE) = FALSE ) then return FALSE
 	'' The parser may flush construction separately from DECL. Require
 	'' exactly one selected complete-object call, not one selected call
 	'' among additional unknown constructors. Storage is already cleared
 	'' before registration; the existing call hooks mark completion.
 	dim as integer calls = 0, qualified = TRUE
 	for i as integer = 0 to errorplan->count - 1
-		calls += hCErrConstructionCallCount(errorplan->statements[i], sym, qualified)
+		calls += hCErrConstructionCallCount(errorplan->statements[i], *sym, *udt, qualified)
 	next
 	return qualified andalso (calls = 1)
 end function
@@ -750,6 +762,10 @@ private function hCErrKeepAPI( byval api as FBSYMBOL ptr ) as integer
 end function
 
 private sub hCErrPrototype( byval proc as FBSYMBOL ptr, byval has_address_reference as integer = TRUE )
+	if( proc = NULL ) then
+		errReportEx(FB_ERRMSG_INTERNAL, __FUNCTION__)
+		exit sub
+	end if
 	var identifier = hGetCId(proc)
 	'' Generated callback addresses are written directly as C, not AST operands.
 	symbSetIsAccessed(proc)
@@ -953,6 +969,7 @@ function irhlcErrorOriginalProcObserved( byval proc as FBSYMBOL ptr ) as integer
 end function
 
 private function hCErrSymbolText( byval sym as FBSYMBOL ptr ) as string
+	if( sym = NULL ) then return ""
 	var index = hCErrCapture( sym )
 	if( index < 0 ) then return ""
 	if( errorplan->heap ) then return "fb_error_capture->value_" + str(index)
@@ -1085,20 +1102,37 @@ private sub hCErrRegisterFrame()
 end sub
 
 private sub hCErrObserveSelection( byval index as integer, byval level as integer, byref call_text as const string )
+	if( fbSemanticModelCallAbiEnabled( ) = FALSE ) then exit sub
 	var api = rtlProcLookup(@FB_RTL_ERRORFRAMESETHANDLER, FB_RTL_IDX_ERRORFRAMESETHANDLER)
-	assert(api <> NULL)
-	assert(symbGetProcParams(api) = 3)
-	'' The source setter expands to frame preparation and this real C binding.
-	'' Report the selected three-argument ABI with the original source context.
-	var identity = fbSemanticModelCallAbiBegin(api, "c", FALSE, TRUE, FB_DATATYPE_LONG, NULL, "", "", level, 0)
-	if( identity = 0 ) then exit sub
+	if( api = NULL ) then
+		errReportEx(FB_ERRMSG_INTERNAL, __FUNCTION__)
+		exit sub
+	end if
 	dim as string components(0 to ...) = { _
 		"&fb_error_capture->frame", _
 		"&" + hGetCId(errorplan->handlers[index].callback), _
 		"&fb_error_capture->previous" }
-	var param = symbGetProcHeadParam(api)
+	'' Validate the whole parameter chain before publishing the first
+	'' argument. The three entries above are the runtime frame setter ABI.
+	dim as FBSYMBOL ptr params(lbound(components) to ubound(components))
+	var cursor = symbGetProcHeadParam(api)
+	for component as integer = lbound(params) to ubound(params)
+		if( cursor = NULL ) then
+			errReportEx(FB_ERRMSG_INTERNAL, __FUNCTION__)
+			exit sub
+		end if
+		params(component) = cursor
+		cursor = cursor->next
+	next
+	if( cursor <> NULL orelse symbGetProcParams(api) <> (ubound(params) - lbound(params) + 1) ) then
+		errReportEx(FB_ERRMSG_INTERNAL, __FUNCTION__)
+		exit sub
+	end if
+
+	var identity = fbSemanticModelCallAbiBegin(api, "c", FALSE, TRUE, FB_DATATYPE_LONG, NULL, "", "", level, 0)
+	if( identity = 0 ) then exit sub
 	for component as integer = lbound(components) to ubound(components)
-		assert(param <> NULL)
+		var param = params(component)
 		var selected_dtype = symbGetType(param)
 		var selected_subtype = symbGetSubtype(param)
 		dim as integer input_dtype = selected_dtype
@@ -1109,9 +1143,7 @@ private sub hCErrObserveSelection( byval index as integer, byval level as intege
 		end if
 		fbSemanticModelCallAbiArgument(identity, param, 0, 1, "value", input_dtype, input_subtype, _
 			selected_dtype, selected_subtype, "", "", components(component))
-		param = param->next
 	next
-	assert(param = NULL)
 	fbSemanticModelCallAbiEnd(identity, call_text)
 end sub
 
@@ -1194,6 +1226,10 @@ end sub
 private sub hCErrEmitPartialFields( byval resource as FBSYMBOL ptr )
 	'' Reuse the AST builder so field order, array descriptors and generated
 	'' child destruction stay identical to an ordinary destructor epilogue.
+	if( resource = NULL orelse symbGetSubtype(resource) = NULL ) then
+		errReportEx(FB_ERRMSG_INTERNAL, __FUNCTION__)
+		exit sub
+	end if
 	var fld = symbGetCompSymbTb(symbGetSubtype(resource)).tail
 	while( fld <> NULL )
 		if( symbIsField(fld) andalso symbIsDescriptor(fld) = FALSE andalso symbIsRef(fld) = FALSE ) then
@@ -1317,6 +1353,14 @@ private sub hCErrEmitObjectHelper( )
 	irhlEmitProcEnd()
 end sub
 
+'' A handler owns its cloned list until emission or error cleanup.
+'' Advance the head before handing a node to the AST routines that free it.
+private function hCErrTakeClone( byref handler as C_ERROR_HANDLER ) as ASTNODE ptr
+	var n = handler.clones
+	if( n <> NULL ) then handler.clones = n->next
+	return n
+end function
+
 private sub hCErrEmitHelpers( )
 	if( errorplan = NULL ) then exit sub
 	errorhelper = TRUE
@@ -1359,9 +1403,9 @@ private sub hCErrEmitHelpers( )
 		hCGosubBegin(errorplan->owner, h.clones)
 		sectionBegin( )
 		hWriteLine( "goto " + hGetCId(h.label) + ";" )
-		while( h.clones <> NULL )
-			var n = h.clones
-			h.clones = n->next
+		do
+			var n = hCErrTakeClone(h)
+			if( n = NULL ) then exit do
 			var action = hCErrResume( n )
 			var recovery_target = iif(n->class = AST_NODECLASS_LABEL, hCErrRecoveryTarget(n->sym), 0)
 			if( n->class = AST_NODECLASS_LABEL andalso n->sym = errorplan->cleanup_label ) then
@@ -1391,7 +1435,7 @@ private sub hCErrEmitHelpers( )
 				astLoad( n )
 				astDelNode( n )
 			end if
-		wend
+		loop
 		hashEnd(@label_uses)
 		'' A discarded function result can leave an expression cached. Each
 		'' helper starts its own vreg numbering, so no cache may cross it.
@@ -1529,11 +1573,11 @@ private sub hCErrDestroy( )
 	if( errorplan = NULL ) then exit sub
 	for i as integer = 0 to errorplan->handlercount - 1
 		dim byref h as C_ERROR_HANDLER = errorplan->handlers[i]
-		while( h.clones <> NULL )
-			var n = h.clones
-			h.clones = n->next
+		do
+			var n = hCErrTakeClone(h)
+			if( n = NULL ) then exit do
 			astDelTree( n )
-		wend
+		loop
 		deallocate h.live
 	next
 	hCErrDropRecoveries(errorplan->recoveries)

@@ -843,6 +843,16 @@ declare sub astDelCALL _
 		byval n as ASTNODE ptr _
 	)
 
+'' Consumes expr on both success and failure.
+declare function astAddOwnedArg _
+	( _
+		byval callnode as ASTNODE ptr, _
+		byval expr as ASTNODE ptr, _
+		byval dtype as integer = FB_DATATYPE_INVALID, _
+		byval mode as integer = INVALID, _
+		byval source_range as AST_SEMANTIC_SOURCE_RANGE ptr = NULL _
+	) as boolean
+
 declare function astNewARG _
 	( _
 		byval parent as ASTNODE ptr, _
@@ -877,6 +887,14 @@ declare function astNewBRANCH _
 		byval label as FBSYMBOL ptr, _
 		byval l as ASTNODE ptr = NULL _
 	) as ASTNODE ptr
+
+'' Copy the keys and labels into independent node storage.
+declare function astCopyJumpTable _
+	( _
+		byref table as AST_NODE_JMPTB, _
+		byval values as ulongint ptr, _
+		byval labels as FBSYMBOL ptr ptr _
+	) as integer
 
 declare function astBuildJMPTB _
 	( _
@@ -1683,7 +1701,7 @@ declare function astLoadMACRO( byref n as ASTNODE ) as IRVREG ptr
 
 #define astGetLastDataStmtSymbol( ) ast.data.lastsym
 
-#define astDTorListIsEmpty( ) (listGetHead( @ast.dtorlist ) = NULL)
+#define astDTorListIsEmpty( ) listIsEmpty( ast.dtorlist )
 
 #define astIsUOP( n, uop ) ( ((n)->class = AST_NODECLASS_UOP) andalso ((n)->op.op = (uop)) )
 

@@ -194,13 +194,6 @@ sub rtlDataModInit( )
 end sub
 
 '':::::
-sub rtlDataModEnd( )
-
-	'' procs will be deleted when symbEnd is called
-
-end sub
-
-'':::::
 function rtlDataRead _
 	( _
 		byval varexpr as ASTNODE ptr, _

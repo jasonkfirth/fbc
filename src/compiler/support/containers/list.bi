@@ -83,6 +83,10 @@ declare sub listAllocTB _
 		byval nodes as integer _
 	)
 
+'' Only a list that links its used nodes can prove it is empty.
+'' No payload address is needed to answer this question.
+#define listIsEmpty( l ) ( (((l).flags and LIST_FLAGS_LINKUSEDNODES) <> 0) andalso ((l).head = NULL) )
+
 declare function listGetHead _
 	( _
 		byval list as TLIST ptr _

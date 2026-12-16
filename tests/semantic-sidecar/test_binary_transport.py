@@ -565,6 +565,89 @@ end sub
         sites = self.bundle_findings("FBL-BOOL-009,FBL428,FBL-NUM-021")
         self.assertEqual(sites, [])
 
+    def test_lint_worker_scratch_when_compiler_handle_closes_late(self):
+        script = self.root / "build_scripts/lint-compiler-sources.py"
+        spec = importlib.util.spec_from_file_location("compiler_lint", script)
+        controller = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(controller)
+        remove = controller.shutil.rmtree
+        busy = PermissionError("sharing violation")
+        busy.winerror = 32
+
+        def release_on_retry(folder):
+            if (folder / "context.c").exists():
+                (folder / "context.c").unlink()
+                raise busy
+            remove(folder)
+
+        with patch.object(controller.shutil, "rmtree", side_effect=release_on_retry) as cleanup:
+            with self.assertRaisesRegex(controller.MemoryPressure, "paused"):
+                with controller.worker_scratch(self.work, 0) as folder:
+                    (folder / "context.c").touch()
+                    (folder / "link.tmp").touch()
+                    raise controller.MemoryPressure("paused")
+            self.assertEqual(cleanup.call_count, 2)
+            self.assertFalse(folder.exists())
+        # Permission failures unrelated to sharing are reported immediately.
+        with patch.object(controller.shutil, "rmtree", side_effect=PermissionError) as cleanup:
+            with self.assertRaises(PermissionError):
+                with controller.worker_scratch(self.work, 0):
+                    pass
+            cleanup.assert_called_once()
+        with patch.object(controller.shutil, "rmtree", side_effect=busy), \
+                patch.object(controller.time, "monotonic", side_effect=(0.0, 2.0)):
+            with self.assertRaises(PermissionError):
+                with controller.worker_scratch(self.work, 0):
+                    pass
+
+    def test_compiler_lint_disk_pressure_is_resumable(self):
+        script = self.root / "build_scripts/lint-compiler-sources.py"
+        spec = importlib.util.spec_from_file_location("compiler_lint", script)
+        controller = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(controller)
+
+        minimum = 10 * 1024**3
+        with patch.object(controller.shutil, "disk_usage") as usage:
+            usage.return_value.free = minimum
+            controller.check_disk(self.work, minimum, "scratch")
+            usage.return_value.free -= 1
+            with self.assertRaisesRegex(controller.ResourcePressure, "scratch.*10 GiB") as stopped:
+                controller.check_disk(self.work, minimum, "scratch")
+            self.assertIsInstance(stopped.exception, controller.DiskPressure)
+            # A filesystem error cannot be fixed by waiting for more space.
+            usage.side_effect = FileNotFoundError(self.work)
+            with self.assertRaises(FileNotFoundError):
+                controller.check_disk(self.work, minimum, "scratch")
+
+    def test_compiler_lint_worker_admission(self):
+        script = self.root / "build_scripts/lint-compiler-sources.py"
+        spec = importlib.util.spec_from_file_location("compiler_lint", script)
+        controller = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(controller)
+        reserve = controller.START_RAM_BYTES
+        status = {"available_ram_bytes": reserve, "commit_available_bytes": reserve}
+        with patch.object(controller, "memory_status", return_value=status):
+            for key in status:
+                self.assertTrue(controller.can_admit_worker(active=True))
+                status[key] = reserve - 1
+                self.assertFalse(controller.can_admit_worker(active=True))
+                with self.assertRaises(controller.AdmissionPressure):
+                    controller.can_admit_worker(active=False)
+                # Recheck at launch even after winning a worker slot.
+                with patch.object(controller.subprocess, "Popen") as launch:
+                    with self.assertRaises(controller.AdmissionPressure):
+                        controller.run(["unused"], root=self.work, timeout=1,
+                                       temp_dir=self.work, required_headroom=0, job=None,
+                                       cancelled=controller.Event())
+                    launch.assert_not_called()
+                status[key] = controller.MIN_RAM_BYTES
+                self.assertFalse(controller.can_admit_worker(active=True))
+                status[key] -= 1
+                with self.assertRaises(controller.MemoryPressure) as stopped:
+                    controller.can_admit_worker(active=True)
+                self.assertNotIsInstance(stopped.exception, controller.AdmissionPressure)
+                status[key] = reserve
+
     def test_compiler_lint_shared_headers_and_memory_pressure(self):
         script = self.root / "build_scripts/lint-compiler-sources.py"
         spec = importlib.util.spec_from_file_location("compiler_lint", script)

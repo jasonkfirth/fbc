@@ -47,11 +47,12 @@ sub symbFwdRefEnd( )
 end sub
 
 '':::::
-sub symbAddToFwdRef _
-	( _
-		byval f as FBSYMBOL ptr, _
-		byval ref as FBSYMBOL ptr _
-	)
+sub symbAddToFwdRef( byref ref as FBSYMBOL )
+	var fwd = ref.subtype
+	if( (fwd = NULL) orelse (symbGetClass( fwd ) <> FB_SYMBCLASS_FWDREF) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
 	'' Add a symbol (ref) to the fwdref's list of references/users. The symbol
 	'' uses the fwdref as its subtype, and will need patching later when the
@@ -59,73 +60,66 @@ sub symbAddToFwdRef _
 
 	dim as FBFWDREF ptr n = listNewNode( @symb.fwdlist )
 
-	n->ref = ref
-	n->prev = f->fwd.tail
-	f->fwd.tail = n
+	n->ref = @ref
+	n->prev = fwd->fwd.tail
+	fwd->fwd.tail = n
 
 end sub
 
 '':::::
-sub symbRemoveFromFwdRef _
-	( _
-		byval f as FBSYMBOL ptr, _
-		byval ref as FBSYMBOL ptr _
-	)
-
-	dim as FBFWDREF ptr n = f->fwd.tail
-	dim as FBFWDREF ptr nxt = NULL
-
-	do
-		'' The symbol should be in the fwdref's backpatching list, otherwise it
-		'' shouldn't have the fwdref datatype that got us here...
-		assert( n <> NULL )
-
-		'' Found it?
-		if( n->ref = ref ) then
-			exit do
-		end if
-
-		nxt = n
-		n = n->prev
-	loop
-
-	if( nxt = NULL ) then
-		'' Removing the tail of the list
-		f->fwd.tail = n->prev
-	else
-		'' Link out of the middle
-		nxt->prev = n->prev
+sub symbRemoveFromFwdRef( byref ref as FBSYMBOL )
+	var fwd = ref.subtype
+	if( (fwd = NULL) orelse (symbGetClass( fwd ) <> FB_SYMBCLASS_FWDREF) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
 	end if
 
-	listDelNode( @symb.fwdlist, n )
+	dim as FBFWDREF ptr n = fwd->fwd.tail
+	dim as FBFWDREF ptr nxt = NULL
+	while( n <> NULL )
+		if( n->ref = @ref ) then
+			if( nxt = NULL ) then
+				fwd->fwd.tail = n->prev
+			else
+				nxt->prev = n->prev
+			end if
+			listDelNode( @symb.fwdlist, n )
+			exit sub
+		end if
+		nxt = n
+		n = n->prev
+	wend
 
+	'' The forward type still identifies this symbol as a user.
+	'' A missing link must be diagnosed even with assertions disabled.
+	errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 end sub
 
 private sub symbReplaceForwardRef _
 	( _
-		byval s as FBSYMBOL ptr, _
+		byref s as FBSYMBOL, _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr _
 	)
 
-	assert( typeGetDtOnly( symbGetFullType( s ) ) = FB_DATATYPE_FWDREF )
+	assert( typeGetDtOnly( symbGetFullType( @s ) ) = FB_DATATYPE_FWDREF )
 
 	'' If it's a parameter, fix up its initializer too (if any)
-	if( (s->class = FB_SYMBCLASS_PARAM) andalso symbParamIsOptional( s ) ) then
+	if( (s.class = FB_SYMBCLASS_PARAM) andalso symbParamIsOptional( @s ) ) then
 		'' Replace old subtype by new subtype
-		astReplaceFwdref( s->param.optexpr, s->subtype, dtype, subtype )
+		astReplaceFwdref( s.param.optexpr, s.subtype, dtype, subtype )
 	end if
 
-	dtype = typeMerge( symbGetFullType( s ), dtype )
-	symbSetType( s, dtype, subtype )
+	dtype = typeMerge( symbGetFullType( @s ), dtype )
+	symbSetType( @s, dtype, subtype )
 
 end sub
 
 '':::::
 private sub hFixForwardRef _
 	( _
-		byval fwd as FBSYMBOL ptr, _
-		byval sym as FBSYMBOL ptr _
+		byref fwd as FBSYMBOL, _
+		byref sym as FBSYMBOL _
 	)
 
 	dim as FBFWDREF ptr node = any, prev = any
@@ -138,44 +132,49 @@ private sub hFixForwardRef _
 	'' references and now they can be updated.
 
 	'' This is exactly what cSymbolType() is doing too:
-	select case as const symbGetClass( sym )
+	select case as const symbGetClass( @sym )
 	case FB_SYMBCLASS_STRUCT
 		dtype = FB_DATATYPE_STRUCT
-		subtype = sym
+		subtype = @sym
 
 	case FB_SYMBCLASS_ENUM
 		dtype = FB_DATATYPE_ENUM
-		subtype = sym
+		subtype = @sym
 
 	case else
-		assert(symbIsTypedef(sym))
+		assert(symbIsTypedef(@sym))
 
 		'' For an enum/struct the dtype will simply be FB_DATATYPE_ENUM/STRUCT,
 		'' but for a typedef, it can contain PTR's and CONST's, and the type
 		'' can be anything, even another FB_DATATYPE_FWDREF.
-		dtype = symbGetFullType( sym )
+		dtype = symbGetFullType( @sym )
 
 		'' For a typedef, its subtype (and not the typedef itself) is used to
 		'' replace the fwdref. Afterall there is no typedef data type.
-		subtype = symbGetSubtype( sym )
+		subtype = symbGetSubtype( @sym )
 
 	end select
 
 	'' Cycle through the forward ref's list of users
-	node = fwd->fwd.tail
+	node = fwd.fwd.tail
 	do while( node <> NULL )
 
-		'' Do the replacement in the user
-		symbReplaceForwardRef( node->ref, dtype, subtype )
+		if( node->ref = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			exit sub
+		end if
+		symbReplaceForwardRef( *node->ref, dtype, subtype )
 
+		'' No list link should refer to a slot returned to the pool.
 		prev = node->prev
+		fwd.fwd.tail = prev
 		listDelNode( @symb.fwdlist, node )
 		node = prev
 	loop
 
 	'' Delete the forward ref symbol -- since it's no longer used anywhere
-	fbSemanticModelExportSymbolReplacement(fwd, sym)
-	symbFreeSymbol( fwd )
+	fbSemanticModelExportSymbolReplacement(@fwd, @sym)
+	symbFreeSymbol( @fwd )
 
 	symb.fwdrefcnt -= 1
 
@@ -187,27 +186,27 @@ sub symbCheckFwdRef _
 		byval sym as FBSYMBOL ptr _
 	)
 
-	dim as FBSYMBOL ptr fwd = any
+	if( sym = NULL ) then exit sub
 
 	'' Find the fwdref that can be resolved with this <sym> (the new typedef/enum/type).
 
 	'' to tail
-	fwd = sym
-	do
+	dim as FBSYMBOL ptr fwd = sym->hash.next
+	do while( fwd <> NULL )
 		if( fwd->class = FB_SYMBCLASS_FWDREF ) then
-			hFixForwardRef( fwd, sym )
+			hFixForwardRef( *fwd, *sym )
 			exit sub
 		end if
 
 		fwd = fwd->hash.next
-	loop while( fwd <> NULL )
+	loop
 
 	'' to head
 	fwd = sym->hash.prev
 	do while( fwd <> NULL )
 
 		if( fwd->class = FB_SYMBCLASS_FWDREF ) then
-			hFixForwardRef( fwd, sym )
+			hFixForwardRef( *fwd, *sym )
 			exit sub
 		end if
 
@@ -224,8 +223,7 @@ function symbAddTypedef _
 		byval id as const zstring ptr, _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr, _
-		byval lgt as longint, _
-		byval typealign as integer _
+		byval lgt as longint _
 	) as FBSYMBOL ptr
 
 	dim as FBSYMBOL ptr t = any
@@ -241,9 +239,7 @@ function symbAddTypedef _
 		return NULL
 	end if
 
-	''
 	t->lgt = lgt
-	t->typealign = typealign
 
 	'' check for forward references
 	if( symb.fwdrefcnt > 0 ) then

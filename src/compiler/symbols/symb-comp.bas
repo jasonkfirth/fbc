@@ -27,9 +27,6 @@
 #include once "tooling/semantic-object-model.bi"
 #include once "tooling/semantic-object-operations.bi"
 
-'' The first two slots hold the ABI offset and the RTTI pointer.
-const VTABLE_HEADER_SLOTS = 2
-
 type FB_SYMBNEST
 	sym             as FBSYMBOL ptr
 	symtb           as FBSYMBOLTB ptr           '' prev symbol tb
@@ -174,7 +171,8 @@ private sub hReBuildRtti( byval udt as FBSYMBOL ptr, byref semantic_state as con
 	endif
 end sub
 
-private function hBuildRtti( byval udt as FBSYMBOL ptr ) as Integer
+private function hBuildRtti( byref owner as FBSYMBOL ) as integer
+	var udt = @owner
 	static as FBARRAYDIM dTB(0)
 	dim as ASTNODE ptr initree = any
 	dim as SYMBDEFAULTMEMBERS default = any
@@ -186,9 +184,13 @@ private function hBuildRtti( byval udt as FBSYMBOL ptr ) as Integer
 	rtti = symbAddVar( NULL, NULL, FB_DATATYPE_STRUCT, symb.rtti.fb_rtti, 0, 0, dTB(), _
 	                   FB_SYMBATTRIB_CONST or FB_SYMBATTRIB_STATIC or FB_SYMBATTRIB_SHARED or FB_SYMBATTRIB_INTERNAL, _
 	                   FB_SYMBOPT_PRESERVECASE )
-	rtti->stats or= FB_SYMBSTATS_RTTITABLE
 	symbNestEnd( TRUE )
-	udt->udt.ext->rtti = rtti
+	if( rtti = NULL ) then
+		if( errGetCount() = 0 ) then errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return FALSE
+	end if
+	rtti->stats or= FB_SYMBSTATS_RTTITABLE
+	owner.udt.ext->rtti = rtti
 
 	if OptimizePureAbstractTypes( udt ) then
 		' No Operation(Placeholder). After that, if the structure is used,
@@ -311,14 +313,14 @@ private sub hBuildVtable( byval udt as FBSYMBOL ptr )
 
 	'' initialize inherited procptrs, to the same expression as in the
 	'' base vtable's initializer
-	i = 2
+	i = VTABLE_HEADER_SLOTS
 	if( basevtableinitree ) then
 		'' Copy the typeini assigns from the base vtable's initializer,
 		'' except the first 2 (they are set above already)
 		astTypeIniCopyElements( initree, basevtableinitree, VTABLE_HEADER_SLOTS )
 		assert( basevtableelements > VTABLE_HEADER_SLOTS )
 		semantic_copied_elements = basevtableelements - VTABLE_HEADER_SLOTS
-		i += (basevtableelements - VTABLE_HEADER_SLOTS)
+		i = basevtableelements
 	end if
 
 	'' Fill new vtable entries with NULLs first, to be safe, and also to
@@ -366,43 +368,6 @@ private sub hBuildVtable( byval udt as FBSYMBOL ptr )
 	fbSemanticModelObjectVtable(udt, vtable, basevtableelements, semantic_copied_elements, initree)
 end sub
 
-private sub hProcBegin( byval udt as FBSYMBOL ptr, byval proc as FBSYMBOL ptr )
-	'' constructor|destructor|operator parent[.let]( ... )
-	symbNestBegin( udt, TRUE )
-	astProcBegin( proc, FALSE )
-end sub
-
-private sub hProcEnd( )
-	'' end constructor|destructor|operator
-	astProcEnd( FALSE )
-	symbNestEnd( TRUE )
-end sub
-
-private sub hAddCtorBody _
-	( _
-		byval udt as FBSYMBOL ptr, _
-		byval proc as FBSYMBOL ptr, _
-		byval is_copyctor as integer _
-	)
-
-	'' The AST will add any implicit base/field construction/destruction
-	'' code automatically
-	dim as longint semantic_operation = fbSemanticModelObjectOperationBegin("generated-member-body", udt, proc, proc, abs(is_copyctor <> FALSE))
-	hProcBegin( udt, proc )
-
-	if( is_copyctor ) then
-		'' assign op overload will do the rest
-		astAdd( astNewASSIGN( _
-			astBuildVarField( symbGetParamVar( symbGetProcHeadParam( proc ) ) ), _
-			astBuildVarField( symbGetParamVar( symbGetProcTailParam( proc ) ) ) ) )
-	end if
-
-	hProcEnd( )
-	fbSemanticModelObjectOperationEnd(semantic_operation, NULL, "complete")
-
-	symbSetCantUndef( udt )
-end sub
-
 private function hArrayDescPtr _
 	( _
 		byval descexpr as ASTNODE ptr, _
@@ -412,7 +377,10 @@ private function hArrayDescPtr _
 
 	descexpr = astNewADDROF( descexpr )
 	descexpr = astNewBOP( AST_OP_ADD, descexpr, astNewCONSTi( symb.fbarray_ptr ) )
-	descexpr = astNewCONV( typeMultAddrOf( dtype, 2 ), subtype, descexpr, AST_CONVOPT_DONTCHKPTR )
+	'' The descriptor holds a pointer to the first element. Its slot
+	'' therefore has the address of an element pointer.
+	const ELEMENT_SLOT_INDIRECTIONS = 2
+	descexpr = astNewCONV( typeMultAddrOf( dtype, ELEMENT_SLOT_INDIRECTIONS ), subtype, descexpr, AST_CONVOPT_DONTCHKPTR )
 	descexpr = astNewDEREF( descexpr )
 
 	function = descexpr
@@ -637,22 +605,29 @@ private function hCopyUnionFields _
 	function = fld
 end function
 
-private sub hAddLetOpBody _
-	( _
-		byval udt as FBSYMBOL ptr, _
-		byval letproc as FBSYMBOL ptr _
-	)
+'' Generated copy constructors and LET operators both take (this, rhs).
+'' astProcBegin creates their parameter variables. Check the pair before
+'' generating any field accesses, including the implicit base assignment.
+const COPY_MEMBER_PARAMS = 2
 
-	dim as FBSYMBOL ptr fld = any
-	dim as LETOPERANDS args
-	dim as integer do_copy = any
+private function hGetCopyOperands( byref proc as FBSYMBOL, byref args as LETOPERANDS ) as integer
+	if( symbGetProcParams( @proc ) <> COPY_MEMBER_PARAMS ) then return FALSE
+	var instance = symbGetProcHeadParam( @proc )
+	var source = symbGetProcTailParam( @proc )
+	if( (instance = NULL) orelse (source = NULL) orelse (instance = source) ) then return FALSE
 
-	dim as longint semantic_operation = fbSemanticModelObjectOperationBegin("generated-member-body", udt, letproc, letproc)
-	hProcBegin( udt, letproc )
-
-	args.this_ = symbGetParamVar( symbGetProcHeadParam( letproc ) )
-	args.rhs = symbGetParamVar( symbGetProcTailParam( letproc ) )
+	args.this_ = symbGetParamVar( instance )
+	args.rhs = symbGetParamVar( source )
+	if( (args.this_ = NULL) orelse (args.rhs = NULL) ) then return FALSE
 	args.is_const = typeIsConst( symbGetFullType( args.rhs ) )
+	return TRUE
+end function
+
+private sub hCopyFields( byref owner as FBSYMBOL, byref args as LETOPERANDS )
+	dim as integer do_copy = any
+	'' Object operation flags distinguish assignment exclusions from
+	'' fields skipped during construction.
+	const EXCLUDED_FROM_ASSIGNMENT = 2
 
 	''
 	'' Copy each field
@@ -669,12 +644,12 @@ private sub hAddLetOpBody _
 	''   do want to copy the base. Doing so will call the base's Let
 	''   overload, which then takes care of not overwriting the vptr.
 	''
-	fld = symbGetCompSymbTb( udt ).head
+	var fld = symbGetCompSymbTb( @owner ).head
 	while( fld )
 		do_copy = symbIsField( fld ) and (not symbIsDescriptor( fld ))
-		if( udt->udt.base ) then
-			do_copy and= (fld <> udt->udt.base) or _
-				(udt->udt.base->subtype <> symb.rtti.fb_object)
+		if( owner.udt.base ) then
+			do_copy and= (fld <> owner.udt.base) or _
+				(owner.udt.base->subtype <> symb.rtti.fb_object)
 		end if
 
 		if( do_copy ) then
@@ -684,7 +659,7 @@ private sub hAddLetOpBody _
 				continue while
 			end if
 
-			dim as longint semantic_field = fbSemanticModelObjectOperationBegin("generated-assignment-field", udt, fld)
+			dim as longint semantic_field = fbSemanticModelObjectOperationBegin("generated-assignment-field", @owner, fld)
 			'' Dynamic array field?
 			if( symbIsDynamic( fld ) ) then
 				fbSemanticModelObjectOperationChoice("copy-route", "dynamic-array")
@@ -702,18 +677,51 @@ private sub hAddLetOpBody _
 			end if
 			fbSemanticModelObjectOperationEnd(semantic_field, NULL, "complete")
 		else
-			dim as longint semantic_field = fbSemanticModelObjectOperationBegin("field-exclusion", udt, fld, NULL, 2)
+			dim as longint semantic_field = fbSemanticModelObjectOperationBegin("field-exclusion", @owner, fld, NULL, EXCLUDED_FROM_ASSIGNMENT)
 			fbSemanticModelObjectOperationEnd(semantic_field, NULL, "skipped")
 		end if
 
 		fld = fld->next
 	wend
+end sub
 
-	hProcEnd( )
-	fbSemanticModelObjectOperationEnd(semantic_operation, NULL, "complete")
+enum DEFAULT_BODY
+	DEFAULT_BODY_IMPLICIT
+	DEFAULT_BODY_COPY_CTOR
+	DEFAULT_BODY_LET
+end enum
 
-	symbSetCantUndef( udt )
+private sub hAddDefaultBody( byref owner as FBSYMBOL, byval proc as FBSYMBOL ptr, _
+                             byval kind as DEFAULT_BODY = DEFAULT_BODY_IMPLICIT )
+	'' Missing entries are ordinary for types that need no such member.
+	if( proc = NULL ) then exit sub
+	if( (symbIsProc( proc ) = FALSE) orelse (symbGetSymbtb( proc ) <> @symbGetCompSymbTb( @owner )) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
+	var is_copyctor = (kind = DEFAULT_BODY_COPY_CTOR)
+	dim as longint semantic_operation = fbSemanticModelObjectOperationBegin("generated-member-body", @owner, proc, proc, abs(is_copyctor))
+	symbNestBegin( @owner, TRUE )
+	astProcBegin( proc, FALSE )
+
+	'' The AST supplies base/field construction and destruction. Only
+	'' copy members need explicit statements in the generated body.
+	if( kind <> DEFAULT_BODY_IMPLICIT ) then
+		dim as LETOPERANDS args
+		if( hGetCopyOperands( *proc, args ) = FALSE ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		elseif( is_copyctor ) then
+			astAdd( astNewASSIGN( astBuildVarField( args.this_ ), astBuildVarField( args.rhs ) ) )
+		else
+			hCopyFields( owner, args )
+		end if
+	end if
+
+	astProcEnd( FALSE )
+	symbNestEnd( TRUE )
+	fbSemanticModelObjectOperationEnd( semantic_operation, NULL, "complete" )
+	symbSetCantUndef( @owner )
 end sub
 
 '' Declare any implicit/default UDT members without implementing them.
@@ -915,34 +923,18 @@ sub symbImplementDefaultMembers _
 		byref default as SYMBDEFAULTMEMBERS, _
 		byval udt as FBSYMBOL ptr _
 	)
-	''
-	'' Add bodies if any implicit ctor/dtor/let procs were declared above
-	''
-
-	if( default.defctor ) then
-		hAddCtorBody( udt, default.defctor, FALSE )
+	if( (udt = NULL) orelse (symbIsStruct( udt ) = FALSE) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
 	end if
 
-	if( default.copyletopconst ) then
-		hAddLetOpBody( udt, default.copyletopconst )
-	end if
-
-	if( default.copyctorconst ) then
-		hAddCtorBody( udt, default.copyctorconst, TRUE )
-	end if
-
-	if( default.copyctor ) then
-		hAddCtorBody( udt, default.copyctor, TRUE )
-	end if
-
-	if( default.dtor1 ) then
-		hAddCtorBody( udt, default.dtor1, FALSE )
-	end if
-
-	if( default.dtor0 ) then
-		hAddCtorBody( udt, default.dtor0, FALSE )
-	end if
-
+	'' A copy constructor can call the generated LET operator.
+	hAddDefaultBody( *udt, default.defctor )
+	hAddDefaultBody( *udt, default.copyletopconst, DEFAULT_BODY_LET )
+	hAddDefaultBody( *udt, default.copyctorconst, DEFAULT_BODY_COPY_CTOR )
+	hAddDefaultBody( *udt, default.copyctor, DEFAULT_BODY_COPY_CTOR )
+	hAddDefaultBody( *udt, default.dtor1 )
+	hAddDefaultBody( *udt, default.dtor0 )
 end sub
 
 sub symbUdtImplementDefaultMembers _
@@ -979,9 +971,12 @@ sub symbUdtImplementDefaultMembers _
 		'' only if it isn't FB's own Object base super class
 		'' (for which the rtlib already contains these declarations)
 		if( udt <> symb.rtti.fb_object ) then
-			dim as integer iRet = hBuildRtti( udt )
+			var implement_members = hBuildRtti( *udt )
+			'' A deferred abstract type still needs its vtable, but a
+			'' failed RTTI declaration cannot supply the header pointer.
+			if( udt->udt.ext->rtti = NULL ) then exit sub
 			hBuildVtable( udt )
-			if iRet = FALSE then return
+			if( implement_members = FALSE ) then exit sub
 		end if
 	end if
 
@@ -995,8 +990,8 @@ end sub
 
 '' Resolve a copy parameter once. A forward reference is compatible only
 '' when its name matches the containing type and its qualifiers are intact.
-private function hByrefSelfType( byval proc as FBSYMBOL ptr, byval owner as FBSYMBOL ptr ) as integer
-	if( (proc = NULL) orelse (owner = NULL) ) then return FB_DATATYPE_INVALID
+private function hByrefSelfType( byval proc as FBSYMBOL ptr, byref owner as const FBSYMBOL ) as integer
+	if( proc = NULL ) then return FB_DATATYPE_INVALID
 	dim as FBSYMBOL ptr param = symbGetProcTailParam( proc )
 	if( param = NULL ) then return FB_DATATYPE_INVALID
 	if( symbGetParamMode( param ) <> FB_PARAMMODE_BYREF ) then return FB_DATATYPE_INVALID
@@ -1006,12 +1001,12 @@ private function hByrefSelfType( byval proc as FBSYMBOL ptr, byval owner as FBSY
 	if( typeGetDtOnly( dtype ) = FB_DATATYPE_FWDREF ) then
 		if( subtype = NULL ) then return FB_DATATYPE_INVALID
 		if( subtype->class <> FB_SYMBCLASS_FWDREF ) then return FB_DATATYPE_INVALID
-		if( subtype->hash.index <> owner->hash.index ) then return FB_DATATYPE_INVALID
-		if( (subtype->hash.item = NULL) orelse (owner->hash.item = NULL) ) then return FB_DATATYPE_INVALID
-		if( (subtype->hash.item->name = NULL) orelse (owner->hash.item->name = NULL) ) then return FB_DATATYPE_INVALID
-		if( *subtype->hash.item->name <> *owner->hash.item->name ) then return FB_DATATYPE_INVALID
+		if( subtype->hash.index <> owner.hash.index ) then return FB_DATATYPE_INVALID
+		if( (subtype->hash.item = NULL) orelse (owner.hash.item = NULL) ) then return FB_DATATYPE_INVALID
+		if( (subtype->hash.item->name = NULL) orelse (owner.hash.item->name = NULL) ) then return FB_DATATYPE_INVALID
+		if( *subtype->hash.item->name <> *owner.hash.item->name ) then return FB_DATATYPE_INVALID
 		dtype = typeJoinDtOnly( dtype, FB_DATATYPE_STRUCT )
-	elseif( subtype <> owner ) then
+	elseif( subtype <> @owner ) then
 		return FB_DATATYPE_INVALID
 	end if
 	return dtype
@@ -1031,17 +1026,25 @@ function symbCompIsTrivial( byval sym as FBSYMBOL ptr ) as integer
 	return (ext->copyctorconst = NULL) andalso (ext->copyctor = NULL) andalso (ext->dtor1 = NULL)
 end function
 
-sub symbSetCompCtorHead( byval sym as FBSYMBOL ptr, byval proc as FBSYMBOL ptr )
-	if( (sym = NULL) orelse (proc = NULL) ) then exit sub
-	if( symbIsStruct( sym ) ) then
-		assert( symbIsConstructor( proc ) )
-
-		symbUdtAllocExt( sym )
-		if( sym->udt.ext->ctorhead = NULL ) then
-			'' Add ctor head (first overload)
-			sym->udt.ext->ctorhead = proc
-		end if
+'' The first declaration fixes the head of a special member family.
+'' Validate the owner before indexing the UDT extension, since constructor
+'' and destructor symbols use the same representation as the UDT itself.
+private function hMemberExtension( byref owner as FBSYMBOL, byval proc as FBSYMBOL ptr, _
+                                  byval kind as FB_PROCATTRIB ) as FB_STRUCTEXT ptr
+	if( (proc = NULL) orelse (symbIsStruct( @owner ) = FALSE) ) then return NULL
+	if( (symbIsProc( proc ) = FALSE) orelse ((proc->pattrib and kind) = 0) orelse _
+	    (symbGetSymbtb( proc ) <> @symbGetCompSymbTb( @owner )) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
 	end if
+	symbUdtAllocExt( @owner )
+	return owner.udt.ext
+end function
+
+sub symbSetCompCtorHead( byval sym as FBSYMBOL ptr, byval proc as FBSYMBOL ptr )
+	if( sym = NULL ) then exit sub
+	var ext = hMemberExtension( *sym, proc, FB_PROCATTRIB_CONSTRUCTOR )
+	if( (ext <> NULL) andalso (ext->ctorhead = NULL) ) then ext->ctorhead = proc
 end sub
 
 sub symbCheckCompCtor( byval sym as FBSYMBOL ptr, byval proc as FBSYMBOL ptr )
@@ -1054,8 +1057,8 @@ sub symbCheckCompCtor( byval sym as FBSYMBOL ptr, byval proc as FBSYMBOL ptr )
 	case 1
 		'' A ctor with only THIS takes precedence over optional overloads.
 		ext.defctor = proc
-	case 2
-		select case hByrefSelfType( proc, sym )
+	case COPY_MEMBER_PARAMS
+		select case hByrefSelfType( proc, *sym )
 		case FB_DATATYPE_STRUCT
 			if( ext.copyctor = NULL ) then ext.copyctor = proc
 		case typeSetIsConst( FB_DATATYPE_STRUCT )
@@ -1069,27 +1072,15 @@ sub symbCheckCompCtor( byval sym as FBSYMBOL ptr, byval proc as FBSYMBOL ptr )
 end sub
 
 sub symbSetCompDtor1( byval sym as FBSYMBOL ptr, byval proc as FBSYMBOL ptr )
-	if( (sym = NULL) orelse (proc = NULL) ) then exit sub
-	if( symbIsStruct( sym ) ) then
-		assert( symbIsDestructor1( proc ) )
-		symbUdtAllocExt( sym )
-		if( sym->udt.ext->dtor1 = NULL ) then
-			'' Add deleting dtor (D1)
-			sym->udt.ext->dtor1 = proc
-		end if
-	end if
+	if( sym = NULL ) then exit sub
+	var ext = hMemberExtension( *sym, proc, FB_PROCATTRIB_DESTRUCTOR1 )
+	if( (ext <> NULL) andalso (ext->dtor1 = NULL) ) then ext->dtor1 = proc
 end sub
 
 sub symbSetCompDtor0( byval sym as FBSYMBOL ptr, byval proc as FBSYMBOL ptr )
-	if( (sym = NULL) orelse (proc = NULL) ) then exit sub
-	if( symbIsStruct( sym ) ) then
-		assert( symbIsDestructor0( proc ) )
-		symbUdtAllocExt( sym )
-		if( sym->udt.ext->dtor0 = NULL ) then
-			'' Add complete dtor (D0)
-			sym->udt.ext->dtor0 = proc
-		end if
-	end if
+	if( sym = NULL ) then exit sub
+	var ext = hMemberExtension( *sym, proc, FB_PROCATTRIB_DESTRUCTOR0 )
+	if( (ext <> NULL) andalso (ext->dtor0 = NULL) ) then ext->dtor0 = proc
 end sub
 
 function symbGetCompCtorHead( byval sym as FBSYMBOL ptr ) as FBSYMBOL ptr
@@ -1119,7 +1110,7 @@ end function
 sub symbCheckCompLetOp( byval sym as FBSYMBOL ptr, byval proc as FBSYMBOL ptr )
 	if( sym = NULL ) then exit sub
 	if( symbIsStruct( sym ) = FALSE ) then exit sub
-	select case hByrefSelfType( proc, sym )
+	select case hByrefSelfType( proc, *sym )
 	case FB_DATATYPE_STRUCT
 		symbUdtAllocExt( sym )
 		sym->udt.ext->copyletop = proc
@@ -1190,8 +1181,9 @@ function symbCompAddVirtual( byval udt as FBSYMBOL ptr ) as integer
 
 	hSetMinimumVtableSize( *udt->udt.ext )
 
-	function = udt->udt.ext->vtableelements
+	var slot = udt->udt.ext->vtableelements
 	udt->udt.ext->vtableelements += 1
+	return slot
 end function
 
 function symbCompGetAbstractCount( byval udt as FBSYMBOL ptr ) as integer
@@ -1410,7 +1402,6 @@ sub symbNestEnd _
 	)
 
 	dim as FB_SYMBNEST ptr n = any
-	dim as FBHASHTB ptr hashtb = any
 	dim as FBSYMBOL ptr sym = any
 
 	n = stackGetTOS( @symb.neststk )
@@ -1420,16 +1411,15 @@ sub symbNestEnd _
 	end if
 
 	sym = n->sym
-
-	if( symbGetClass( sym ) = FB_SYMBCLASS_PROC ) then
-		hashtb = NULL
-	else
-		hashtb = @symbGetCompHashTb( sym )
+	if( sym = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
 	end if
 
 	symbSetCurrentSymTb( n->symtb )
 
-	if( hashtb <> NULL ) then
+	'' Procedures switch only the symbol table in symbNestBegin().
+	if( symbIsProc( sym ) = FALSE ) then
 		'' removed all USING's
 		hRemoveImported( sym )
 
@@ -1633,9 +1623,6 @@ sub symbCompRTTIInit( )
 	'' update the obj struct RTTI (used to create the link with base classes)
 	symbUdtAllocExt( objtype )
 	objtype->udt.ext->rtti = objrtti
-end sub
-
-sub symbCompRTTIEnd()
 end sub
 
 '' end of symbols/symb-comp.bas

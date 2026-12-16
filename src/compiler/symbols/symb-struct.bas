@@ -289,7 +289,6 @@ private function hCheckUDTSize _
 	return TRUE
 end function
 
-const BITS_PER_BYTE = 8
 
 private function hBitfieldPaddingContainer _
 	( _
@@ -301,7 +300,7 @@ private function hBitfieldPaddingContainer _
 	'' must also fit completely in the alignment gap.
 	dim as integer bytes = sizeof( byte )
 	while( (bytes <= pad) andalso (bytes <= sizeof( longint )) )
-		if( bits <= bytes * BITS_PER_BYTE ) then return bytes
+		if( bits <= bytes * FB_BITS_PER_BYTE ) then return bytes
 		bytes *= 2
 	wend
 	return 0
@@ -357,7 +356,7 @@ function symbCheckBitField _
 
 	'' <= 0 or > sizeof(type)?
 	if( (bits <= 0) orelse (lgt <= 0) orelse (lgt > sizeof( longint )) orelse _
-	    (bits > lgt * BITS_PER_BYTE) ) then
+	    (bits > lgt * FB_BITS_PER_BYTE) ) then
 		return FALSE
 	end if
 
@@ -490,7 +489,7 @@ function symbAddField _
 
 			'' Too many bits to fit into previous bitfield container field?
 			if( starts_new_ms_container orelse _
-			    (parent->udt.bitpos + bits > tail->lgt * BITS_PER_BYTE) ) then
+			    (parent->udt.bitpos + bits > tail->lgt * FB_BITS_PER_BYTE) ) then
 				'' Start new container field, this bitfield will be at bitpos 0 in it
 				parent->udt.bitpos = 0
 			else
@@ -881,13 +880,26 @@ private function hGetReturnTypeGas64SystemV( byref sym as FBSYMBOL ) as integer
 	const REGISTER_PAIR_BYTES = sizeof( longint ) * 2
 	if( sym.lgt <= REGISTER_PAIR_BYTES ) then
 		select case as const hGetMagicStructNumber( @sym )
-			case KSTRUCT_R ''only integers in RAX
-				'' don't set retin2regs, it's handled by datatype only
-				'' sym->udt.retin2regs = FB_STRUCT_R
-				return FB_DATATYPE_LONGINT
-			case KSTRUCT_X ''only floats in XMM0
-				'' don't set retin2regs, it's handled by datatype only
-				'' sym->udt.retin2regs = FB_STRUCT_X
+			case KSTRUCT_R
+				'' RAX holds an entire eightbyte, but the destination may
+				'' be a packed array element. Only use a scalar store when
+				'' its width matches the complete record.
+				select case as const sym.lgt
+				case sizeof( byte )
+					return FB_DATATYPE_BYTE
+				case sizeof( short )
+					return FB_DATATYPE_SHORT
+				case sizeof( long )
+					return FB_DATATYPE_LONG
+				case sizeof( longint )
+					return FB_DATATYPE_LONGINT
+				case else
+					'' Keep 3, 5, 6 and 7 byte results as aggregates so
+					'' the backend copies exactly the declared size.
+					return FB_DATATYPE_STRUCT
+				end select
+			case KSTRUCT_X
+				if( sym.lgt = sizeof( single ) ) then return FB_DATATYPE_SINGLE
 				return FB_DATATYPE_DOUBLE
 			case KSTRUCT_RR ''only integers in RAX/RDX
 				sym.udt.retin2regs = FB_STRUCT_RR

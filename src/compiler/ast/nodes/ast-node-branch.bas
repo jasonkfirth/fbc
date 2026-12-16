@@ -105,55 +105,42 @@ function astLoadBRANCH _
 
 end function
 
-'' JMPTB (l = condition expr; r = NULL)
-'' Takes a condition expression and two arrays representing constant value
-'' and label pairs, and a fallback label.
-private function astNewJMPTB _
+function astCopyJumpTable _
 	( _
-		byval l as ASTNODE ptr, _
-		byval tbsym as FBSYMBOL ptr, _
-		byval values1 as ulongint ptr, _
-		byval labels1 as FBSYMBOL ptr ptr, _
-		byval labelcount as integer, _
-		byval deflabel as FBSYMBOL ptr, _
-		byval bias as ulongint, _
-		byval span as ulongint _
-	) as ASTNODE ptr
+		byref table as AST_NODE_JMPTB, _
+		byval values as ulongint ptr, _
+		byval labels as FBSYMBOL ptr ptr _
+	) as integer
 
-	dim as ASTNODE ptr n = any, tree = any
-	dim as ulongint ptr values = any
-	dim as FBSYMBOL ptr ptr labels = any
+	'' A shallow node copy still points at its source arrays. Detach
+	'' both pointers before validating, including on a failed clone.
+	table.values = NULL
+	table.labels = NULL
 
-	tree = NULL
+	'' CASE ELSE alone has no entries and needs no allocation.
+	if( table.labelcount = 0 ) then return TRUE
+	if( (values = NULL) orelse (labels = NULL) ) then return FALSE
 
-	'' The jump table can be empty, in case of a SELECT CASE AS CONST
-	'' with only a CASE ELSE. (it's not worth it to "optimize" that useless
-	'' case, but it must still be handled without crashing the compiler...)
-	if( labelcount > 0 ) then
-		'' Duplicate the values/labels arrays
-		values = xcallocate( sizeof( *values ) * labelcount )
-		labels = xcallocate( sizeof( *labels ) * labelcount )
-		for i as integer = 0 to labelcount - 1
-			values[i] = values1[i]
-			labels[i] = labels1[i]
-		next
-	else
-		values = NULL
-		labels = NULL
-	end if
+	'' xcallocate takes a signed host-sized byte count.
+	const maxbytes as integer = (not cuint( 0 )) shr 1
+	if( (table.labelcount < 0) orelse _
+	    (table.labelcount > maxbytes \ sizeof( *values )) orelse _
+	    (table.labelcount > maxbytes \ sizeof( *labels )) ) then return FALSE
 
-	n = astNewNode( AST_NODECLASS_JMPTB, FB_DATATYPE_INVALID )
+	'' Dense emitters walk the keys just once. Each offset must name
+	'' exactly one slot, and holes are filled with the default label.
+	for i as integer = 0 to table.labelcount - 1
+		if( (labels[i] = NULL) orelse (values[i] > table.span) ) then return FALSE
+		if( (i > 0) andalso (values[i] <= values[i - 1]) ) then return FALSE
+	next
 
-	n->l = l
-	n->sym = tbsym
-	n->jmptb.values = values
-	n->jmptb.labels = labels
-	n->jmptb.labelcount = labelcount
-	n->jmptb.deflabel = deflabel
-	n->jmptb.bias = bias
-	n->jmptb.span = span
-
-	function = astNewLINK( tree, n, AST_LINK_RETURN_NONE )
+	table.values = xcallocate( sizeof( *values ) * table.labelcount )
+	table.labels = xcallocate( sizeof( *labels ) * table.labelcount )
+	for i as integer = 0 to table.labelcount - 1
+		table.values[i] = values[i]
+		table.labels[i] = labels[i]
+	next
+	return TRUE
 end function
 
 function astLoadJMPTB( byref n as ASTNODE ) as IRVREG ptr
@@ -168,17 +155,16 @@ function astLoadJMPTB( byref n as ASTNODE ) as IRVREG ptr
 		             n.jmptb.bias, n.jmptb.span )
 	end if
 
-	deallocate( n.jmptb.values )
-	deallocate( n.jmptb.labels )
-
 	function = NULL
 end function
 
+'' The constant constructor stores signed LONGINT bits. The selector's
+'' unsigned type controls arithmetic, including biases above 2^63 - 1.
 '' Pre-calculate -bias * sizeof(ptr) as Long value, because the offset in an
 '' x86 IDX expression is signed 32bit.
 private function hPrecalcBiasOffset( byval bias as ulongint, byval dtype as integer ) as longint
 	astBeginHideWarnings( )
-	var t = astNewCONSTi( bias, dtype )
+	var t = astNewCONSTi( clngint( bias ), dtype )
 	t = astNewUOP( AST_OP_NEG, t )
 	t = astNewBOP( AST_OP_MUL, t, astNewCONSTi( env.pointersize, dtype ) )
 	function = astConstFlushToInt( t, FB_DATATYPE_LONG )
@@ -200,20 +186,31 @@ function astBuildJMPTB _
 	static as FBARRAYDIM dTB(0)
 	dim as FBSYMBOL ptr tbsym = any
 
+	if( (tempvar = NULL) orelse (deflabel = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 	var dtype = symbGetType( tempvar )
 	assert( (dtype = FB_DATATYPE_UINT) or _
 	        (dtype = FB_DATATYPE_ULONGINT) )
 
 	tree = NULL
 
-	'' Empty jump table? Just jump to the ELSE block or the END SELECT
-	'' (GAS/LLVM backends only, the GCC backend handles this case manually)
-	select case( env.clopt.backend )
-	case FB_BACKEND_GAS, FB_BACKEND_LLVM
-		if( labelcount <= 0 ) then
-			return astNewBRANCH( AST_OP_JMP, deflabel )
-		end if
-	end select
+	'' C and GAS64 consume the selector temporary even for an empty table.
+	if( (labelcount = 0) andalso _
+	    ((env.clopt.backend = FB_BACKEND_GAS) or (env.clopt.backend = FB_BACKEND_LLVM)) ) then
+		return astNewBRANCH( AST_OP_JMP, deflabel )
+	end if
+
+	dim as AST_NODE_JMPTB table
+	table.labelcount = labelcount
+	table.deflabel = deflabel
+	table.bias = bias
+	table.span = span
+	if( astCopyJumpTable( table, values1, labels1 ) = FALSE ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
 	''
 	'' For the ASM backend, the checks and the jump are emitted separately,
@@ -250,8 +247,8 @@ function astBuildJMPTB _
 			astNewBOP( AST_OP_GT, _
 				astNewBOP( AST_OP_SUB, _
 					astNewVAR( tempvar ), _
-					astNewCONSTi( bias, dtype ) ), _
-				astNewCONSTi( span, dtype ), _
+					astNewCONSTi( clngint( bias ), dtype ) ), _
+				astNewCONSTi( clngint( span ), dtype ), _
 				deflabel, AST_OPOPT_NONE ), AST_LINK_RETURN_NONE )
 
 		'' Do
@@ -272,11 +269,12 @@ function astBuildJMPTB _
 		tbsym = NULL
 	end if
 
-	tree = astNewLINK( tree, _
-		astNewJMPTB( astNewVAR( tempvar ), tbsym, _
-			values1, labels1, labelcount, deflabel, bias, span ), AST_LINK_RETURN_NONE )
-
-	return tree
+	var selector = astNewVAR( tempvar )
+	var node = astNewNode( AST_NODECLASS_JMPTB, FB_DATATYPE_INVALID )
+	node->l = selector
+	node->sym = tbsym
+	node->jmptb = table
+	return astNewLINK( tree, node, AST_LINK_RETURN_NONE )
 end function
 
 function astNewLOOP _

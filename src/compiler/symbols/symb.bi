@@ -27,6 +27,9 @@
 #include once "support/containers/stack.bi"
 
 ''
+'' Data layout and debug offsets count eight bits per target byte.
+const FB_BITS_PER_BYTE = 8
+
 enum FB_DATACLASS
 	FB_DATACLASS_INTEGER                        '' must be the first
 	FB_DATACLASS_FPOINT
@@ -150,6 +153,7 @@ end enum
 
 '' symbol state mask
 enum FB_SYMBSTATS
+	FB_SYMBSTATS_NONE         = &h00000000  '' no status flags on a new symbol
 	''                      ''= &h00000001 '' not-used
 	FB_SYMBSTATS_ACCESSED     = &h00000002
 	FB_SYMBSTATS_CTORINITED   = &h00000004  '' ctor method procs only
@@ -519,6 +523,9 @@ type FBS_LABEL
 end type
 
 '' structure
+'' The va_list representation occupies bits 24 through 27 of UDT options.
+const FB_UDT_VALIST_SHIFT = 24
+
 enum FB_UDTOPT
 	FB_UDTOPT_ISUNION           = &h00000001
 	FB_UDTOPT_ISANON            = &h00000002
@@ -544,7 +551,7 @@ enum FB_UDTOPT
 	''                          = &h00200000
 	''                          = &h00400000
 	''                          = &h00800000
-	FB_UDTOPT_VALISTTYPEMASK    = &h0f000000
+	FB_UDTOPT_VALISTTYPEMASK    = &h0f shl FB_UDT_VALIST_SHIFT
 end enum
 
 type FB_STRUCT_DBG
@@ -672,6 +679,9 @@ end enum
 type FB_PROCGSB
 	ctx             as FBSYMBOL_ ptr            '' local pointer for gosub stack
 end type
+
+'' The first two slots hold the ABI offset and the RTTI pointer.
+const VTABLE_HEADER_SLOTS = 2
 
 type FB_PROCEXT
 	res             as FBSYMBOL_ ptr            '' result, if any
@@ -1215,20 +1225,18 @@ declare function symbGetIllegalRedefErr( byval sym as FBSYMBOL ptr ) as FB_ERRMS
 
 declare function symbAddDefine _
 	( _
-		byval symbol as const zstring ptr, _
+		byref symbol as const zstring, _
 		byval text as const zstring ptr, _
-		byval lgt as integer, _
-		byval isargless as integer = FALSE, _
+		byval isargless as boolean = FALSE, _
 		byval proc as FBS_DEFINE_PROCZ = NULL, _
 		byval flags as FB_DEFINE_FLAGS = FB_DEFINE_FLAGS_NONE _
 	) as FBSYMBOL ptr
 
 declare function symbAddDefineW _
 	( _
-		byval symbol as zstring ptr, _
-		byval text as wstring ptr, _
-		byval lgt as integer, _
-		byval isargless as integer = FALSE, _
+		byref symbol as const zstring, _
+		byval text as const wstring ptr, _
+		byval isargless as boolean = FALSE, _
 		byval proc as FBS_DEFINE_PROCZ = NULL, _
 		byval flags as FB_DEFINE_FLAGS = FB_DEFINE_FLAGS_NONE _
 	) as FBSYMBOL ptr
@@ -1275,8 +1283,7 @@ declare function symbAddTypedef _
 		byval id as const zstring ptr, _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr, _
-		byval lgt as longint, _
-		byval typealign as integer = 0 _
+		byval lgt as longint _
 	) as FBSYMBOL ptr
 
 declare function symbAddLabel _
@@ -1444,14 +1451,13 @@ declare function symbAddProcParam _
 		byval dtype as integer, _
 		byval subtype as FBSYMBOL ptr, _
 		byval dimensions as integer, _
-		byval mode as integer, _
+		byval mode as FB_PARAMMODE, _
 		byval attrib as FB_SYMBATTRIB, _
 		byval pattrib as FB_PROCATTRIB _
 	) as FBSYMBOL ptr
 
 declare sub symbMakeParamOptional _
 	( _
-		byval proc as FBSYMBOL ptr, _
 		byval param as FBSYMBOL ptr, _
 		byval optexpr as ASTNODE ptr _
 	)
@@ -1583,17 +1589,9 @@ declare function symbAddNamespace _
 		byval id_alias as zstring ptr _
 	) as FBSYMBOL ptr
 
-declare sub symbAddToFwdRef _
-	( _
-		byval f as FBSYMBOL ptr, _
-		byval ref as FBSYMBOL ptr _
-	)
+declare sub symbAddToFwdRef( byref ref as FBSYMBOL )
 
-declare sub symbRemoveFromFwdRef _
-	( _
-		byval f as FBSYMBOL ptr, _
-		byval ref as FBSYMBOL ptr _
-	)
+declare sub symbRemoveFromFwdRef( byref ref as FBSYMBOL )
 
 declare function symbArrayHasUnknownBounds( byval sym as FBSYMBOL ptr ) as integer
 
@@ -1739,6 +1737,9 @@ declare function symbAllocWstrConst _
 		byval sname as const wstring ptr, _
 		byval strlength as integer _
 	) as FBSYMBOL ptr
+
+'' Default fill for elements initialized without a constructor.
+declare function symbDefaultFillByte( byval dtype as integer, byval subtype as FBSYMBOL ptr ) as long
 
 declare function symbGetRealSize( byval sym as FBSYMBOL ptr ) as longint
 declare sub symbGetRealType( byval sym as FBSYMBOL ptr, byref dtype as integer, byref subtype as FBSYMBOL ptr )
@@ -2214,82 +2215,82 @@ declare function symbCloneSimpleStruct( byval sym as FBSYMBOL ptr ) as FBSYMBOL 
 #define symbGetGlobDtorListHead( ) symb.globdtorlist.head
 
 #define symbGetIsAccessed(s) (((s)->stats and FB_SYMBSTATS_ACCESSED) <> 0)
-#define symbSetIsAccessed(s) s->stats or= FB_SYMBSTATS_ACCESSED
+#define symbSetIsAccessed(s) (s)->stats or= FB_SYMBSTATS_ACCESSED
 
 #define symbGetIsDeclared(s) (((s)->stats and FB_SYMBSTATS_DECLARED) <> 0)
-#define symbSetIsDeclared(s) s->stats or= FB_SYMBSTATS_DECLARED
+#define symbSetIsDeclared(s) (s)->stats or= FB_SYMBSTATS_DECLARED
 
 #define symbGetIsImplicit( s ) (((s)->stats and FB_SYMBSTATS_IMPLICIT) <> 0)
 #define symbSetIsImplicit( s ) (s)->stats or= FB_SYMBSTATS_IMPLICIT
 
 #define symbGetIsRTL(s) (((s)->stats and FB_SYMBSTATS_RTL) <> 0)
 #define symbGetProcIsNoReturn(s) (((s)->stats and FB_SYMBSTATS_NORETURN) <> 0)
-#define symbSetProcIsNoReturn(s) s->stats or= FB_SYMBSTATS_NORETURN
+#define symbSetProcIsNoReturn(s) (s)->stats or= FB_SYMBSTATS_NORETURN
 
 #define symbGetIsThrowable(s) (((s)->stats and FB_SYMBSTATS_THROWABLE) <> 0)
-#define symbSetIsThrowable(s) s->stats or= FB_SYMBSTATS_THROWABLE
+#define symbSetIsThrowable(s) (s)->stats or= FB_SYMBSTATS_THROWABLE
 
 #define symbGetIsParsed(s) (((s)->stats and FB_SYMBSTATS_PARSED) <> 0)
-#define symbSetIsParsed(s) s->stats or= FB_SYMBSTATS_PARSED
+#define symbSetIsParsed(s) (s)->stats or= FB_SYMBSTATS_PARSED
 
-#define symbSetDontInit(s) s->stats or= FB_SYMBSTATS_DONTINIT
+#define symbSetDontInit(s) (s)->stats or= FB_SYMBSTATS_DONTINIT
 #define symbGetDontInit(s) (((s)->stats and FB_SYMBSTATS_DONTINIT) <> 0)
 
 #define symbGetIsMainProc(s) (((s)->stats and FB_SYMBSTATS_MAINPROC) <> 0)
-#define symbSetIsMainProc(s) s->stats or= FB_SYMBSTATS_MAINPROC
+#define symbSetIsMainProc(s) (s)->stats or= FB_SYMBSTATS_MAINPROC
 
 #define symbGetIsModLevelProc(s) (((s)->stats and FB_SYMBSTATS_MODLEVELPROC) <> 0)
-#define symbSetIsModLevelProc(s) s->stats or= FB_SYMBSTATS_MODLEVELPROC
+#define symbSetIsModLevelProc(s) (s)->stats or= FB_SYMBSTATS_MODLEVELPROC
 
 #define symbGetIsFuncPtr(s) (((s)->stats and FB_SYMBSTATS_FUNCPTR) <> 0)
-#define symbSetIsFuncPtr(s) s->stats or= FB_SYMBSTATS_FUNCPTR
+#define symbSetIsFuncPtr(s) (s)->stats or= FB_SYMBSTATS_FUNCPTR
 
 #define symbGetIsJumpTb(s) (((s)->stats and FB_SYMBSTATS_JUMPTB) <> 0)
-#define symbSetIsJumpTb(s) s->stats or= FB_SYMBSTATS_JUMPTB
+#define symbSetIsJumpTb(s) (s)->stats or= FB_SYMBSTATS_JUMPTB
 
 #define symbGetIsUnique(s) (((s)->stats and FB_SYMBSTATS_CANTDUP) <> 0)
-#define symbSetIsUnique(s) s->stats or= FB_SYMBSTATS_CANTDUP
+#define symbSetIsUnique(s) (s)->stats or= FB_SYMBSTATS_CANTDUP
 
 #define symbGetHasRTTI(s) (((s)->stats and FB_SYMBSTATS_HASRTTI) <> 0)
-#define symbSetHasRTTI(s) s->stats or= FB_SYMBSTATS_HASRTTI
+#define symbSetHasRTTI(s) (s)->stats or= FB_SYMBSTATS_HASRTTI
 
 #define symbGetIsGlobalCtor(s) (((s)->stats and FB_SYMBSTATS_GLOBALCTOR) <> 0)
-#define symbSetIsGlobalCtor( s ) s->stats or= FB_SYMBSTATS_GLOBALCTOR or FB_SYMBSTATS_ACCESSED
+#define symbSetIsGlobalCtor( s ) (s)->stats or= FB_SYMBSTATS_GLOBALCTOR or FB_SYMBSTATS_ACCESSED
 
 #define symbGetIsGlobalDtor(s) (((s)->stats and FB_SYMBSTATS_GLOBALDTOR) <> 0)
-#define symbSetIsGlobalDtor( s ) s->stats or= FB_SYMBSTATS_GLOBALDTOR or FB_SYMBSTATS_ACCESSED
+#define symbSetIsGlobalDtor( s ) (s)->stats or= FB_SYMBSTATS_GLOBALDTOR or FB_SYMBSTATS_ACCESSED
 
 #define symbGetIsCtorInited(s) (((s)->stats and FB_SYMBSTATS_CTORINITED) <> 0)
-#define symbSetIsCtorInited(s) s->stats or= FB_SYMBSTATS_CTORINITED
+#define symbSetIsCtorInited(s) (s)->stats or= FB_SYMBSTATS_CTORINITED
 
 #define symbGetCantUndef(s) (((s)->stats and FB_SYMBSTATS_CANTUNDEF) <> 0)
-#define symbSetCantUndef(s) s->stats or= FB_SYMBSTATS_CANTUNDEF
+#define symbSetCantUndef(s) (s)->stats or= FB_SYMBSTATS_CANTUNDEF
 
 #define symbGetCanRedef(s) (((s)->stats and FB_SYMBSTATS_CANREDEFINE) <> 0)
-#define symbSetCanRedef(s) s->stats or= FB_SYMBSTATS_CANREDEFINE
+#define symbSetCanRedef(s) (s)->stats or= FB_SYMBSTATS_CANREDEFINE
 
 #define symbGetIsFixLenStr(s) (((s)->stats and FB_SYMBSTATS_FIXLENSTR) <> 0)
 #define symbSetIsFixLenStr(s) (s)->stats or= FB_SYMBSTATS_FIXLENSTR
 
 #define symbGetIsUnionField(s) (((s)->stats and FB_SYMBSTATS_UNIONFIELD) <> 0)
-#define symbSetIsUnionField(s) s->stats or= FB_SYMBSTATS_UNIONFIELD
+#define symbSetIsUnionField(s) (s)->stats or= FB_SYMBSTATS_UNIONFIELD
 
 #define symbGetIsEmitted(s) (((s)->stats and FB_SYMBSTATS_EMITTED) <> 0)
-#define symbSetIsEmitted(s) s->stats or= FB_SYMBSTATS_EMITTED
+#define symbSetIsEmitted(s) (s)->stats or= FB_SYMBSTATS_EMITTED
 
 #define symbGetIsBeingEmitted(s) (((s)->stats and FB_SYMBSTATS_BEINGEMITTED) <> 0)
-#define symbSetIsBeingEmitted(s) s->stats or= FB_SYMBSTATS_BEINGEMITTED
-#define symbResetIsBeingEmitted(s) s->stats and= not FB_SYMBSTATS_BEINGEMITTED
+#define symbSetIsBeingEmitted(s) (s)->stats or= FB_SYMBSTATS_BEINGEMITTED
+#define symbResetIsBeingEmitted(s) (s)->stats and= not FB_SYMBSTATS_BEINGEMITTED
 
 #define symbGetProcIsEmitted(s) (((s)->stats and FB_SYMBSTATS_PROCEMITTED) <> 0)
-#define symbSetProcIsEmitted(s) s->stats or= FB_SYMBSTATS_PROCEMITTED
+#define symbSetProcIsEmitted(s) (s)->stats or= FB_SYMBSTATS_PROCEMITTED
 
 #define symbGetIsTemporary(s) (((s)->stats and FB_SYMBSTATS_TEMPORARY) <> 0)
 #define symbSetIsTemporary(s) (s)->stats or= FB_SYMBSTATS_TEMPORARY
 
 #define symbGetIsUnusedVtable(s) (((s)->stats and FB_SYMBSTATS_UNUSEDVTABLE) <> 0)
-#define symbSetIsUnusedVtable(s) s->stats or= FB_SYMBSTATS_UNUSEDVTABLE
-#define symbResetIsUnusedVtable(s) s->stats and= not FB_SYMBSTATS_UNUSEDVTABLE
+#define symbSetIsUnusedVtable(s) (s)->stats or= FB_SYMBSTATS_UNUSEDVTABLE
+#define symbResetIsUnusedVtable(s) (s)->stats and= not FB_SYMBSTATS_UNUSEDVTABLE
 
 #define symbGetStats(s) ((s)->stats)
 
@@ -2373,14 +2374,14 @@ declare function symbGetWstrLength( byval sym as FBSYMBOL ptr ) as longint
 #define symbGetDefTokNext(t) ((t)->next)
 
 #define symbGetDefTokType(t) ((t)->type)
-#define symbSetDefTokType(t,_typ) t->type = _typ
+#define symbSetDefTokType(t,_typ) (t)->type = _typ
 
 #define symbGetDefTokText(t) ((t)->text)
 
 #define symbGetDefTokTextW(t) ((t)->textw)
 
 #define symbGetDefTokParamNum(t) ((t)->paramnum)
-#define symbSetDefTokParamNum(t,n) t->paramnum = n
+#define symbSetDefTokParamNum(t,n) (t)->paramnum = n
 
 #define symbGetDefineParams(d) ((d)->def.params)
 
@@ -2422,49 +2423,49 @@ declare function symbGetWstrLength( byval sym as FBSYMBOL ptr ) as longint
 #define symbIsBitfield( s ) _
 	iif( symbIsField( s ), symbFieldIsBitfield( s ), FALSE )
 #define symbGetFieldBitOffset( fld ) _
-	((fld)->ofs * 8 + iif( (fld)->var_.bits > 0, (fld)->var_.bitpos, 0 ))
+	((fld)->ofs * FB_BITS_PER_BYTE + iif( (fld)->var_.bits > 0, (fld)->var_.bitpos, 0 ))
 #define symbGetFieldBitLength( fld ) _
 	iif( (fld)->var_.bits > 0, _
 		clngint( (fld)->var_.bits ), _ '' clngint needed for older versions of fbc
-		symbGetRealSize( fld ) * 8 )
+		symbGetRealSize( fld ) * FB_BITS_PER_BYTE )
 
 #define symbGetUDTSymbTbHead(s) ((s)->udt.ns.symtb.head)
 
 #define symbSetUDTIsUnion(s) (s)->udt.options or= FB_UDTOPT_ISUNION
 #define symbGetUDTIsUnion(s) (((s)->udt.options and FB_UDTOPT_ISUNION) <> 0)
 
-#define symbSetUDTHasPtrField(s) s->udt.options or= FB_UDTOPT_HASPTRFIELD
+#define symbSetUDTHasPtrField(s) (s)->udt.options or= FB_UDTOPT_HASPTRFIELD
 #define symbGetUDTHasPtrField(s) (((s)->udt.options and FB_UDTOPT_HASPTRFIELD) <> 0)
 
-#define symbSetUDTHasCtorField(s) s->udt.options or= FB_UDTOPT_HASCTORFIELD
+#define symbSetUDTHasCtorField(s) (s)->udt.options or= FB_UDTOPT_HASCTORFIELD
 #define symbGetUDTHasCtorField(s) (((s)->udt.options and FB_UDTOPT_HASCTORFIELD) <> 0)
 
-#define symbSetUDTHasDtorField(s) s->udt.options or= FB_UDTOPT_HASDTORFIELD
+#define symbSetUDTHasDtorField(s) (s)->udt.options or= FB_UDTOPT_HASDTORFIELD
 #define symbGetUDTHasDtorField(s) (((s)->udt.options and FB_UDTOPT_HASDTORFIELD) <> 0)
 
 #define symbSetUDTIsAnon(s) (s)->udt.options or= FB_UDTOPT_ISANON
 #define symbGetUDTIsAnon(s) (((s)->udt.options and FB_UDTOPT_ISANON) <> 0)
 
 #define symbGetUDTHasRecByvalParam(s) (((s)->udt.options and FB_UDTOPT_HASRECBYVALPARAM) <> 0)
-#define symbSetUDTHasRecByvalParam(s) s->udt.options or= FB_UDTOPT_HASRECBYVALPARAM
+#define symbSetUDTHasRecByvalParam(s) (s)->udt.options or= FB_UDTOPT_HASRECBYVALPARAM
 
 #define symbGetUDTHasRecByvalRes(s) (((s)->udt.options and FB_UDTOPT_HASRECBYVALRES) <> 0)
-#define symbSetUDTHasRecByvalRes(s) s->udt.options or= FB_UDTOPT_HASRECBYVALRES
+#define symbSetUDTHasRecByvalRes(s) (s)->udt.options or= FB_UDTOPT_HASRECBYVALRES
 
 #define symbGetUDTHasGetProp(s) (((s)->udt.options and FB_UDTOPT_HASGETPROPERTY) <> 0)
-#define symbSetUDTHasGetProp(s) s->udt.options or= FB_UDTOPT_HASGETPROPERTY
+#define symbSetUDTHasGetProp(s) (s)->udt.options or= FB_UDTOPT_HASGETPROPERTY
 
 #define symbGetUDTHasSetProp(s) (((s)->udt.options and FB_UDTOPT_HASSETPROPERTY) <> 0)
-#define symbSetUDTHasSetProp(s) s->udt.options or= FB_UDTOPT_HASSETPROPERTY
+#define symbSetUDTHasSetProp(s) (s)->udt.options or= FB_UDTOPT_HASSETPROPERTY
 
 #define symbGetUDTHasIdxGetProp(s) (((s)->udt.options and FB_UDTOPT_HASIDXGETPROPERTY) <> 0)
-#define symbSetUDTHasIdxGetProp(s) s->udt.options or= FB_UDTOPT_HASIDXGETPROPERTY
+#define symbSetUDTHasIdxGetProp(s) (s)->udt.options or= FB_UDTOPT_HASIDXGETPROPERTY
 
 #define symbGetUDTHasIdxSetProp(s) (((s)->udt.options and FB_UDTOPT_HASIDXSETPROPERTY) <> 0)
-#define symbSetUDTHasIdxSetProp(s) s->udt.options or= FB_UDTOPT_HASIDXSETPROPERTY
+#define symbSetUDTHasIdxSetProp(s) (s)->udt.options or= FB_UDTOPT_HASIDXSETPROPERTY
 
 #define symbGetUDTHasKwdField(s) (((s)->udt.options and FB_UDTOPT_HASKWDFIELD) <> 0)
-#define symbSetUDTHasKwdField(s) s->udt.options or= FB_UDTOPT_HASKWDFIELD
+#define symbSetUDTHasKwdField(s) (s)->udt.options or= FB_UDTOPT_HASKWDFIELD
 
 #define symbSetUDTHasInitedField( s ) (s)->udt.options or= FB_UDTOPT_HASINITEDFIELD
 #define symbGetUDTHasInitedField( s ) (((s)->udt.options and FB_UDTOPT_HASINITEDFIELD) <> 0)
@@ -2478,8 +2479,8 @@ declare function symbGetWstrLength( byval sym as FBSYMBOL ptr ) as longint
 #define symbSetUdtHasBitfield( s )   (s)->udt.options or= FB_UDTOPT_HASBITFIELD
 #define symbGetUdtHasBitfield( s ) (((s)->udt.options and FB_UDTOPT_HASBITFIELD) <> 0)
 
-#define symbSetUdtValistType( s, t )   (s)->udt.options or= (((t) shl 24) and FB_UDTOPT_VALISTTYPEMASK)
-#define symbGetUdtValistType( s )    (((s)->udt.options and FB_UDTOPT_VALISTTYPEMASK) shr 24)
+#define symbSetUdtValistType( s, t )   (s)->udt.options or= (((t) shl FB_UDT_VALIST_SHIFT) and FB_UDTOPT_VALISTTYPEMASK)
+#define symbGetUdtValistType( s )    (((s)->udt.options and FB_UDTOPT_VALISTTYPEMASK) shr FB_UDT_VALIST_SHIFT)
 
 #define symbSetUdtIsZstring( s )   (s)->udt.options or= FB_UDTOPT_ISZSTRING
 #define symbGetUdtIsZstring( s ) (((s)->udt.options and FB_UDTOPT_ISZSTRING) <> 0 )
@@ -2537,7 +2538,7 @@ declare function symbGetWstrLength( byval sym as FBSYMBOL ptr ) as longint
 #define symbGetNamespaceLastTail(s) ((s)->nspc.last_tail)
 
 #define symbGetLabelIsDeclared(l) ((l)->lbl.declared)
-#define symbSetLabelIsDeclared(l) l->lbl.declared = TRUE
+#define symbSetLabelIsDeclared(l) (l)->lbl.declared = TRUE
 
 #define symbGetLabelParent(l) ((l)->lbl.parent)
 
@@ -2549,14 +2550,14 @@ declare function symbGetWstrLength( byval sym as FBSYMBOL ptr ) as longint
 
 #define symbGetProcMode(f) ((f)->proc.mode)
 
-#define symbGetProcLastParam(f) iif( f->proc.mode = FB_FUNCMODE_PASCAL, f->proc.paramtb.tail, f->proc.paramtb.head )
-#define symbGetProcPrevParam(f,a) iif( f->proc.mode = FB_FUNCMODE_PASCAL, a->prev, a->next )
+#define symbGetProcLastParam(f) iif( (f)->proc.mode = FB_FUNCMODE_PASCAL, (f)->proc.paramtb.tail, (f)->proc.paramtb.head )
+#define symbGetProcPrevParam(f,a) iif( (f)->proc.mode = FB_FUNCMODE_PASCAL, (a)->prev, (a)->next )
 
 #define symbGetProcHeadParam(f) ((f)->proc.paramtb.head)
 #define symbGetProcTailParam(f) ((f)->proc.paramtb.tail)
 
 #define symbGetProcCallback(f) ((f)->proc.rtl.callback)
-#define symbSetProcCallback(f,cb) f->proc.rtl.callback = cb
+#define symbSetProcCallback(f,cb) (f)->proc.rtl.callback = cb
 
 #define symbGetProcIsOverloaded(f) (((f)->pattrib and FB_PROCATTRIB_OVERLOADED) > 0)
 
@@ -2577,10 +2578,10 @@ declare sub symbProcRecalcRealType( byval proc as FBSYMBOL ptr )
 #define symbGetProcOvlNext(f) ((f)->proc.ovl.next)
 
 #define symbGetProcStatReturnUsed(f) (((f)->proc.ext->stats and FB_PROCSTATS_RETURNUSED) <> 0)
-#define symbSetProcStatReturnUsed(f) f->proc.ext->stats or= FB_PROCSTATS_RETURNUSED
+#define symbSetProcStatReturnUsed(f) (f)->proc.ext->stats or= FB_PROCSTATS_RETURNUSED
 
 #define symbGetProcStatAssignUsed(f) (((f)->proc.ext->stats and FB_PROCSTATS_ASSIGNUSED) <> 0)
-#define symbSetProcStatAssignUsed(f) f->proc.ext->stats or= FB_PROCSTATS_ASSIGNUSED
+#define symbSetProcStatAssignUsed(f) (f)->proc.ext->stats or= FB_PROCSTATS_ASSIGNUSED
 
 #define symbGetProcPriority(f) ((f)->proc.ext->priority)
 
@@ -2590,13 +2591,13 @@ declare sub symbProcRecalcRealType( byval proc as FBSYMBOL ptr )
 #endmacro
 
 #define symbGetProcStatGosub(f) (((f)->proc.ext->stats and FB_PROCSTATS_GOSUBUSED) <> 0)
-#define symbSetProcStatGosub(f) f->proc.ext->stats or= FB_PROCSTATS_GOSUBUSED
+#define symbSetProcStatGosub(f) (f)->proc.ext->stats or= FB_PROCSTATS_GOSUBUSED
 
 #define symbGetProcGosubSym(f) ((f)->proc.ext->gosub.ctx)
-#define symbSetProcGosubSym(f,p) f->proc.ext->gosub.ctx = p
+#define symbSetProcGosubSym(f,p) (f)->proc.ext->gosub.ctx = p
 
 #define symbGetProcLocalOfs(p) ((p)->proc.ext->stk.localofs)
-#define symbSetProcLocalOfs(p,ofs) p->proc.ext->stk.localofs = ofs
+#define symbSetProcLocalOfs(p,ofs) (p)->proc.ext->stk.localofs = ofs
 
 #define symbGetProcOpOvl(f) ((f)->proc.ext->opovl.op)
 
@@ -2740,7 +2741,7 @@ declare function symbGetFullTypeInfo _
 
 #define typeGetClass( dt ) symbGetFullTypeInfo( dt ).class
 #define typeGetSize( dt ) symbGetFullTypeInfo( dt ).size
-#define typeGetBits( dt ) (typeGetSize( dt ) * 8)
+#define typeGetBits( dt ) (typeGetSize( dt ) * FB_BITS_PER_BYTE)
 #define typeIsSigned( dt ) symbGetFullTypeInfo( dt ).signed
 #define typeGetIntRank( dt ) symbGetFullTypeInfo( dt ).intrank
 #define typeGetRemapType( dt ) symbGetFullTypeInfo( dt ).remaptype

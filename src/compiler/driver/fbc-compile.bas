@@ -41,7 +41,10 @@ private function hCompileStage2DirectlyToObj( ) as integer
 		var backend = fbGetOption( FB_COMPOPT_BACKEND )
 		select case fbGetCpuFamily( )
 		case FB_CPUFAMILY_X86_64
-			'' GNU as can reject LLVM's Windows unwind directives.
+			'' Normally let the producer encode Windows unwind directives.
+			'' For -rr and -RR emit assembly and, if needed, have Clang's
+			'' integrated assembler read it instead of passing it to GNU as.
+			if( fbc.emitfinalasmonly orelse fbc.keepfinalasm ) then return FALSE
 			return (backend = FB_BACKEND_CLANG) orelse (backend = FB_BACKEND_LLVM)
 
 		case FB_CPUFAMILY_X86
@@ -59,71 +62,43 @@ private function hCompileStage2DirectlyToObj( ) as integer
 	return FALSE
 end function
 
-'' Build the intermediate file name for the given module and step
-private function hGetAsmName _
-	( _
-		byval module as FBCIOFILE ptr, _
-		byval stage as integer _
-	) as string
-
-	dim as const zstring ptr ext = any
-	dim as string asmfile
-
-	'' Based on the objfile name so it's also affected by -o
-	asmfile = hStripExt( *module->objfile )
-
-	if( stage = 1 ) then
-		if( (fbc.keepasm = FALSE) and (fbc.emitasmonly = FALSE) and _
-			(((fbGetOption( FB_COMPOPT_BACKEND ) <> FB_BACKEND_GAS) and _
-			  (fbGetOption( FB_COMPOPT_BACKEND ) <> FB_BACKEND_GAS64)) or _
-			 ((fbc.keepfinalasm = FALSE) and _
-			  (fbc.emitfinalasmonly = FALSE))) ) then
-#ifdef __FB_DOS__
-			asmfile = fbcDriverGetShortTempFileStem( *module->objfile, "module" )
-#else
-			if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_AMIGA ) then
-				asmfile = fbcDriverGetShortTempFileStem( *module->objfile, "module" )
-			else
-				asmfile += fbcDriverGetTempFileTag( )
-			end if
+'' Keep temporary names in the output directory selected by -o. DOS and
+'' Amiga have short components, so use an invocation-specific hash there.
+private function hIntermediateStem( byref objfile as string, byval keepfile as integer ) as string
+	if( keepfile ) then return hStripExt( objfile )
+#ifndef __FB_DOS__
+	if( fbGetOption( FB_COMPOPT_TARGET ) <> FB_COMPTARGET_AMIGA ) then
+		return hStripExt( objfile ) + fbcDriverGetTempFileTag( )
+	end if
 #endif
-		end if
-	elseif( hCompileStage2DirectlyToObj( ) = FALSE ) then
-		if( (fbc.keepfinalasm = FALSE) and (fbc.emitfinalasmonly = FALSE) ) then
-#ifdef __FB_DOS__
-			asmfile = fbcDriverGetShortTempFileStem( *module->objfile, "module" )
-#else
-			if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_AMIGA ) then
-				asmfile = fbcDriverGetShortTempFileStem( *module->objfile, "module" )
-			else
-				asmfile += fbcDriverGetTempFileTag( )
-			end if
-#endif
-		end if
-	end if
+	return fbcDriverGetShortTempFileStem( objfile, "module" )
+end function
 
-	if( hCompileStage2DirectlyToObj( ) = FALSE ) then
-		ext = @".asm"
-	else
-		ext = @".o"
-	end if
-	if( stage = 1 ) then
-		select case( fbGetOption( FB_COMPOPT_BACKEND ) )
-		case FB_BACKEND_GCC, FB_BACKEND_CLANG
-			ext = @".c"
-		case FB_BACKEND_LLVM
-			ext = @".ll"
-		end select
-	end if
+private function hFinalAsmName( byref objfile as string ) as string
+	return hIntermediateStem( objfile, fbc.keepfinalasm or fbc.emitfinalasmonly ) + ".asm"
+end function
 
-	asmfile += *ext
+private function hCompilerOutputName( byref objfile as string ) as string
+	var keepfile = fbc.keepasm or fbc.emitasmonly
+	select case fbGetOption( FB_COMPOPT_BACKEND )
+	case FB_BACKEND_GCC, FB_BACKEND_CLANG
+		return hIntermediateStem( objfile, keepfile ) + ".c"
+	case FB_BACKEND_LLVM
+		return hIntermediateStem( objfile, keepfile ) + ".ll"
+	end select
 
-	function = asmfile
+	'' The assembler backends have just one intermediate. Both -R and -RR
+	'' refer to it, as do the corresponding stop-after-stage options.
+	keepfile or= fbc.keepfinalasm or fbc.emitfinalasmonly
+	if( hCompileStage2DirectlyToObj( ) ) then
+		return hIntermediateStem( objfile, keepfile ) + ".o"
+	end if
+	return hIntermediateStem( objfile, keepfile ) + ".asm"
 end function
 
 private sub hCompileBas _
 	( _
-		byval module as FBCIOFILE ptr, _
+		byref module as FBCIOFILE, _
 		byval is_main as integer, _
 		byval is_fbctinf as integer, _
 		byval module_count as integer _
@@ -132,25 +107,29 @@ private sub hCompileBas _
 	dim as integer prevlang = any, prevouttype = any
 	dim as string asmfile, pponlyfile
 
-	asmfile = hGetAsmName( module, 1 )
+	if( module.objfile = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		fbcEnd( 1 )
+	end if
+	asmfile = hCompilerOutputName( *module.objfile )
 	'' A #cmdline directive can change -R after the first parse.  Keep the
 	'' name selected before that restart so stage two consumes the file that
 	'' the parser actually emitted.
-	module->asmfile = asmfile
+	module.asmfile = asmfile
 
 	'' -pp?
 	if( fbGetOption( FB_COMPOPT_PPONLY ) ) then
 		'' Re-use the full -o path/filename for the -pp output file,
 		'' since no .o will be generated anyways (if -o was given)
-		pponlyfile = *module->objfile
-		if( module->is_custom_objfile = FALSE ) then
+		pponlyfile = *module.objfile
+		if( module.is_custom_objfile = FALSE ) then
 			'' Otherwise, use a default file name
 			pponlyfile = hStripExt( pponlyfile ) + ".pp.bas"
 		end if
 	end if
 
 	if( fbc.verbose ) then
-		print "compiling: ", module->srcfile; " -o "; asmfile;
+		print "compiling: ", module.srcfile; " -o "; asmfile;
 		if( fbGetOption( FB_COMPOPT_PPONLY ) ) then
 			print " -pp " + pponlyfile;
 		end if
@@ -217,8 +196,8 @@ private sub hCompileBas _
 			fbSetLibs( @fbc.libs, @fbc.libpaths )
 		end if
 
-		fbcDriverSemanticModule(module, is_main, is_fbctinf, module_count)
-		fbCompile( module->srcfile, asmfile, pponlyfile, is_main )
+		fbcDriverSemanticModule(@module, is_main, is_fbctinf, module_count)
+		fbCompile( module.srcfile, asmfile, pponlyfile, is_main )
 
 		'' If there were any errors during parsing, just exit without
 		'' doing anything else.
@@ -262,7 +241,7 @@ private sub hCompileBas _
 
 	'' irEnd() clears backend options. Keep this module's native stack contract
 	'' before another source module or a parser restart reuses the IR context.
-	module->c_asm_no_red_zone = fbCAsmNeedsNoRedZone( )
+	module.c_asm_no_red_zone = fbCAsmNeedsNoRedZone( )
 
 	'' Shutdown the parser
 	fbEnd( )
@@ -336,7 +315,7 @@ sub fbcDriverCompileModules( )
 		end if
 
 		module_count += 1
-		hCompileBas( module, ismain, FALSE, module_count )
+		hCompileBas( *module, ismain, FALSE, module_count )
 
 		if( fbShouldRestart( ) ) then
 			exit sub
@@ -352,7 +331,7 @@ end sub
 
 private function hParseXpm _
 	( _
-		byref xpmfile as string, _
+		byref icon as FBCIOFILE, _
 		byref code as string _
 	) as integer
 
@@ -361,9 +340,9 @@ private function hParseXpm _
 	code += !"(0 to ...) = _\n{ _\n"
 
 	var f = freefile( )
-	if( open( xpmfile, for input, as #f ) ) then
-		errReportEx( FB_ERRMSG_FILEACCESSERROR, xpmfile, -1 )
-		exit function
+	if( open( icon.srcfile, for input, as #f ) ) then
+		errReportEx( FB_ERRMSG_FILEACCESSERROR, icon.srcfile, -1 )
+		return FALSE
 	end if
 
 	dim as string ln
@@ -373,13 +352,13 @@ private function hParseXpm _
 	if( ucase( ln ) <> "/* XPM */" ) then
 		'' Invalid XPM header
 		close #f
-		errReportEx( FB_ERRMSG_INVALIDXPMFILE, xpmfile, -1 )
-		exit function
+		errReportEx( FB_ERRMSG_INVALIDXPMFILE, icon.srcfile, -1 )
+		return FALSE
 	end if
 
 	'' Check for lines containing strings (color and pixel lines)
 	'' Other lines (declaration line, empty lines, C comments, ...) aren't
-	'' explicitely handled, but should automatically be ignored, as long as
+	'' explicitly handled, but should automatically be ignored, as long as
 	'' they don't contain strings.
 	dim as integer saw_rows = FALSE
 	dim as DZSTRING rows
@@ -387,22 +366,15 @@ private function hParseXpm _
 	while( eof( f ) = FALSE )
 		line input #f, ln
 
-		'' Strip everything in front of the first '"'
-		ln = right( ln, len( ln ) - (instr( ln, """" ) - 1) )
-
-		'' Strip everything behind the second '"'
-		ln = left( ln, instr( 2, ln, """" ) )
-
-		'' Got something left?
-		if( len( ln ) > 0 ) then
-			'' Add an entry to the array, in a new line,
-			'' separated by a comma, if it's not the first one.
-			if( saw_rows ) then
-				DZstrConcatAssign( rows, !", _\n" )
-			end if
-			DZstrConcatAssign( rows, !"\t@" + ln )
-			saw_rows = TRUE
-		end if
+		'' XPM rows are C strings. Ignore declarations and comments with
+		'' no quoted row, without deriving a length from a missing quote.
+		var firstquote = instr( ln, QUOTE )
+		if( firstquote = 0 ) then continue while
+		var lastquote = instr( firstquote + 1, ln, QUOTE )
+		if( lastquote = 0 ) then continue while
+		if( saw_rows ) then DZstrConcatAssign( rows, !", _\n" )
+		DZstrConcatAssign( rows, !"\t@" + mid( ln, firstquote, lastquote - firstquote + 1 ) )
+		saw_rows = TRUE
 	wend
 
 	close #f
@@ -410,8 +382,8 @@ private function hParseXpm _
 	if( saw_rows = FALSE ) then
 		'' No image data found
 		DZstrAllocate( rows, 0 )
-		errReportEx( FB_ERRMSG_INVALIDXPMFILE, xpmfile, -1 )
-		exit function
+		errReportEx( FB_ERRMSG_INVALIDXPMFILE, icon.srcfile, -1 )
+		return FALSE
 	end if
 
 	code += *rows.data
@@ -427,63 +399,337 @@ private function hParseXpm _
 	code += "dim shared as zstring ptr ptr fb_program_icon = " & _
 					!"@fb_program_icon_data(0)\n"
 
-	function = TRUE
+	return TRUE
 end function
 
 '' Turns the .xpm icon resource into a .bas file,
 '' then compiles that using the normal FB compilation process.
 function fbcDriverCompileXpm( ) as integer
-	dim as string xpmfile, code
+	dim as string basfile, code
 
 	if( len( fbc.xpm.srcfile ) = 0 ) then
 		return TRUE
 	end if
 
-	'' Remember *.xpm file name
-	xpmfile = fbc.xpm.srcfile
-	fbcDriverSemanticResource(xpmfile)
-
+	if( fbc.xpm.objfile = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return FALSE
+	end if
+	fbcDriverSemanticResource( fbc.xpm.srcfile )
+	basfile = fbc.xpm.srcfile
 	'' Set *.bas name based on input file name or -o <file>:
 	if( len( *fbc.xpm.objfile ) > 0 ) then
-		fbc.xpm.srcfile = hStripExt( *fbc.xpm.objfile )
+		basfile = hStripExt( *fbc.xpm.objfile )
 	end if
 
 	'' foo.xpm -> foo.xpm.bas to avoid collision with foo.bas
-	fbc.xpm.srcfile &= ".bas"
+	basfile &= ".bas"
 
 	if( fbc.verbose ) then
-		print "parsing xpm: ", xpmfile & " -o " & fbc.xpm.srcfile
+		print "parsing xpm: ", fbc.xpm.srcfile & " -o " & basfile
 	end if
 
-	if( hParseXpm( xpmfile, code ) = FALSE ) then
+	if( hParseXpm( fbc.xpm, code ) = FALSE ) then
 		return FALSE
 	end if
 
-	if( fbcDriverWriteTemp( fbc.xpm.srcfile, code ) = FALSE ) then return FALSE
+	if( fbcDriverWriteTemp( basfile, code ) = FALSE ) then return FALSE
+	fbc.xpm.srcfile = basfile
 
-	hCompileBas( @fbc.xpm, FALSE, FALSE, -1 )
+	hCompileBas( fbc.xpm, FALSE, FALSE, -1 )
 	return TRUE
 end function
 
-'' A module's stage-two lifecycle is kept in one cleanup-controlled routine.
-''
 '' -------------------------------------------------------------------------
 '' External C and LLVM compilation
 '' -------------------------------------------------------------------------
 
-private function hCompileStage2Module( byval module as FBCIOFILE ptr ) as integer
-	dim as string ln, asmfile, llvmtargettriple
-	dim as integer directtoobj = hCompileStage2DirectlyToObj( )
+private sub hAddCArchitecture( byref ln as string )
+	if( fbcPlatformAddCCompilerCpuOptions( ln ) ) then exit sub
+	if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_JS ) then exit sub
+
+	'' GCC doesn't recognize the -march option and PowerPC combination
+	'' and recommends the -mcpu option be used for PowerPC.
+	select case fbGetCpuFamily( )
+	case FB_CPUFAMILY_PPC, FB_CPUFAMILY_PPC64, FB_CPUFAMILY_PPC64LE
+		if( fbc.cputype_is_native ) then
+			ln += "-mcpu=native "
+		else
+			ln += "-mcpu=" + *fbGetGccArch( ) + " "
+		end if
+	case FB_CPUFAMILY_RISCV32, FB_CPUFAMILY_RISCV64
+		'' GCC does not accept -march=native for RISC-V. Its configured
+		'' default already matches the native RISC-V target.
+		if( fbc.cputype_is_native = FALSE ) then
+			ln += "-march=" + *fbGetGccArch( ) + " "
+		end if
+	case FB_CPUFAMILY_M68K
+		'' The m68k family describes the reusable ABI, not a processor
+		'' baseline. Platform replacements select a baseline when their
+		'' SDK requires one; otherwise GCC's configured default is used.
+		if( fbc.cputype_is_native ) then
+			ln += "-march=native "
+		end if
+	case else
+		if( fbc.cputype_is_native ) then
+			ln += "-march=native "
+		else
+			ln += "-march=" + *fbGetGccArch( ) + " "
+		end if
+	end select
+
+	select case fbGetCpuFamily( )
+	case FB_CPUFAMILY_RISCV32
+		ln += "-mabi=ilp32 "
+	case FB_CPUFAMILY_MIPS32, FB_CPUFAMILY_MIPS32EL
+		ln += "-mabi=32 "
+	case FB_CPUFAMILY_MIPS64, FB_CPUFAMILY_MIPS64EL
+		ln += "-mabi=64 "
+	end select
+end sub
+
+private sub hAddCOutputOptions( byref ln as string, byval directtoobj as integer )
+	if( directtoobj = FALSE ) then
+
+		if( fbGetOption( FB_COMPOPT_BACKEND ) = FB_BACKEND_CLANG ) then
+			if( ((fbGetCpuFamily() = FB_CPUFAMILY_X86) or _
+			     (fbGetCpuFamily() = FB_CPUFAMILY_X86_64)) and _
+			    (fbGetOption(FB_COMPOPT_ASMSYNTAX) = FB_ASMSYNTAX_INTEL) ) then
+				'' Clang's raw inline-asm output restores AT&T syntax even
+				'' inside an Intel assembly file. Parse the instructions so
+				'' its assembly printer keeps one dialect throughout. GNU as
+				'' does not need Clang's address-significance directive.
+				ln += "-fno-addrsig "
+			else
+				'' Other targets retain the external assembler's syntax and
+				'' avoid Clang-only assembly directives.
+				ln += "-fno-integrated-as "
+			end if
+		end if
+
+		'' generate assembly
+		ln += "-S "
+
+		'' don't use any standard libraries or includes
+		ln += "-nostdlib -nostdinc "
+
+		'' enable all warnings
+		ln += "-Wall "
+
+	else
+		'' Some target/backend combinations require the C compiler to use
+		'' its integrated assembler. Compile generated C directly to object
+		'' code and skip hAssembleModule() for them.
+		ln += "-c -nostdlib -nostdinc -Wall "
+	end if
+end sub
+
+private sub hAddCCompilerOptions _
+	( _
+		byref ln as string, _
+		byref module as FBCIOFILE, _
+		byval directtoobj as integer _
+	)
 	dim as integer isLegacyAmigaGcc = FALSE
 	#if defined( __FB_AMIGA__ )
 		'' GCC-Pack 1.0 ships GCC 2.95.3, which predates the newer FP,
 		'' signed-overflow, and unwind switches used by current GCC releases.
 		isLegacyAmigaGcc = (fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_AMIGA)
 	#endif
+	if( module.c_asm_no_red_zone ) then
+		'' Inline ASM may PUSH or CALL, including opaque and asm-goto
+		'' forms. Native temporaries must stay above the current RSP.
+		ln += "-mno-red-zone "
+	end if
 
-	asmfile = hGetAsmName( module, 2 )
+	if( fbGetOption( FB_COMPOPT_BACKEND ) = FB_BACKEND_CLANG ) then
+		ln += fbcDriverGetClangTargetOption( )
+	end if
+
+	hAddCArchitecture( ln )
+
+	if( (fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_ANDROID) and _
+	    (fbGetOption( FB_COMPOPT_CPUTYPE ) = FB_CPUTYPE_ARMV7A) ) then
+		'' The following options enforce the androideabi-v7a ABI
+		'' From https://developer.android.com/ndk/guides/standalone_toolchain.html
+		ln += "-mfloat-abi=softfp -mfpu=vfpv3-d16 "
+	end if
+
+	fbcDarwinPlatformAddCCompilerOptions( ln )
+
+	if( fbGetOption( FB_COMPOPT_PIC ) ) then
+		ln += "-fPIC "
+	end if
+
+	hAddCOutputOptions( ln, directtoobj )
+
+	'' Keep C compiler diagnostics available to -Wall and user-supplied -Wc options.
+
+	'' helps finding ir-hlc bugs
+	ln += "-Werror-implicit-function-declaration "
+
+	ln += "-O" + str( fbGetOption( FB_COMPOPT_OPTIMIZELEVEL ) ) + " "
+
+	'' Do not let gcc make assumptions about pointers; FB isn't strict about it.
+	ln += "-fno-strict-aliasing "
+
+	'' Ignore .ident directives on win32 targets to prevent identification strings
+	'' from accumulating in the final binary (each .ident string from every object
+	'' module is added to the final binary even when strings are identical).
+	select case as const( fbGetOption( FB_COMPOPT_TARGET ) )
+	case FB_COMPTARGET_WIN32
+		ln += "-fno-ident "
+	end select
+
+	if( isLegacyAmigaGcc = FALSE ) then
+		'' The rtlib sets its own rounding mode, don't let the C compiler
+		'' make assumptions that ignore it. Clang warns that it cannot honor
+		'' this option for 32-bit ARM and LoongArch64 targets.
+		if( fbGetOption( FB_COMPOPT_TARGET ) <> FB_COMPTARGET_JS andalso _
+		    fbGetOption( FB_COMPOPT_TARGET ) <> FB_COMPTARGET_ANDROID ) then
+			if( fbGetOption( FB_COMPOPT_BACKEND ) <> FB_BACKEND_CLANG orelse _
+			    (fbGetCpuFamily( ) <> FB_CPUFAMILY_ARM andalso _
+			     fbGetCpuFamily( ) <> FB_CPUFAMILY_LOONGARCH64) ) then
+				ln += "-frounding-math "
+			end if
+		end if
+
+		ln += "-fno-math-errno "
+		ln += "-fwrapv "
+	end if
+
+	'' Note: we shouldn't use some options like e.g. -ffast-math, because
+	'' they cause incompatibilities with the ASM backend. For example:
+	''    dim as double d = INF
+	''    print d - d
+	'' prints -NaN (IND) under the ASM backend because the FPU does the
+	'' subtraction, however with the C backend with, gcc -ffast-math
+	'' optimizes out the subtraction (even under -O0) and inserts 0 instead.
+
+	'' Avoid gcc exception handling bloat.
+	ln += "-fno-exceptions "
+
+	if( isLegacyAmigaGcc = FALSE ) then
+		ln += "-fno-asynchronous-unwind-tables "
+
+		'' Newer GCC can enable unwind tables on x64 or when requested.
+		'' GCC-Pack's older compiler keeps its default instead.
+		if( fbIs64Bit( ) or _
+		    (fbGetOption( FB_COMPOPT_UNWINDINFO ) = TRUE) ) then
+			ln += "-funwind-tables "
+		else
+			ln += "-fno-unwind-tables "
+		end if
+	end if
+
+	'' Keep pointer compatibility diagnostics enabled. Call lowering must
+	'' preserve declared qualifiers and runtime ABI types; these diagnostics
+	'' catch regressions in the generated C.
+
+	if( fbGetOption( FB_COMPOPT_DEBUGINFO ) ) then
+		ln += "-g "
+	end if
+
+	if( fbGetOption( FB_COMPOPT_PROFILE ) = FB_PROFILE_OPT_GMON ) then
+		ln += "-pg "
+	end if
+
+	if( fbGetOption( FB_COMPOPT_FPUTYPE ) = FB_FPUTYPE_SSE ) then
+		if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_ANDROID ) then
+			'' Guaranteed to be present
+			ln += "-mfpmath=sse -mssse3 "
+		else
+			ln += "-mfpmath=sse -msse2 "
+		end if
+	elseif( fbGetOption( FB_COMPOPT_FPUTYPE ) = FB_FPUTYPE_NEON ) then
+		'' NEON is not IEEE 754-compliant (except in armv8+), so
+		'' gcc will not use it without this.
+		ln += "-mfpu=neon -funsafe-math-optimizations "
+	end if
+
+	select case( fbGetCpuFamily( ) )
+	case FB_CPUFAMILY_X86, FB_CPUFAMILY_X86_64
+		'' A host-runnable Clang may default to the other x86 word size.
+		'' Select the assembly mode just as the GNU assembler path does.
+		if( fbGetCpuFamily( ) = FB_CPUFAMILY_X86 ) then
+			ln += "-m32 "
+		else
+			ln += "-m64 "
+		end if
+		if( fbGetOption( FB_COMPOPT_ASMSYNTAX ) = FB_ASMSYNTAX_INTEL ) then
+			ln += "-masm=intel "
+		end if
+	end select
+end sub
+
+private sub hAddLlvmOptions( byref ln as string, byval directtoobj as integer )
+	dim as string llvmtargettriple
+
+	if( (directtoobj <> FALSE) and _
+	    (fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_WIN32) ) then
+		'' Have llc write the COFF object so GNU as does not need to
+		'' understand LLVM's Windows unwind directives.
+		ln += "-filetype=obj "
+	end if
+	if( (directtoobj = FALSE) andalso fbGetOption( FB_COMPOPT_DEBUGINFO ) ) then
+		'' GNU as expects a single .file path with DWARF 4. LLVM
+		'' otherwise splits even an absolute DIFile path into two operands.
+		ln += "--dwarf-directory=false "
+	end if
+
+	select case( fbGetCpuFamily( ) )
+	case FB_CPUFAMILY_X86
+		ln += "-march=x86 "
+		if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_WIN32 ) then
+			'' LLVM IR has no target triple, so tell llc which Windows
+			'' object format to use instead of the host's ELF format.
+			ln += "-mtriple=i686-w64-windows-gnu "
+		end if
+	case FB_CPUFAMILY_X86_64
+		ln += "-march=x86-64 "
+		if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_WIN32 ) then
+			ln += "-mtriple=x86_64-w64-windows-gnu "
+		end if
+	case FB_CPUFAMILY_ARM
+		if( fbcLinuxPlatformGetArmLlvmTargetTriple( llvmtargettriple ) ) then
+			ln += "-mtriple=" + llvmtargettriple + " "
+		else
+			ln += "-march=arm "
+		end if
+	case FB_CPUFAMILY_AARCH64
+		'' llc selects a target backend here, unlike GCC's instruction
+		'' baseline option. Its 64-bit ARM backend is named aarch64.
+		ln += "-march=aarch64 "
+	case FB_CPUFAMILY_PPC
+		ln += "-mcpu=powerpc "
+	case FB_CPUFAMILY_PPC64
+		ln += "-mcpu=powerpc64 "
+	case FB_CPUFAMILY_PPC64LE
+		ln += "-mcpu=powerpc64le "
+	end select
+
+	if( fbGetOption( FB_COMPOPT_PIC ) ) then
+		ln += "-relocation-model=pic "
+	end if
+
+	ln += "-O" + str( fbGetOption( FB_COMPOPT_OPTIMIZELEVEL ) ) + " "
+
+	select case( fbGetCpuFamily( ) )
+	case FB_CPUFAMILY_X86, FB_CPUFAMILY_X86_64
+		if( fbGetOption( FB_COMPOPT_ASMSYNTAX ) = FB_ASMSYNTAX_INTEL ) then
+			ln += "--x86-asm-syntax=intel "
+		end if
+	end select
+end sub
+
+private function hCompileStage2Module( byref module as FBCIOFILE ) as integer
+	dim as string ln, asmfile
+	dim as integer directtoobj = hCompileStage2DirectlyToObj( )
+
 	if( directtoobj ) then
-		asmfile = *module->objfile
+		asmfile = *module.objfile
+	else
+		asmfile = hFinalAsmName( *module.objfile )
 	end if
 
 	'' Clean up stage 2 output (the final .asm for -gen gcc/llvm) unless
@@ -494,329 +740,57 @@ private function hCompileStage2Module( byval module as FBCIOFILE ptr ) as intege
 		fbcAddTemp( asmfile )
 	end if
 
-	select case( fbGetOption( FB_COMPOPT_BACKEND ) )
+	dim as FBCTOOL tool
+	dim as string action
+	select case fbGetOption( FB_COMPOPT_BACKEND )
 	case FB_BACKEND_GCC, FB_BACKEND_CLANG
-		dim as boolean ism64target = false
-
-		if( module->c_asm_no_red_zone ) then
-			'' Inline ASM may PUSH or CALL, including opaque and asm-goto
-			'' forms. Native temporaries must stay above the current RSP.
-			ln += "-mno-red-zone "
-		end if
-
+		action = "compiling C"
 		if( fbGetOption( FB_COMPOPT_BACKEND ) = FB_BACKEND_CLANG ) then
-			ln += fbcDriverGetClangTargetOption( )
-		end if
-
-		dim as integer platformcpuoptions = _
-			fbcPlatformAddCCompilerCpuOptions( ln )
-
-		if( platformcpuoptions = FALSE ) then
-			select case( fbGetCpuFamily( ) )
-			case FB_CPUFAMILY_X86
-				ln += "-m32 "
-			case FB_CPUFAMILY_X86_64
-				ln += "-m64 "
-				ism64Target = True
-			case FB_CPUFAMILY_AARCH64, FB_CPUFAMILY_PPC64, _
-			     FB_CPUFAMILY_PPC64LE, FB_CPUFAMILY_RISCV64, _
-			     FB_CPUFAMILY_S390X, FB_CPUFAMILY_LOONGARCH64, _
-			     FB_CPUFAMILY_MIPS64, FB_CPUFAMILY_MIPS64EL
-				ism64Target = True
-			end select
-
-			if( fbGetOption( FB_COMPOPT_TARGET ) <> FB_COMPTARGET_JS ) then
-				'' GCC doesn't recognize the -march option and PowerPC combination
-				'' and recommends the -mcpu option be used for PowerPC.
-				select case fbGetCpuFamily( )
-				case FB_CPUFAMILY_PPC, FB_CPUFAMILY_PPC64, FB_CPUFAMILY_PPC64LE
-					if( fbc.cputype_is_native ) then
-						ln += "-mcpu=native "
-					else
-						ln += "-mcpu=" + *fbGetGccArch( ) + " "
-					end if
-				case FB_CPUFAMILY_RISCV32, FB_CPUFAMILY_RISCV64
-					'' GCC does not accept -march=native for RISC-V. Its configured
-					'' default already matches the native RISC-V target.
-					if( fbc.cputype_is_native = FALSE ) then
-						ln += "-march=" + *fbGetGccArch( ) + " "
-					end if
-				case FB_CPUFAMILY_M68K
-					'' The m68k family describes the reusable ABI, not a processor
-					'' baseline. Platform replacements select a baseline when their
-					'' SDK requires one; otherwise GCC's configured default is used.
-					if( fbc.cputype_is_native ) then
-						ln += "-march=native "
-					end if
-				case else
-					if( fbc.cputype_is_native ) then
-						ln += "-march=native "
-					else
-						ln += "-march=" + *fbGetGccArch( ) + " "
-					end if
-				end select
-
-				if( fbGetCpuFamily( ) = FB_CPUFAMILY_RISCV32 ) then
-					ln += "-mabi=ilp32 "
-				elseif( (fbGetCpuFamily( ) = FB_CPUFAMILY_MIPS32) or _
-				        (fbGetCpuFamily( ) = FB_CPUFAMILY_MIPS32EL) ) then
-					ln += "-mabi=32 "
-				elseif( (fbGetCpuFamily( ) = FB_CPUFAMILY_MIPS64) or _
-				        (fbGetCpuFamily( ) = FB_CPUFAMILY_MIPS64EL) ) then
-					ln += "-mabi=64 "
-				end if
-			end if
-		elseif( fbIs64bit( ) ) then
-			ism64Target = TRUE
-		end if
-
-		if( (fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_ANDROID) and _
-		    (fbGetOption( FB_COMPOPT_CPUTYPE ) = FB_CPUTYPE_ARMV7A) ) then
-			'' The following options enforce the androideabi-v7a ABI
-			'' From https://developer.android.com/ndk/guides/standalone_toolchain.html
-			ln += "-mfloat-abi=softfp -mfpu=vfpv3-d16 "
-		end if
-
-		fbcDarwinPlatformAddCCompilerOptions( ln )
-
-		if( fbGetOption( FB_COMPOPT_PIC ) ) then
-			ln += "-fPIC "
-		end if
-
-		if( directtoobj = FALSE ) then
-
-			if( fbGetOption( FB_COMPOPT_BACKEND ) = FB_BACKEND_CLANG ) then
-				if( ((fbGetCpuFamily() = FB_CPUFAMILY_X86) or _
-				     (fbGetCpuFamily() = FB_CPUFAMILY_X86_64)) and _
-				    (fbGetOption(FB_COMPOPT_ASMSYNTAX) = FB_ASMSYNTAX_INTEL) ) then
-					'' Clang's raw inline-asm output restores AT&T syntax even
-					'' inside an Intel assembly file. Parse the instructions so
-					'' its assembly printer keeps one dialect throughout. GNU as
-					'' does not need Clang's address-significance directive.
-					ln += "-fno-addrsig "
-				else
-					'' Other targets retain the external assembler's syntax and
-					'' avoid Clang-only assembly directives.
-					ln += "-fno-integrated-as "
-				end if
-			end if
-
-			'' generate assembly
-			ln += "-S "
-
-			'' don't use any standard libraries or includes
-			ln += "-nostdlib -nostdinc "
-
-			'' enable all warnings
-			ln += "-Wall "
-
+			tool = FBCTOOL_CLANG
+		elseif( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_JS ) then
+			tool = FBCTOOL_EMCC
 		else
-			'' Some target/backend combinations require the C compiler to use
-			'' its integrated assembler. Compile generated C directly to object
-			'' code and skip hAssembleModule() for them.
-			ln += "-c -nostdlib -nostdinc -Wall "
+			tool = FBCTOOL_GCC
 		end if
-
-		'' Keep C compiler diagnostics available to -Wall and user-supplied -Wc options.
-
-		'' helps finding ir-hlc bugs
-		ln += "-Werror-implicit-function-declaration "
-
-		ln += "-O" + str( fbGetOption( FB_COMPOPT_OPTIMIZELEVEL ) ) + " "
-
-		'' Do not let gcc make assumptions about pointers; FB isn't strict about it.
-		ln += "-fno-strict-aliasing "
-
-		'' Ignore .ident directives on win32 targets to prevent identification strings
-		'' from accumulating in the final binary (each .ident string from every object
-		'' module is added to the final binary even when strings are identical).
-		select case as const( fbGetOption( FB_COMPOPT_TARGET ) )
-		case FB_COMPTARGET_WIN32
-			ln += "-fno-ident "
-		end select
-
-		if( isLegacyAmigaGcc = FALSE ) then
-			'' The rtlib sets its own rounding mode, don't let the C compiler
-			'' make assumptions that ignore it. Clang warns that it cannot honor
-			'' this option for 32-bit ARM and LoongArch64 targets.
-			if( fbGetOption( FB_COMPOPT_TARGET ) <> FB_COMPTARGET_JS andalso _
-			    fbGetOption( FB_COMPOPT_TARGET ) <> FB_COMPTARGET_ANDROID ) then
-				if( fbGetOption( FB_COMPOPT_BACKEND ) <> FB_BACKEND_CLANG orelse _
-				    (fbGetCpuFamily( ) <> FB_CPUFAMILY_ARM andalso _
-				     fbGetCpuFamily( ) <> FB_CPUFAMILY_LOONGARCH64) ) then
-					ln += "-frounding-math "
-				end if
-			end if
-
-			ln += "-fno-math-errno "
-			ln += "-fwrapv "
-		end if
-
-		'' Note: we shouldn't use some options like e.g. -ffast-math, because
-		'' they cause incompatibilities with the ASM backend. For example:
-		''    dim as double d = INF
-		''    print d - d
-		'' prints -NaN (IND) under the ASM backend because the FPU does the
-		'' subtraction, however with the C backend with, gcc -ffast-math
-		'' optimizes out the subtraction (even under -O0) and inserts 0 instead.
-
-		'' Avoid gcc exception handling bloat.
-		ln += "-fno-exceptions "
-
-		if( isLegacyAmigaGcc = FALSE ) then
-			ln += "-fno-asynchronous-unwind-tables "
-
-			'' Newer GCC can enable unwind tables on x64 or when requested.
-			'' GCC-Pack's older compiler keeps its default instead.
-			if( (ism64Target = TRUE) or _
-			    (fbGetOption( FB_COMPOPT_UNWINDINFO ) = TRUE) ) then
-				ln += "-funwind-tables "
-			else
-				ln += "-fno-unwind-tables "
-			end if
-		end if
-
-		'' Keep pointer compatibility diagnostics enabled. Call lowering must
-		'' preserve declared qualifiers and runtime ABI types; these diagnostics
-		'' catch regressions in the generated C.
-
-		if( fbGetOption( FB_COMPOPT_DEBUGINFO ) ) then
-			ln += "-g "
-		end if
-
-		if( fbGetOption( FB_COMPOPT_PROFILE ) = FB_PROFILE_OPT_GMON ) then
-			ln += "-pg "
-		end if
-
-		if( fbGetOption( FB_COMPOPT_FPUTYPE ) = FB_FPUTYPE_SSE ) then
-			if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_ANDROID ) then
-				'' Guaranteed to be present
-				ln += "-mfpmath=sse -mssse3 "
-			else
-				ln += "-mfpmath=sse -msse2 "
-			end if
-		elseif( fbGetOption( FB_COMPOPT_FPUTYPE ) = FB_FPUTYPE_NEON ) then
-			'' NEON is not IEEE 754-compliant (except in armv8+), so
-			'' gcc will not use it without this.
-			ln += "-mfpu=neon -funsafe-math-optimizations "
-		end if
-
-		select case( fbGetCpuFamily( ) )
-		case FB_CPUFAMILY_X86, FB_CPUFAMILY_X86_64
-			'' A host-runnable Clang may default to the other x86 word size.
-			'' Select the assembly mode just as the GNU assembler path does.
-			if( fbGetCpuFamily( ) = FB_CPUFAMILY_X86 ) then
-				ln += "-m32 "
-			else
-				ln += "-m64 "
-			end if
-			if( fbGetOption( FB_COMPOPT_ASMSYNTAX ) = FB_ASMSYNTAX_INTEL ) then
-				ln += "-masm=intel "
-			end if
-		end select
-
+		hAddCCompilerOptions( ln, module, directtoobj )
 	case FB_BACKEND_LLVM
-		if( (directtoobj <> FALSE) and _
-		    (fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_WIN32) ) then
-			'' Have llc write the COFF object so GNU as does not need to
-			'' understand LLVM's Windows unwind directives.
-			ln += "-filetype=obj "
-		end if
-		if( (directtoobj = FALSE) andalso fbGetOption( FB_COMPOPT_DEBUGINFO ) ) then
-			'' GNU as expects a single .file path with DWARF 4. LLVM
-			'' otherwise splits even an absolute DIFile path into two operands.
-			ln += "--dwarf-directory=false "
-		end if
-
-		select case( fbGetCpuFamily( ) )
-		case FB_CPUFAMILY_X86
-			ln += "-march=x86 "
-			if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_WIN32 ) then
-				'' LLVM IR has no target triple, so tell llc which Windows
-				'' object format to use instead of the host's ELF format.
-				ln += "-mtriple=i686-w64-windows-gnu "
-			end if
-		case FB_CPUFAMILY_X86_64
-			ln += "-march=x86-64 "
-			if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_WIN32 ) then
-				ln += "-mtriple=x86_64-w64-windows-gnu "
-			end if
-		case FB_CPUFAMILY_ARM
-			if( fbcLinuxPlatformGetArmLlvmTargetTriple( llvmtargettriple ) ) then
-				ln += "-mtriple=" + llvmtargettriple + " "
-			else
-				ln += "-march=arm "
-			end if
-		case FB_CPUFAMILY_AARCH64
-			'' llc selects a target backend here, unlike GCC's instruction
-			'' baseline option. Its 64-bit ARM backend is named aarch64.
-			ln += "-march=aarch64 "
-		case FB_CPUFAMILY_PPC
-			ln += "-mcpu=powerpc "
-		case FB_CPUFAMILY_PPC64
-			ln += "-mcpu=powerpc64 "
-		case FB_CPUFAMILY_PPC64LE
-			ln += "-mcpu=powerpc64le "
-		end select
-
-		if( fbGetOption( FB_COMPOPT_PIC ) ) then
-			ln += "-relocation-model=pic "
-		end if
-
-		ln += "-O" + str( fbGetOption( FB_COMPOPT_OPTIMIZELEVEL ) ) + " "
-
-		select case( fbGetCpuFamily( ) )
-		case FB_CPUFAMILY_X86, FB_CPUFAMILY_X86_64
-			if( fbGetOption( FB_COMPOPT_ASMSYNTAX ) = FB_ASMSYNTAX_INTEL ) then
-				ln += "--x86-asm-syntax=intel "
-			end if
-		end select
-
+		action = "compiling LLVM IR"
+		tool = FBCTOOL_LLC
+		hAddLlvmOptions( ln, directtoobj )
+	case else
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return FALSE
 	end select
 
 	'' hCompileBas() records the stage-one name before parsing.  Reusing it is
 	'' required when a source-level #cmdline changes temporary-file retention.
-	if( len( module->asmfile ) > 0 ) then
-		ln += """" + module->asmfile + """ "
-	else
-		ln += """" + hGetAsmName( module, 1 ) + """ "
-	end if
+	ln += """" + module.asmfile + """ "
 	ln += "-o """ + asmfile + """"
 	ln += fbc.extopt.gcc
 
-	dim as FBCTOOL ccompiler = FBCTOOL_NONE
-
-	select case( fbGetOption( FB_COMPOPT_BACKEND ) )
-	case FB_BACKEND_GCC
-		ccompiler = FBCTOOL_GCC
-		if( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_JS ) then
-			ccompiler = FBCTOOL_EMCC
-		end if
-		function = fbcRunBin( "compiling C", ccompiler, ln )
-	case FB_BACKEND_CLANG
-		ccompiler = FBCTOOL_CLANG
-		function = fbcRunBin( "compiling C", ccompiler, ln )
-	case FB_BACKEND_LLVM
-		ccompiler = FBCTOOL_LLC
-		function = fbcRunBin( "compiling LLVM IR", ccompiler, ln )
-	end select
+	return fbcRunBin( action, tool, ln )
 end function
 
 sub fbcDriverCompileStage2Modules( )
 	dim as FBCIOFILE ptr module = listGetHead( @fbc.modules )
 	while( module )
-		if( hCompileStage2Module( module ) = FALSE ) then
+		if( hCompileStage2Module( *module ) = FALSE ) then
 			fbcEnd( 1 )
 		end if
 		module = listGetNext( module )
 	wend
+	'' The icon is a generated BASIC module. Finish its C or LLVM stage
+	'' before the driver's -rr stop, just like the user's source files.
+	if( len( fbc.xpm.srcfile ) > 0 ) then
+		if( hCompileStage2Module( fbc.xpm ) = FALSE ) then fbcEnd( 1 )
+	end if
 end sub
 
 '' -------------------------------------------------------------------------
 '' Assembly and resource compilation
 '' -------------------------------------------------------------------------
 
-private function hAssembleModule( byval module as FBCIOFILE ptr ) as integer
+private function hAssembleModule( byref module as FBCIOFILE ) as integer
 	dim as string ln
 
 	dim as FBCTOOL assembler = FBCTOOL_NONE
@@ -918,15 +892,11 @@ private function hAssembleModule( byval module as FBCIOFILE ptr ) as integer
 	'' the assembler, so they must retain the traditional stage-two lookup.
 	if( (fbGetOption( FB_COMPOPT_BACKEND ) = FB_BACKEND_GAS) or _
 		(fbGetOption( FB_COMPOPT_BACKEND ) = FB_BACKEND_GAS64) ) then
-		if( len( module->asmfile ) > 0 ) then
-			ln += """" + module->asmfile + """ "
-		else
-			ln += """" + hGetAsmName( module, 1 ) + """ "
-		end if
+		ln += """" + module.asmfile + """ "
 	else
-		ln += """" + hGetAsmName( module, 2 ) + """ "
+		ln += """" + hFinalAsmName( *module.objfile ) + """ "
 	end if
-	ln += "-o """ + *module->objfile + """"
+	ln += "-o """ + *module.objfile + """"
 	ln += fbc.extopt.gas
 
 	if( fbcRunBin( "assembling", assembler, ln ) = FALSE ) then
@@ -935,7 +905,7 @@ private function hAssembleModule( byval module as FBCIOFILE ptr ) as integer
 
 	'' Clean up the .o if -C wasn't given
 	if( fbc.keepobj = FALSE ) then
-		fbcAddTemp( *module->objfile )
+		fbcAddTemp( *module.objfile )
 	end if
 
 	return TRUE
@@ -944,83 +914,62 @@ end function
 sub fbcDriverAssembleModules( )
 	dim as FBCIOFILE ptr module = listGetHead( @fbc.modules )
 	while( module )
-		if( hAssembleModule( module ) = FALSE ) then
+		if( hAssembleModule( *module ) = FALSE ) then
 			fbcEnd( 1 )
 		end if
 		module = listGetNext( module )
 	wend
 end sub
 
-private function hAssembleRc( byval rc as FBCIOFILE ptr ) as integer
-#ifdef ENABLE_GORC
-	'' Using GoRC for the classical native win32 standalone build
-	'' Note: GoRC /fo doesn't accept anything except *.obj, not even *.o,
-	'' so we need to make it *.obj and then rename it afterwards.
-
-	dim as integer need_rename = FALSE
-
-	'' Ensure to use *.obj so GoRC accepts it
-	if( hGetFileExt( *rc->objfile ) <> "obj" ) then
-		need_rename = TRUE
-		*rc->objfile += ".obj"
+private function hAssembleRc( byref rc as FBCIOFILE ) as integer
+	if( rc.objfile = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return FALSE
 	end if
-
-	'' Change the include env var to point to the (hopefully present)
-	'' win/rc/*.h headers.
-	dim as string oldinclude = trim( environ( "INCLUDE" ) )
-	setenviron "INCLUDE=" + fbc.incpath + _
-			(FB_HOST_PATHDIV + "win" + FB_HOST_PATHDIV + "rc")
-
+	'' Only a successfully installed object belongs to this invocation.
+	'' A failed resource compiler can leave its output absent or incomplete.
+	dim as FBCSTAGEDFILE staged
+	if( fbcDriverStageOutput( staged, *rc.objfile ) = FALSE ) then return FALSE
+	dim as integer produced = FALSE
+#ifdef ENABLE_GORC
+	'' GoRC requires the .obj extension, even when the requested file
+	'' ends in .o. Only its private output name needs to change.
+	if( hGetFileExt( staged.filename ) <> "obj" ) then staged.filename += ".obj"
 	dim as string ln = "/ni /nw /o "
-
 	if( fbGetCpuFamily( ) = FB_CPUFAMILY_X86_64 ) then
 		ln += "/machine X64 "
 	end if
+	ln += "/fo " + QUOTE + staged.filename + QUOTE + " " + QUOTE + rc.srcfile + QUOTE
 
-	ln &= "/fo """ & *rc->objfile & """"
-	ln &= " """ & rc->srcfile & """"
-
-	if( fbcRunBin( "compiling rc", FBCTOOL_GORC, ln ) = FALSE ) then
-		exit function
-	end if
-
-	'' restore the include env var
-	if( len( oldinclude ) > 0 ) then
-		setenviron "INCLUDE=" + oldinclude
-	end if
-
-	if( need_rename ) then
-		dim as string badname = *rc->objfile
-		*rc->objfile = hStripExt( *rc->objfile )
-		'' Rename back so it will be found by ld/the user
-		function = (name( badname, *rc->objfile ) = 0)
+	'' The driver runs one tool at a time. Restore INCLUDE even if GoRC
+	'' fails, including the case where the caller had no INCLUDE setting.
+	dim as string oldinclude = environ( "INCLUDE" )
+	var headers = fbc.incpath + FB_HOST_PATHDIV + "win" + FB_HOST_PATHDIV + "rc"
+	if( setenviron( "INCLUDE=" + headers ) = 0 ) then
+		produced = fbcRunBin( "compiling rc", FBCTOOL_GORC, ln )
+		if( setenviron( "INCLUDE=" + oldinclude ) <> 0 ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			produced = FALSE
+		end if
 	else
-		function = TRUE
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 	end if
 #else
-	'' Using binutils' windres for all other setups (e.g. cross-compiling
-	'' linux -> win32)
-	'' Note: windres uses gcc -E to preprocess the .rc by default,
-	'' that may not be 100% compatible to GoRC.
-
-	dim as string ln = "--output-format=coff --include-dir=."
-	ln += " """ + rc->srcfile + """"
-	ln += " """ + *rc->objfile + """"
-
-	function = fbcRunBin( "compiling rc", FBCTOOL_WINDRES, ln )
+	'' windres uses GCC to preprocess the .rc in the original directory.
+	dim as string ln = "--output-format=coff --include-dir=. "
+	ln += QUOTE + rc.srcfile + QUOTE + " " + QUOTE + staged.filename + QUOTE
+	produced = fbcRunBin( "compiling rc", FBCTOOL_WINDRES, ln )
 #endif
-
-	'' Clean up the .o if -C wasn't given
-	if( fbc.keepobj = FALSE ) then
-		fbcAddTemp( *rc->objfile )
-	end if
+	if( fbcDriverFinishOutput( staged, produced ) = FALSE ) then return FALSE
+	if( fbc.keepobj = FALSE ) then fbcAddTemp( *rc.objfile )
+	return TRUE
 end function
 
 sub fbcDriverAssembleRcs( )
 	'' Compile .rc/.res files
 	dim as FBCIOFILE ptr rc = listGetHead( @fbc.rcs )
 	while( rc )
-		if( hAssembleRc( rc ) = FALSE ) then
+		if( hAssembleRc( *rc ) = FALSE ) then
 			fbcEnd( 1 )
 		end if
 		rc = listGetNext( rc )
@@ -1029,10 +978,7 @@ end sub
 
 sub fbcDriverAssembleXpm( )
 	if( len( fbc.xpm.srcfile ) > 0 ) then
-		if( fbGetOption( FB_COMPOPT_BACKEND ) <> FB_BACKEND_GAS ) then
-			hCompileStage2Module( @fbc.xpm )
-		end if
-		if( hAssembleModule( @fbc.xpm ) = FALSE ) then
+		if( hAssembleModule( fbc.xpm ) = FALSE ) then
 			fbcEnd( 1 )
 		end if
 	end if
@@ -1043,15 +989,21 @@ end sub
 '' -------------------------------------------------------------------------
 
 private function hGetFbctinfAnchorName( ) as string
-	dim as ulongint hash = 2166136261ull
+	'' FNV-1a over the bytes of the output name. Truncate each product
+	'' to 32 bits so host word size cannot change a Darwin archive symbol.
+	const FNV_OFFSET = 2166136261ull
+	const FNV_PRIME = 16777619ull
+	const FNV_MASK = &hFFFFFFFFull
+	const HASH_DIGITS = sizeof( ulong ) * 2
+	dim as ulongint hash = FNV_OFFSET
 
 	for i as integer = 1 to len( fbc.outname )
-		hash xor= culngint( asc( mid( fbc.outname, i, 1 ) ) )
-		hash *= 16777619ull
-		hash and= &hFFFFFFFFull
+		hash xor= asc( fbc.outname, i )
+		hash *= FNV_PRIME
+		hash and= FNV_MASK
 	next
 
-	function = "__fb_ctinf_anchor_" + lcase( hex( cuint( hash ), 8 ) )
+	return "__fb_ctinf_anchor_" + lcase( hex( hash, HASH_DIGITS ) )
 end function
 
 private function hCompileFbctinf( byref archiveobjfile as string ) as integer
@@ -1088,17 +1040,20 @@ private function hCompileFbctinf( byref archiveobjfile as string ) as integer
 	if( fbcDriverWriteTemp( fbctinf.srcfile, code ) = FALSE ) then return FALSE
 
 	archiveobjfile = objfile
-	hCompileBas( @fbctinf, FALSE, TRUE, -1 )
-	if( fbGetOption( FB_COMPOPT_BACKEND ) <> FB_BACKEND_GAS ) then
-		hCompileStage2Module( @fbctinf )
+	hCompileBas( fbctinf, FALSE, TRUE, -1 )
+	'' A direct-to-object backend skips the assembler. Its compile status
+	'' is the only indication that the metadata object was produced.
+	var backend = fbGetOption( FB_COMPOPT_BACKEND )
+	if( (backend <> FB_BACKEND_GAS) andalso (backend <> FB_BACKEND_GAS64) ) then
+		if( hCompileStage2Module( fbctinf ) = FALSE ) then return FALSE
 	end if
-	return hAssembleModule( @fbctinf )
+	return hAssembleModule( fbctinf )
 end function
 
 function fbcDriverArchiveFiles( ) as integer
 	fbcDriverSetOutName( )
 
-	dim as string ln = "-rsc " + QUOTE + fbc.outname + (QUOTE + " ")
+	dim as string ln
 
 	if( fbGetOption( FB_COMPOPT_OBJINFO ) and _
 		(fbGetOption( FB_COMPOPT_TARGET ) <> FB_COMPTARGET_JS) and _
@@ -1114,6 +1069,10 @@ function fbcDriverArchiveFiles( ) as integer
 		'' The objinfo reader expects the metadata member first.
 		ln += QUOTE + archiveobjfile + QUOTE + " "
 	end if
+
+	dim as FBCSTAGEDFILE staged
+	if( fbcDriverStageOutput( staged, fbc.outname ) = FALSE ) then return FALSE
+	ln = "-rsc " + QUOTE + staged.filename + QUOTE + " " + ln
 
 	dim as DZSTRING objects
 	DZstrZero( objects )
@@ -1138,15 +1097,14 @@ function fbcDriverArchiveFiles( ) as integer
 	if( (fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_DOS) orelse _
 	    fbcDriverExceedsCommandLimit( toolnamelen, ln ) ) then
 		if( fbcDriverPutLdArgsIntoFile( ln ) = FALSE ) then
-			return FALSE
+			return fbcDriverFinishOutput( staged, FALSE )
 		end if
 	end if
 #endif
 
-	'' ar updates individual members. Remove stale members only after
-	'' metadata compilation and response-file creation have succeeded.
-	safeKill( fbc.outname )
-	return fbcRunBin( "archiving", ar, ln )
+	'' ar can write several members before reporting a bad input. Publish
+	'' only the complete archive, keeping any previous library on failure.
+	return fbcDriverFinishOutput( staged, fbcRunBin( "archiving", ar, ln ) )
 end function
 
 '' end of driver/fbc-compile.bas

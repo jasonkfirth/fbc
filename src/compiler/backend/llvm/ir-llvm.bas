@@ -134,6 +134,7 @@
 #include once "support/containers/hash.bi"
 #include once "lexer/lex.bi"
 #include once "backend/ir-private.bi"
+#include once "support/utf16.bi"
 #include once "crt/mem.bi"
 
 declare function hGetMagicStructNumber( byval sym as FBSYMBOL ptr ) as integer
@@ -799,14 +800,11 @@ private function hEmitVarName( byval sym as FBSYMBOL ptr ) as string
 end function
 
 private function hSymName( byval sym as FBSYMBOL ptr ) as string
-	if( sym = NULL ) then
-		return ""
-	end if
-	if( sym->id.alias ) then
-		function = *sym->id.alias
-	else
-		function = *symbGetName( sym )
-	end if
+	if( sym = NULL ) then return ""
+	if( sym->id.alias <> NULL ) then return *sym->id.alias
+	'' Anonymous symbols can lack both spellings.
+	if( symbGetName( sym ) = NULL ) then return ""
+	return *symbGetName( sym )
 end function
 
 private function vregPretty( byval operand as IRVREG ptr ) as string
@@ -1269,66 +1267,72 @@ end sub
 private sub hBuildWstrLit _
 	( _
 		byref ln as string, _
-		byval wantedlength as integer, _  '' including null terminator
-		byval w as wstring ptr, _
-		byval length as integer _         '' ditto
+		byval wantedlength as longint, _  '' target units including the terminator
+		byval literal as wstring ptr, _
+		byval length as longint _         '' target data units only
 	)
 
-	dim as uinteger ch = any, wcharsize = any
-	dim as DZSTRING buffer
-	'' The target width controls the number of bytes in each escaped unit.
-	const WCHAR_BYTE_MASK = &hFFu
+	'' LLVM stores wide arrays as bytes. Read the internal literal once,
+	'' keeping its scalar boundaries until the target width is known.
+	'' A host WSTRING could have already lost those boundaries.
+	if( (wantedlength < 1) orelse (length < 0) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	if( length >= wantedlength ) then length = wantedlength - 1
 
+	dim as wstring ptr src = literal, src_end = literal
+	if( literal <> NULL ) then src_end += len( *literal )
+	var wcharsize = fbGetTargetWcharSize( )
+	var bigendian = fbIsHostBigEndian( )
+	dim as DZSTRING buffer
 	DZstrZero( buffer )
 	DZstrAssign( buffer, strptr( ln ) )
 
-	'' (ditto)
-	''
-	'' clang turns
-	''    L"a\0\\\n"
-	'' into
-	''    [20 x i8] c"a\00\00\00\00\00\00\00\5C\00\00\00\0A\00\00\00\00\00\00\00", align 4
-	'' (with Linux 4-byte wchar_t)
-
-	wcharsize = typeGetSize( env.target.wchar )
-
-	'' String literal too long?
-	if( length > wantedlength ) then
-		'' Cut off; may be empty afterwards
-		length = wantedlength
-	end if
-
-	for i as integer = 0 to length - 1
-		ch = (*w)[i]
-		'' (ditto)
-		if( hCharNeedsEscaping( ch, asc( """" ) ) ) then
-			for j as uinteger = 1 to wcharsize
-				DZstrConcatAssign( buffer, $"\" + hex( ch and WCHAR_BYTE_MASK, LLVM_ESCAPE_DIGITS ) )
-				ch shr= LLVM_BITS_PER_BYTE
-			next
+	const WCHAR_BYTE_MASK = &hFFu
+	dim as longint written = 0
+	dim as uinteger trail = 0
+	while( written < length )
+		dim as uinteger ch
+		if( trail <> 0 ) then
+			ch = trail
+			trail = 0
 		else
-			DZstrConcatAssignC( buffer, ch )
-			'' Pad up to wchar_t size
-			for j as integer = 2 to wcharsize
-				DZstrConcatAssign( buffer, $"\00" )
-			next
+			if( (src = NULL) orelse (src >= src_end) ) then exit while
+			ch = hReadWstrChar( src, src_end )
+			dim as uinteger lead
+			if( hSplitWstrSurrogates( ch, wcharsize, lead, trail ) ) then ch = lead
 		end if
-	next
 
-	'' Pad with zeroes if string literal too short
-	while( length < wantedlength )
-		'' Pad up to wchar_t size
-		for j as integer = 1 to wcharsize
-			DZstrConcatAssign( buffer, $"\00" )
+		'' Printable ASCII can occupy its low byte literally. The remaining
+		'' bytes and every byte of a non-ASCII unit use LLVM's \XX form.
+		var needs_escape = hCharNeedsEscaping( cint( ch ), CHAR_QUOTE )
+		for i as integer = 0 to wcharsize - 1
+			var offset = i
+			if( bigendian ) then offset = wcharsize - 1 - i
+			if( (offset = 0) andalso (needs_escape = FALSE) ) then
+				DZstrConcatAssignC( buffer, ch )
+			else
+				var octet = (ch shr (offset * FB_BITS_PER_BYTE)) and WCHAR_BYTE_MASK
+				DZstrConcatAssign( buffer, $"\" + hex( octet, LLVM_ESCAPE_DIGITS ) )
+			end if
 		next
-		length += 1
+		written += 1
 	wend
 
-	if( buffer.data <> NULL ) then
-		ln = *buffer.data
-	else
-		ln = ""
+	'' Reserve at least one complete zero unit, including when a fixed
+	'' buffer truncates the second half of a surrogate pair.
+	while( written < wantedlength )
+		for i as integer = 1 to wcharsize
+			DZstrConcatAssign( buffer, $"\00" )
+		next
+		written += 1
+	wend
+	if( buffer.data = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
 	end if
+	ln = *buffer.data
 	DZstrAllocate( buffer, 0 )
 end sub
 
@@ -1426,15 +1430,13 @@ private sub hEmitVariable( byval sym as FBSYMBOL ptr )
 			ln += "private constant "
 			ln += hEmitSymType( sym )
 			ln += " c"""
-			'' Literal storage can include padding beyond the decoded text.
-			'' The shared unescape buffer initializes only decoded characters
-			'' and their terminator; the builder must supply the remaining zeroes.
-			dim as integer decodedlength
 			if( symbGetType( sym ) = FB_DATATYPE_WCHAR ) then
-				length = symbGetWstrLength( sym ) + 1
-				var decoded = hUnescapeW( symbGetVarLitTextW( sym ), decodedlength )
-				hBuildWstrLit( ln, length, decoded, decodedlength + 1 )
+				length = symbGetWstrLength( sym )
+				hBuildWstrLit( ln, length + 1, symbGetVarLitTextW( sym ), length )
 			else
+				'' The unescape buffer initializes only the decoded bytes
+				'' and their terminator. Supply any further padding ourselves.
+				dim as integer decodedlength
 				length = symbGetStrLength( sym ) + 1
 				var decoded = hUnescape( symbGetVarLitText( sym ), decodedlength )
 				hBuildStrLit( ln, length, decoded, decodedlength + 1 )
@@ -1683,7 +1685,7 @@ private function hUDTAlignmentType( byval s as FBSYMBOL ptr ) as string
 	'' that occupies memory. It also covers union aliases and aligned types.
 	if( aggregate_align > 1 andalso hUDTHasExplicitPadding( s ) ) then
 		if( aggregate_align = LLVM_INT128_STORAGE_ALIGNMENT ) then return "[0 x <16 x i8>]"
-		return "[0 x i" & (aggregate_align * LLVM_BITS_PER_BYTE) & "]"
+		return "[0 x i" & (aggregate_align * FB_BITS_PER_BYTE) & "]"
 	end if
 	return ""
 end function
@@ -2028,22 +2030,6 @@ private function _supportsOp _
 
 end function
 
-private sub _procBegin( byval proc as FBSYMBOL ptr )
-	if( (proc = NULL) orelse (proc->proc.ext = NULL) ) then
-		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-		exit sub
-	end if
-	proc->proc.ext->dbg.iniline = lexLineNum( )
-end sub
-
-private sub _procEnd( byval proc as FBSYMBOL ptr )
-	if( (proc = NULL) orelse (proc->proc.ext = NULL) ) then
-		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-		exit sub
-	end if
-	proc->proc.ext->dbg.endline = lexLineNum( )
-end sub
-
 private sub _procAllocArg( byval proc as FBSYMBOL ptr, byval sym as FBSYMBOL ptr )
 	if( sym = NULL ) then
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
@@ -2129,12 +2115,6 @@ end sub
 private sub _procAllocLocal( byval proc as FBSYMBOL ptr, byval sym as FBSYMBOL ptr )
 	hAstCommand( "localvar " + hSymName( sym ) )
 	hEmitVariable( sym )
-end sub
-
-private sub _scopeBegin( byval s as FBSYMBOL ptr )
-end sub
-
-private sub _scopeEnd( byval s as FBSYMBOL ptr )
 end sub
 
 private sub _procAllocStaticVars( byval head_sym as FBSYMBOL ptr )
@@ -2836,7 +2816,7 @@ private sub hEmitBop _
 	end if
 
 	select case as const( op )
-	case AST_OP_EQ, AST_OP_NE, AST_OP_GT, AST_OP_LT, AST_OP_GE, AST_OP_LE
+	case AST_OP_FIRST_RELATIONAL to AST_OP_LAST_RELATIONAL
 		'' A comparison's result is INTEGER, but LLVM must compare values
 		'' in the operands' type (especially for SINGLE and DOUBLE).
 		hLoadOperandsAndWriteBop( op, v1, v2, vr, v1->dtype, v1->subtype, options )
@@ -3376,14 +3356,6 @@ end sub
 private sub _emitStore( byval l as IRVREG ptr, byval r as IRVREG ptr )
 	hAstCommand( "store " + vregPretty( l ) + " := " + vregPretty( r ) )
 	hEmitStore( l, r )
-end sub
-
-private sub _emitSpillRegs( )
-	/' do nothing '/
-end sub
-
-private sub _emitLoad( byval v1 as IRVREG ptr )
-	/' do nothing '/
 end sub
 
 '' -------------------------------------------------------------------------
@@ -4106,7 +4078,7 @@ private sub hDoCall _
 			case 8: integer_dtype = FB_DATATYPE_ULONGINT
 			end select
 			if( integer_dtype <> FB_DATATYPE_INVALID ) then
-				dim as string integer_type = "i" + str( aggregate_size * LLVM_BITS_PER_BYTE )
+				dim as string integer_type = "i" + str( aggregate_size * FB_BITS_PER_BYTE )
 				dim as IRVREG ptr integer_pointer = irhlAllocVreg( _
 					typeAddrOf( integer_dtype ), NULL )
 				dim as IRVREG ptr integer_value = irhlAllocVreg( integer_dtype, NULL )
@@ -4267,8 +4239,9 @@ private sub _emitJmpTb _
 		byval bias as ulongint, _
 		byval span as ulongint _
 	)
-	if( (v1 = NULL) orelse (deflabel = NULL) orelse (labelcount < 0) orelse _
-	    ((labelcount > 0) andalso ((values = NULL) orelse (labels = NULL))) ) then
+	'' astBuildJMPTB lowers an empty LLVM table to an unconditional branch.
+	if( (v1 = NULL) orelse (deflabel = NULL) orelse (labelcount <= 0) orelse _
+	    (values = NULL) orelse (labels = NULL) ) then
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 		exit sub
 	end if
@@ -4767,7 +4740,7 @@ private function hEmitInt128Decimal _
 	'' Long division in base 2^32 keeps the remainder and next word in
 	'' one ULONGINT. An unsigned 128-bit value has at most 39 decimal
 	'' digits. Fill them backwards without reallocating at every step.
-	const WORD_BITS = sizeof(ulong) * LLVM_BITS_PER_BYTE
+	const WORD_BITS = sizeof(ulong) * FB_BITS_PER_BYTE
 	const DECIMAL_BASE = 10
 	const MAX_DIGITS = 39
 	dim as ulong words(0 to 3) => { culng( low ), culng( low shr WORD_BITS ), _
@@ -4944,17 +4917,10 @@ private sub _emitVarIniWstr _
 		ctx.varini += hEmitStrLitType( wantedlength ) + " "
 	end if
 	ctx.varini += "c"""
-	dim as integer decodedlength
-	var decoded = hUnescapeW( literal, decodedlength )
-	if( decodedlength > litlength ) then decodedlength = litlength
-	var inputlength = iif( decodedlength > varlength, varlength, decodedlength + 1 )
-	hBuildWstrLit( ctx.varini, varlength + 1, decoded, inputlength )
+	hBuildWstrLit( ctx.varini, varlength + 1, literal, litlength )
 	ctx.varini += """"
 	hVarIniSeparator( )
 
-end sub
-
-private sub _emitVarIniPad( byval bytes as longint, byval fillchar as integer )
 end sub
 
 private sub _emitVarIniScopeBegin( byval sym as FBSYMBOL ptr, byval is_array as integer )
@@ -5292,13 +5258,13 @@ static as IR_VTBL irllvm_vtbl = _
 	@_emitEnd, _
 	@_getOptionValue, _
 	@_supportsOp, _
-	@_procBegin, _
-	@_procEnd, _
+	@irRecordProcStart, _
+	@irRecordProcEnd, _
 	@_procAllocArg, _
 	@_procAllocLocal, _
 	NULL, _
-	@_scopeBegin, _
-	@_scopeEnd, _
+	@irIgnoreSymbol, _
+	@irIgnoreSymbol, _
 	@_procAllocStaticVars, _
 	@_emitConvert, _
 	@_emitLabel, _
@@ -5312,8 +5278,8 @@ static as IR_VTBL irllvm_vtbl = _
 	@_emitBop, _
 	@_emitUop, _
 	@_emitStore, _
-	@_emitSpillRegs, _
-	@_emitLoad, _
+	@irIgnoreEvent, _
+	@irIgnoreLoad, _
 	@_emitLoadRes, _
 	NULL, _
 	@_emitAddr, _
@@ -5337,7 +5303,7 @@ static as IR_VTBL irllvm_vtbl = _
 	@_emitVarIniOfs, _
 	@_emitVarIniStr, _
 	@_emitVarIniWstr, _
-	@_emitVarIniPad, _
+	@irIgnoreIniPad, _
 	@_emitVarIniScopeBegin, _
 	@_emitVarIniScopeEnd, _
 	@_emitFbctinfBegin, _

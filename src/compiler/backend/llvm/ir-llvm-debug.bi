@@ -170,7 +170,7 @@ private function hDbgRecordType( byval subtype as FBSYMBOL ptr ) as integer
 	var display_name = ""
 	if( symbGetName( subtype ) ) then display_name = *symbGetName( subtype )
 	hDbgWrite( hDbgRef( record_id ) + " = distinct !DICompositeType(tag: " + tag_name + _
-	    ", name: " + hDbgQuote( display_name ) + ", size: " & (subtype->lgt * LLVM_BITS_PER_BYTE) & _
+	    ", name: " + hDbgQuote( display_name ) + ", size: " & (subtype->lgt * FB_BITS_PER_BYTE) & _
 	    ", elements: " + hDbgRef( hDbgRecord( members + "}" ) ) + ")" )
 	return record_id
 end function
@@ -224,7 +224,7 @@ private function hDbgStorageType( byref sym as FBSYMBOL ) as integer
 		ranges += hDbgRef( hDbgRecord( "!DISubrange(count: " & count & ", lowerBound: " & lower & ")" ) )
 	next
 	return hDbgRecord( "!DICompositeType(tag: DW_TAG_array_type, baseType: " + hDbgRef( type_id ) + _
-	    ", size: " & (symbGetRealSize( @sym ) * LLVM_BITS_PER_BYTE) & _
+	    ", size: " & (symbGetRealSize( @sym ) * FB_BITS_PER_BYTE) & _
 	    ", elements: " + hDbgRef( hDbgRecord( ranges + "}" ) ) + ")" )
 end function
 

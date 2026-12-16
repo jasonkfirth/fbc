@@ -54,13 +54,6 @@ sub rtlOOPModInit( )
 end sub
 
 '':::::
-sub rtlOOPModEnd( )
-
-	'' procs will be deleted when symbEnd is called
-
-end sub
-
-'':::::
 function rtlOOPIsTypeOf _
 	( _
 		byval inst as ASTNODE ptr, _

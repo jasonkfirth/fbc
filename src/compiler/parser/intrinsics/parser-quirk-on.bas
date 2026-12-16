@@ -185,7 +185,8 @@ function cOnStmt _
 	if( lexGetToken( ) = FB_TK_ERROR ) then
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
 	else
-		hMatchExpressionEx( expr, FB_DATATYPE_INTEGER )
+		expr = hMatchExpr( FB_DATATYPE_INTEGER )
+		if( expr = NULL ) then return FALSE
 	end if
 
 	'' GOTO|GOSUB

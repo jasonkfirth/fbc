@@ -68,7 +68,9 @@ def main():
                               '-Wshadow', '-Wformat=2', '-masm=intel'] if name == 'gcc' else
                              ['-std=gnu11', '-nostdinc', '-O2', '-Weverything',
                               '-ferror-limit=0', '-masm=intel'])
-                    result = run([native_compiler, *flags, '-c', c_file, '-o', obj], work, environment)
+                    # Older C modes translate trigraphs before parsing string literals.
+                    result = run([native_compiler, *flags, '-trigraphs', '-c', c_file, '-o', obj],
+                                 work, environment)
                     counts[name] += len(re.findall(r'(?m)^.*\bwarning:', result.stdout + result.stderr))
                     exe = work / (source.stem + '-' + backend + '-' + name + '.exe')
                     run([compiler, '-prefix', prefix, '-x', exe, obj], work, environment)

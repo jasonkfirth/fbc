@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 import ctypes
 import hashlib
 import json
@@ -59,8 +60,25 @@ def memory_status() -> dict[str, int]:
     }
 
 
-class MemoryPressure(OSError):
+class ResourcePressure(OSError):
+    """Pause without classifying an interrupted unit as a failed analysis."""
+
+
+class MemoryPressure(ResourcePressure):
     """Stop the pass before another compiler or query can start."""
+
+
+class AdmissionPressure(MemoryPressure):
+    """A new process must wait, but existing workers can still finish."""
+
+
+class DiskPressure(ResourcePressure):
+    """Keep the tool and scratch volumes above the free-space floor."""
+
+
+def check_disk(path, minimum: int, label: str) -> None:
+    if shutil.disk_usage(path).free < minimum:
+        raise DiskPressure(f'{label} volume must retain {minimum / 1024**3:g} GiB of disk headroom')
 
 
 def check_memory(minimum: int) -> None:
@@ -70,6 +88,26 @@ def check_memory(minimum: int) -> None:
     for key, label in (('available_ram_bytes', 'RAM'), ('commit_available_bytes', 'commit')):
         if status[key] < minimum:
             raise MemoryPressure(f'Available {label} fell below {minimum / 1024**3:g} GiB')
+
+
+def check_launch_memory() -> None:
+    # The higher threshold reserves room for starting a process. A worker
+    # already below its job limit may finish while this reserve recovers.
+    try:
+        check_memory(START_RAM_BYTES)
+    except MemoryPressure as error:
+        check_memory(MIN_RAM_BYTES)
+        raise AdmissionPressure(str(error)) from error
+
+
+def can_admit_worker(*, active: bool) -> bool:
+    try:
+        check_launch_memory()
+    except AdmissionPressure:
+        if not active:
+            raise
+        return False
+    return True
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests/semantic-sidecar'))
@@ -259,11 +297,31 @@ class WorkerJob:
             self.handle = None
 
 
+@contextmanager
+def worker_scratch(scratch: Path, slot: int):
+    folder = Path(tempfile.mkdtemp(dir=scratch, prefix=f'worker-{slot}-'))
+    try:
+        yield folder
+    finally:
+        # Closing the Windows job stops all descendants, but waiting for
+        # the linter alone can leave its compiler closing a model file.
+        # Give those handles up to a second to drain on sharing violations.
+        deadline = time.monotonic() + 1.0
+        while True:
+            try:
+                shutil.rmtree(folder)
+                break
+            except PermissionError as exc:
+                if getattr(exc, 'winerror', None) != 32 or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
+
 def run(command: list[str], *, root: Path, timeout: int, temp_dir: Path,
         required_headroom: int, job: WorkerJob, cancelled: Event, output=None):
     if cancelled.is_set():
-        raise MemoryPressure('Pass interrupted')
-    check_memory(START_RAM_BYTES)
+        raise ResourcePressure('Pass interrupted')
+    check_launch_memory()
     temp_dir.mkdir(parents=True, exist_ok=True)
     environment = os.environ.copy()
     environment.update(TEMP=str(temp_dir), TMP=str(temp_dir), TMPDIR=str(temp_dir))
@@ -282,12 +340,10 @@ def run(command: list[str], *, root: Path, timeout: int, temp_dir: Path,
                     if time.monotonic() >= deadline:
                         raise
                     if cancelled.is_set():
-                        raise MemoryPressure("Pass interrupted")
+                        raise ResourcePressure("Pass interrupted")
                     check_memory(MIN_RAM_BYTES)
-                    if shutil.disk_usage(command[0]).free < required_headroom:
-                        raise OSError('Compiler or linter volume fell below its disk headroom')
-                    if shutil.disk_usage(temp_dir).free < required_headroom:
-                        raise OSError('Compiler lint scratch fell below its disk headroom')
+                    check_disk(command[0], required_headroom, 'Compiler or linter')
+                    check_disk(temp_dir, required_headroom, 'Compiler lint scratch')
         except BaseException:
             # Closing the last job handle terminates the tree. Capture its
             # counters first so a timeout includes the expensive stage.
@@ -462,10 +518,10 @@ def main() -> int:
         parser.error('External result directories require --allow-external-output')
     required_headroom = 10 * 1024 ** 3
     for label, tool in (('compiler', compiler), ('linter', linter)):
-        if shutil.disk_usage(tool).free < required_headroom:
-            raise ValueError(f'{label} volume must retain 10 GiB of disk headroom')
+        check_disk(tool, required_headroom, label)
     check_memory(START_RAM_BYTES)
     output.mkdir(parents=True, exist_ok=True)
+    check_disk(output, required_headroom, 'Compiler lint scratch')
     scratch = output / 'scratch'
     scratch.mkdir(exist_ok=True)
     # The controller already retains each complete result. Avoid storing
@@ -529,15 +585,13 @@ def main() -> int:
         # A stopped compiler can leave large .fb-semantic-* files behind.
         # Keep them in the same private directory as the bundle. Close the
         # job before removing that directory, including on a timeout.
-        with tempfile.TemporaryDirectory(dir=scratch, prefix=f'worker-{slot}-') as folder:
-            return inspect_unit(name, Path(folder), source_receipts)
+        with worker_scratch(scratch, slot) as folder:
+            return inspect_unit(name, folder, source_receipts)
 
     def inspect_unit(name, scratch_dir, source_receipts):
         for label, tool in (('compiler', compiler), ('linter', linter)):
-            if shutil.disk_usage(tool).free < required_headroom:
-                raise ValueError(f'{label} volume must retain 10 GiB of disk headroom')
-        if shutil.disk_usage(output).free < required_headroom:
-            raise ValueError('Compiler lint scratch must retain 10 GiB of disk headroom')
+            check_disk(tool, required_headroom, label)
+        check_disk(output, required_headroom, 'Compiler lint scratch')
         source = names[name]
         prefix = scratch_dir / 'context'
         log = unit_log(output, name)
@@ -600,7 +654,7 @@ def main() -> int:
             record['analysis_complete'] = (analysis_complete(summary, result.returncode) and
                                            fresh(record['sources']))
             record['passed'] = record['analysis_complete'] and result.returncode == 0
-        except MemoryPressure:
+        except ResourcePressure:
             raise
         except (ValueError, OSError, subprocess.TimeoutExpired) as error:
             record['failure'] = str(error)
@@ -639,6 +693,7 @@ def main() -> int:
         active = {}
         pending = todo.copy()
         stop = False
+        deferred = None
         with ThreadPoolExecutor(max_workers=workers) as pool:
             try:
                 while True:
@@ -651,7 +706,8 @@ def main() -> int:
                             if not active:
                                 raise MemoryPressure(f'Insufficient headroom to start {pending[0]}')
                             break
-                        check_memory(START_RAM_BYTES)
+                        if not can_admit_worker(active=bool(active)):
+                            break
                         pending.remove(name)
                         slot = free.pop()
                         print(f'{name}: start (worker {slot})', flush=True)
@@ -662,7 +718,15 @@ def main() -> int:
                     for future in finished:
                         name, slot = active.pop(future)
                         free.append(slot)
-                        record = future.result()
+                        try:
+                            record = future.result()
+                        except AdmissionPressure as error:
+                            # Headroom can also fall between export and lint.
+                            # Keep that unit unpublished for the next run and
+                            # save the other workers' results before pausing.
+                            deferred = error
+                            stop = True
+                            continue
                         if digest(compiler) != pins['compiler'] or digest(linter) != pins['linter']:
                             raise ValueError('A qualification tool changed during the pass')
                         records[name] = record
@@ -676,6 +740,8 @@ def main() -> int:
                               flush=True)
                         if options.stop_on_failure and not record['passed']:
                             stop = True
+                if deferred is not None:
+                    raise deferred
             finally:
                 cancelled.set()
     # Deduplicate shared-header findings while preserving the per-context logs.
@@ -695,7 +761,7 @@ def main() -> int:
 if __name__ == '__main__':
     try:
         raise SystemExit(main())
-    except MemoryPressure as error:
+    except ResourcePressure as error:
         raise SystemExit(f'Compiler lint paused. {error}') from None
 
 # end of lint-compiler-sources.py

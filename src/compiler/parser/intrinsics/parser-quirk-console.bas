@@ -114,7 +114,11 @@ function cWidthStmt(byval isfunc as integer) as ASTNODE ptr
 	if( hMatch( FB_TK_LPRINT ) ) then
 		' fb_WidthDev
 		dev_name = astNewCONSTstr( "LPT1:" )
-		hMatchExpressionEx( width_arg, FB_DATATYPE_INTEGER )
+		width_arg = hMatchExpr( FB_DATATYPE_INTEGER )
+		if( width_arg = NULL ) then
+			astDelTree( dev_name )
+			return NULL
+		end if
 
 		width_call = rtlWidthDev( dev_name, width_arg, isfunc )
 
@@ -124,7 +128,11 @@ function cWidthStmt(byval isfunc as integer) as ASTNODE ptr
 		fnum = hFileNumberExpression( )
 
 		if( hMatch( CHAR_COMMA ) ) then
-			hMatchExpressionEx( width_arg, FB_DATATYPE_INTEGER )
+			width_arg = hMatchExpr( FB_DATATYPE_INTEGER )
+			if( width_arg = NULL ) then
+				astDelTree( fnum )
+				return NULL
+			end if
 		else
 			width_arg = astNewCONSTi( -1 )
 		end if
@@ -134,15 +142,24 @@ function cWidthStmt(byval isfunc as integer) as ASTNODE ptr
 	elseif( hMatch( CHAR_COMMA ) ) then
 		' fb_WidthScreen
 		width_arg = astNewCONSTi( -1 )
-		hMatchExpressionEx( height_arg, FB_DATATYPE_INTEGER )
+		height_arg = hMatchExpr( FB_DATATYPE_INTEGER )
+		if( height_arg = NULL ) then
+			astDelTree( width_arg )
+			return NULL
+		end if
 		width_call = rtlWidthScreen( width_arg, height_arg, isfunc )
 
 	else
-		hMatchExpressionEx( dev_name, FB_DATATYPE_STRING )
+		dev_name = hMatchExpr( FB_DATATYPE_STRING )
+		if( dev_name = NULL ) then return NULL
 		' fb_WidthDev
 		if( symbIsString( astGetDataType( dev_name ) ) ) then
 			if( hMatch( CHAR_COMMA ) ) then
-				hMatchExpressionEx( width_arg, FB_DATATYPE_INTEGER )
+				width_arg = hMatchExpr( FB_DATATYPE_INTEGER )
+				if( width_arg = NULL ) then
+					astDelTree( dev_name )
+					return NULL
+				end if
 			else
 				width_arg = astNewCONSTi( -1 )
 			end if
@@ -154,7 +171,11 @@ function cWidthStmt(byval isfunc as integer) as ASTNODE ptr
 			dev_name = NULL
 
 			if( hMatch( CHAR_COMMA ) ) then
-				hMatchExpressionEx( height_arg, FB_DATATYPE_INTEGER )
+				height_arg = hMatchExpr( FB_DATATYPE_INTEGER )
+				if( height_arg = NULL ) then
+					astDelTree( width_arg )
+					return NULL
+				end if
 			else
 				height_arg = astNewCONSTi( -1 )
 			end if

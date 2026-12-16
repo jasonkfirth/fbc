@@ -197,7 +197,8 @@ private function hSfxOptionalFileCall _
 		return hSfxCall0( proc_noarg )
 	end if
 
-	hMatchExpressionEx( expr1, FB_DATATYPE_STRING )
+	expr1 = hMatchExpr( FB_DATATYPE_STRING )
+	if( expr1 = NULL ) then return NULL
 	hSfxOptEndArgs( had_parens )
 
 	return hSfxCall1( proc_file, expr1 )
@@ -219,7 +220,8 @@ private function hParseMusic _
 
 	if( hMatchIdOrKw( "LOAD", LEXCHECK_POST_SUFFIX ) ) then
 		hSfxOptBeginArgs( had_parens )
-		hMatchExpressionEx( expr1, FB_DATATYPE_STRING )
+		expr1 = hMatchExpr( FB_DATATYPE_STRING )
+		if( expr1 = NULL ) then return NULL
 		hSfxOptEndArgs( had_parens )
 		return hSfxCall1( PROCLOOKUP( SFXMUSICLOAD ), expr1 )
 	end if
@@ -312,20 +314,35 @@ private function hParseSfx _
 
 	if( hMatchIdOrKw( "LOAD", LEXCHECK_POST_SUFFIX ) ) then
 		hSfxOptBeginArgs( had_parens )
-		hMatchExpressionEx( expr1, FB_DATATYPE_LONG )
+		expr1 = hMatchExpr( FB_DATATYPE_LONG )
+		if( expr1 = NULL ) then return NULL
 		hMatchCOMMA( )
-		hMatchExpressionEx( expr2, FB_DATATYPE_STRING )
+		expr2 = hMatchExpr( FB_DATATYPE_STRING )
+		if( expr2 = NULL ) then
+			astDelTree( expr1 )
+			return NULL
+		end if
 		hSfxOptEndArgs( had_parens )
 		return hSfxCall2( PROCLOOKUP( SFXSFXLOAD ), expr1, expr2 )
 	end if
 
 	if( hMatchIdOrKw( "PLAY", LEXCHECK_POST_SUFFIX ) ) then
 		hSfxOptBeginArgs( had_parens )
-		hMatchExpressionEx( expr1, FB_DATATYPE_LONG )
+		expr1 = hMatchExpr( FB_DATATYPE_LONG )
+		if( expr1 = NULL ) then return NULL
 		if( hMatch( CHAR_COMMA ) ) then
-			hMatchExpressionEx( expr2, FB_DATATYPE_LONG )
+			expr2 = hMatchExpr( FB_DATATYPE_LONG )
+			if( expr2 = NULL ) then
+				astDelTree( expr1 )
+				return NULL
+			end if
 			if( hMatch( CHAR_COMMA ) ) then
-				hMatchExpressionEx( expr3, FB_DATATYPE_SINGLE )
+				expr3 = hMatchExpr( FB_DATATYPE_SINGLE )
+				if( expr3 = NULL ) then
+					astDelTree( expr2 )
+					astDelTree( expr1 )
+					return NULL
+				end if
 				hSfxOptEndArgs( had_parens )
 				return hSfxCall3( PROCLOOKUP( SFXSFXPLAYCHANNELPITCH ), expr1, expr2, expr3 )
 			end if
@@ -338,11 +355,21 @@ private function hParseSfx _
 
 	if( hMatchIdOrKw( "LOOP", LEXCHECK_POST_SUFFIX ) ) then
 		hSfxOptBeginArgs( had_parens )
-		hMatchExpressionEx( expr1, FB_DATATYPE_LONG )
+		expr1 = hMatchExpr( FB_DATATYPE_LONG )
+		if( expr1 = NULL ) then return NULL
 		if( hMatch( CHAR_COMMA ) ) then
-			hMatchExpressionEx( expr2, FB_DATATYPE_LONG )
+			expr2 = hMatchExpr( FB_DATATYPE_LONG )
+			if( expr2 = NULL ) then
+				astDelTree( expr1 )
+				return NULL
+			end if
 			if( hMatch( CHAR_COMMA ) ) then
-				hMatchExpressionEx( expr3, FB_DATATYPE_SINGLE )
+				expr3 = hMatchExpr( FB_DATATYPE_SINGLE )
+				if( expr3 = NULL ) then
+					astDelTree( expr2 )
+					astDelTree( expr1 )
+					return NULL
+				end if
 				hSfxOptEndArgs( had_parens )
 				return hSfxCall3( PROCLOOKUP( SFXSFXLOOPCHANNELPITCH ), expr1, expr2, expr3 )
 			end if
@@ -370,12 +397,14 @@ private function hParseSfx _
 
 		if( hMatchIdOrKw( "CHANNEL", LEXCHECK_POST_SUFFIX ) ) then
 			hMatchCOMMA( )
-			hMatchExpressionEx( expr1, FB_DATATYPE_LONG )
+			expr1 = hMatchExpr( FB_DATATYPE_LONG )
+			if( expr1 = NULL ) then return NULL
 			hSfxOptEndArgs( had_parens )
 			return hSfxCall1( PROCLOOKUP( SFXSFXSTOPCHANNEL ), expr1 )
 		end if
 
-		hMatchExpressionEx( expr1, FB_DATATYPE_LONG )
+		expr1 = hMatchExpr( FB_DATATYPE_LONG )
+		if( expr1 = NULL ) then return NULL
 		hSfxOptEndArgs( had_parens )
 		return hSfxCall1( PROCLOOKUP( SFXSFXSTOP ), expr1 )
 	end if
@@ -397,12 +426,14 @@ private function hParseSfx _
 
 		if( hMatchIdOrKw( "CHANNEL", LEXCHECK_POST_SUFFIX ) ) then
 			hMatchCOMMA( )
-			hMatchExpressionEx( expr1, FB_DATATYPE_LONG )
+			expr1 = hMatchExpr( FB_DATATYPE_LONG )
+			if( expr1 = NULL ) then return NULL
 			hSfxOptEndArgs( had_parens )
 			return hSfxCall1( PROCLOOKUP( SFXSFXPAUSECHANNEL ), expr1 )
 		end if
 
-		hMatchExpressionEx( expr1, FB_DATATYPE_LONG )
+		expr1 = hMatchExpr( FB_DATATYPE_LONG )
+		if( expr1 = NULL ) then return NULL
 		hSfxOptEndArgs( had_parens )
 		return hSfxCall1( PROCLOOKUP( SFXSFXPAUSE ), expr1 )
 	end if
@@ -424,12 +455,14 @@ private function hParseSfx _
 
 		if( hMatchIdOrKw( "CHANNEL", LEXCHECK_POST_SUFFIX ) ) then
 			hMatchCOMMA( )
-			hMatchExpressionEx( expr1, FB_DATATYPE_LONG )
+			expr1 = hMatchExpr( FB_DATATYPE_LONG )
+			if( expr1 = NULL ) then return NULL
 			hSfxOptEndArgs( had_parens )
 			return hSfxCall1( PROCLOOKUP( SFXSFXRESUMECHANNEL ), expr1 )
 		end if
 
-		hMatchExpressionEx( expr1, FB_DATATYPE_LONG )
+		expr1 = hMatchExpr( FB_DATATYPE_LONG )
+		if( expr1 = NULL ) then return NULL
 		hSfxOptEndArgs( had_parens )
 		return hSfxCall1( PROCLOOKUP( SFXSFXRESUME ), expr1 )
 	end if
@@ -447,12 +480,14 @@ private function hParseSfx _
 
 		if( hMatchIdOrKw( "CHANNEL", LEXCHECK_POST_SUFFIX ) ) then
 			hMatchCOMMA( )
-			hMatchExpressionEx( expr1, FB_DATATYPE_LONG )
+			expr1 = hMatchExpr( FB_DATATYPE_LONG )
+			if( expr1 = NULL ) then return NULL
 			hSfxOptEndArgs( had_parens )
 			return hSfxCall1( PROCLOOKUP( SFXSFXSTATUSCHANNEL ), expr1 )
 		end if
 
-		hMatchExpressionEx( expr1, FB_DATATYPE_LONG )
+		expr1 = hMatchExpr( FB_DATATYPE_LONG )
+		if( expr1 = NULL ) then return NULL
 		hSfxOptEndArgs( had_parens )
 		return hSfxCall1( PROCLOOKUP( SFXSFXSTATUS ), expr1 )
 	end if
@@ -476,7 +511,8 @@ private function hParseMidi _
 
 	if( hMatchIdOrKw( "OPEN", LEXCHECK_POST_SUFFIX ) ) then
 		hSfxOptBeginArgs( had_parens )
-		hMatchExpressionEx( expr1, FB_DATATYPE_LONG )
+		expr1 = hMatchExpr( FB_DATATYPE_LONG )
+		if( expr1 = NULL ) then return NULL
 		hSfxOptEndArgs( had_parens )
 		return hSfxCall1( PROCLOOKUP( SFXMIDIOPEN ), expr1 )
 	end if
@@ -489,7 +525,8 @@ private function hParseMidi _
 
 	if( hMatchIdOrKw( "PLAY", LEXCHECK_POST_SUFFIX ) ) then
 		hSfxOptBeginArgs( had_parens )
-		hMatchExpressionEx( expr1, FB_DATATYPE_STRING )
+		expr1 = hMatchExpr( FB_DATATYPE_STRING )
+		if( expr1 = NULL ) then return NULL
 		hSfxOptEndArgs( had_parens )
 		return hSfxCall1( PROCLOOKUP( SFXMIDIPLAY ), expr1 )
 	end if
@@ -514,11 +551,21 @@ private function hParseMidi _
 
 	if( hMatchIdOrKw( "SEND", LEXCHECK_POST_SUFFIX ) ) then
 		hSfxOptBeginArgs( had_parens )
-		hMatchExpressionEx( expr1, FB_DATATYPE_LONG )
+		expr1 = hMatchExpr( FB_DATATYPE_LONG )
+		if( expr1 = NULL ) then return NULL
 		hMatchCOMMA( )
-		hMatchExpressionEx( expr2, FB_DATATYPE_LONG )
+		expr2 = hMatchExpr( FB_DATATYPE_LONG )
+		if( expr2 = NULL ) then
+			astDelTree( expr1 )
+			return NULL
+		end if
 		hMatchCOMMA( )
-		hMatchExpressionEx( expr3, FB_DATATYPE_LONG )
+		expr3 = hMatchExpr( FB_DATATYPE_LONG )
+		if( expr3 = NULL ) then
+			astDelTree( expr2 )
+			astDelTree( expr1 )
+			return NULL
+		end if
 		hSfxOptEndArgs( had_parens )
 		return hSfxCall3( PROCLOOKUP( SFXMIDISEND ), expr1, expr2, expr3 )
 	end if
@@ -551,7 +598,8 @@ private function hParseDevice _
 
 	if( hMatchIdOrKw( "SELECT", LEXCHECK_POST_SUFFIX ) ) then
 		hSfxOptBeginArgs( had_parens )
-		hMatchExpressionEx( expr1, FB_DATATYPE_LONG )
+		expr1 = hMatchExpr( FB_DATATYPE_LONG )
+		if( expr1 = NULL ) then return NULL
 		hSfxOptEndArgs( had_parens )
 		return hSfxCall1( PROCLOOKUP( SFXDEVICESELECT ), expr1 )
 	end if
@@ -569,7 +617,8 @@ private function hParseDevice _
 			return hSfxCall0( PROCLOOKUP( SFXDEVICEINFOCURRENT ) )
 		end if
 
-		hMatchExpressionEx( expr1, FB_DATATYPE_LONG )
+		expr1 = hMatchExpr( FB_DATATYPE_LONG )
+		if( expr1 = NULL ) then return NULL
 		hSfxOptEndArgs( had_parens )
 		return hSfxCall1( PROCLOOKUP( SFXDEVICEINFO ), expr1 )
 	end if
@@ -628,7 +677,8 @@ private function hParseCapture _
 
 	if( hMatchIdOrKw( "SAVE", LEXCHECK_POST_SUFFIX ) ) then
 		hSfxOptBeginArgs( had_parens )
-		hMatchExpressionEx( expr1, FB_DATATYPE_STRING )
+		expr1 = hMatchExpr( FB_DATATYPE_STRING )
+		if( expr1 = NULL ) then return NULL
 		hSfxOptEndArgs( had_parens )
 		return hSfxCall1( PROCLOOKUP( SFXCAPTURESAVE ), expr1 )
 	end if
@@ -641,9 +691,14 @@ private function hParseCapture _
 
 	if( hMatchIdOrKw( "READ", LEXCHECK_POST_SUFFIX ) ) then
 		hSfxOptBeginArgs( had_parens )
-		hMatchExpressionEx( expr1, typeAddrOf( FB_DATATYPE_SINGLE ) )
+		expr1 = hMatchExpr( typeAddrOf( FB_DATATYPE_SINGLE ) )
+		if( expr1 = NULL ) then return NULL
 		hMatchCOMMA( )
-		hMatchExpressionEx( expr2, FB_DATATYPE_LONG )
+		expr2 = hMatchExpr( FB_DATATYPE_LONG )
+		if( expr2 = NULL ) then
+			astDelTree( expr1 )
+			return NULL
+		end if
 		hSfxOptEndArgs( had_parens )
 		return hSfxCall2( PROCLOOKUP( SFXCAPTUREREAD ), expr1, expr2 )
 	end if

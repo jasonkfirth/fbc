@@ -17,6 +17,47 @@ import subprocess
 import tempfile
 
 
+def check_parameter_counts(fbc: Path, prefix: Path, working: Path) -> bool:
+    """Check the signed SHORT fields in FBS_PROC without huge fixtures."""
+    limit = (1 << 15) - 1
+    source = working / "parameters.bas"
+    # Each instance or ellipsis occupies one slot in the formal list.
+    cases = (
+        ("ordinary", limit, "byval as integer", "", "", ""),
+        ("optional", limit, "byval as integer = 0", "", "", ""),
+        ("vararg", limit - 1, "byval as integer", "", ", ...", ""),
+        ("method", limit - 1, "byval as integer", "type T\n x as integer\n", "", "end type\n"),
+    )
+    for name, maximum, formal, before, tail, after in cases:
+        for count in (maximum, maximum + 1):
+            formals = ", _\n".join([formal] * count)
+            source.write_text(f"{before}declare sub f cdecl( _\n{formals}{tail})\n{after}",
+                              encoding="ascii")
+            result = subprocess.run([str(fbc), "-prefix", str(prefix), "-r", source.name],
+                                    cwd=working, text=True, capture_output=True, timeout=60)
+            output = result.stdout + result.stderr
+            overflow = count > maximum
+            if (result.returncode != int(overflow) or
+                    ("Too many parameters" in output) != overflow or
+                    "internal compiler error" in output.lower()):
+                print(f"{name} with {count} formals failed (exit {result.returncode})\n{output}")
+                return False
+    # A malformed ellipsis reserves one placeholder. If recovery also
+    # adds a real vararg, the matching definition gets a second error.
+    for dots in (".", ".."):
+        source.write_text(f"declare sub sample cdecl(byval as long, {dots})\n"
+                          "sub sample cdecl(byval i as long, ...)\nend sub\n", encoding="ascii")
+        result = subprocess.run([str(fbc), "-prefix", str(prefix), "-r", source.name],
+                                cwd=working, text=True, capture_output=True, timeout=60)
+        output = result.stdout + result.stderr
+        if (result.returncode != 1 or "error 59:" not in output or
+                output.count(" error ") != 1 or "Argument count mismatch" in output):
+            print(f"incorrect recovery for {dots!r}\\n{output}")
+            return False
+    print("procedure parameter count boundaries passed")
+    return True
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
@@ -46,6 +87,12 @@ def main() -> int:
     )
     with tempfile.TemporaryDirectory(prefix="fbc-storage-") as temporary:
         working = Path(temporary)
+        try:
+            if not check_parameter_counts(options.fbc.resolve(), toolchain_prefix, working):
+                return 1
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f"procedure parameter count check failed: {error}")
+            return 1
         for backend in backends:
             executable = working / (backend + "-storage")
             command = [str(options.fbc.resolve()), "-prefix", str(toolchain_prefix),

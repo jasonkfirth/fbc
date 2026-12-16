@@ -670,8 +670,6 @@ declare sub vregDump( byval v as IRVREG ptr )
 
 #define irIsPTR(v) ((v)->typ = IR_VREGTYPE_PTR)
 
-#define ISLONGINT(t) (((t) = FB_DATATYPE_LONGINT) or ((t) = FB_DATATYPE_ULONGINT))
-
 
 ''
 '' inter-module globals

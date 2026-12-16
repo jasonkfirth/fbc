@@ -32,7 +32,6 @@ const LLVM_I386_INT128_ABI_ALIGNMENT = LLVM_INT128_STORAGE_ALIGNMENT
 const LLVM_SYSV_EIGHTBYTE_BYTES = 8
 const LLVM_SYSV_RESULT_PARTS = 2
 const LLVM_SYSV_SMALL_RESULT_BYTES = LLVM_SYSV_EIGHTBYTE_BYTES * LLVM_SYSV_RESULT_PARTS
-const LLVM_BITS_PER_BYTE = 8
 
 '' The System V x86-64 register save area starts with the integer
 '' arguments. The vector slots immediately follow that first block.
@@ -248,9 +247,9 @@ private function hClassifySystemVResultFields _
 			'' integer type need not fit in the remaining bytes of a packed UDT.
 			var first_bit = fld->var_.bitpos
 			var end_bit = first_bit + fld->var_.bits
-			if( first_bit < 0 orelse end_bit > available * LLVM_BITS_PER_BYTE ) then return FALSE
-			hMergeSystemVResultBytes( result, field_offset + first_bit \ LLVM_BITS_PER_BYTE, _
-			    field_offset + (end_bit + LLVM_BITS_PER_BYTE - 1) \ LLVM_BITS_PER_BYTE, _
+			if( first_bit < 0 orelse end_bit > available * FB_BITS_PER_BYTE ) then return FALSE
+			hMergeSystemVResultBytes( result, field_offset + first_bit \ FB_BITS_PER_BYTE, _
+			    field_offset + (end_bit + FB_BITS_PER_BYTE - 1) \ FB_BITS_PER_BYTE, _
 			    LLVM_SYSV_INTEGER )
 		else
 			var elements = symbGetArrayElements( fld )
@@ -316,7 +315,7 @@ private function hSystemVResultPartType( byref part as const LLVMSYSVRESULTPART 
 		'' bits, with no floating point conversion or arithmetic.
 		return "double"
 	end if
-	return "i" & (part.bytes * LLVM_BITS_PER_BYTE)
+	return "i" & (part.bytes * FB_BITS_PER_BYTE)
 end function
 
 private function hSystemVResultType( byref result as const LLVMSYSVRESULT ) as string

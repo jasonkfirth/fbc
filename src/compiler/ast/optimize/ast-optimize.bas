@@ -75,6 +75,22 @@ private sub hOptConstRemNeg( byval n as ASTNODE ptr )
 
 end sub
 
+'' Only complete arithmetic trees can be regrouped. String addition
+'' preserves concatenation order, and a change in floating-point grouping
+'' can change rounding even if the constants themselves are exact.
+private function hCanRegroup( byref n as ASTNODE ) as boolean
+	if( n.class <> AST_NODECLASS_BOP ) then return FALSE
+	if( (n.l = NULL) orelse (n.r = NULL) ) then return FALSE
+	select case astGetDataType( @n )
+	case FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_FIXSTR, FB_DATATYPE_WCHAR
+		return FALSE
+	end select
+	if( env.clopt.fpmode = FB_FPMODE_PRECISE ) then
+		if( astGetDataClass( @n ) = FB_DATACLASS_FPOINT ) then return FALSE
+	end if
+	return TRUE
+end function
+
 private function hConstAccumADDSUB _
 	( _
 		byval n as ASTNODE ptr, _
@@ -82,241 +98,96 @@ private function hConstAccumADDSUB _
 		byval sign as integer _
 	) as ASTNODE ptr
 
-	dim as ASTNODE ptr l = any, r = any
-	dim as integer o = any, rsign = any
+	if( n = NULL ) then return NULL
+	if( hCanRegroup( *n ) = FALSE ) then return n
+	var rsign = sign
+	select case n->op.op
+	case AST_OP_SUB
+		rsign = -sign
+	case AST_OP_ADD
+		'' Both sides inherit the sign of this sum.
+	case else
+		return n
+	end select
 
-	if( n = NULL ) then
-		return NULL
-	end if
-
-	if( n->class <> AST_NODECLASS_BOP ) then
+	var l = n->l
+	var r = n->r
+	if( astIsCONST( r ) = FALSE ) then
+		n->l = hConstAccumADDSUB( l, accumval, sign )
+		n->r = hConstAccumADDSUB( r, accumval, rsign )
 		return n
 	end if
 
-	o = n->op.op
+	'' rsign already includes this node's subtraction. Apply it once,
+	'' whether this is the first constant or a later term in the sum.
+	if( accumval <> NULL ) then
+		var op = iif( rsign < 0, AST_OP_SUB, AST_OP_ADD )
+		accumval = astNewBOP( op, accumval, r )
+	elseif( rsign < 0 ) then
+		accumval = astNewUOP( AST_OP_NEG, r )
+	else
+		accumval = r
+	end if
 
-	select case o
+	'' Both children survive. Only the old parent has been consumed.
+	astDelNode( n )
+	return hConstAccumADDSUB( l, accumval, sign )
+end function
+
+'' Factor collection follows only products. Distribution uses the same
+'' walk to extract constant addends and stops at a subtraction.
+private function hCollectTerms _
+	( _
+		byval n as ASTNODE ptr, _
+		byref accumval as ASTNODE ptr, _
+		byval op as integer _
+	) as ASTNODE ptr
+
+	if( n = NULL ) then return NULL
+	if( hCanRegroup( *n ) = FALSE ) then return n
+	if( n->op.op <> op ) then return n
+
+	var l = n->l
+	var r = n->r
+	if( astIsCONST( r ) = FALSE ) then
+		n->l = hCollectTerms( l, accumval, op )
+		n->r = hCollectTerms( r, accumval, op )
+		return n
+	end if
+
+	if( accumval <> NULL ) then
+		accumval = astNewBOP( op, accumval, r )
+	else
+		accumval = r
+	end if
+	astDelNode( n )
+	return hCollectTerms( l, accumval, op )
+end function
+
+private function hOptConstAccum( byval n as ASTNODE ptr, byval constant_rhs as boolean ) as ASTNODE ptr
+	if( n = NULL ) then return NULL
+	if( n->l <> NULL ) then n->l = hOptConstAccum( n->l, constant_rhs )
+	if( n->r <> NULL ) then n->r = hOptConstAccum( n->r, constant_rhs )
+	if( hCanRegroup( *n ) = FALSE ) then return n
+
+	'' The first pass folds a + 1 + b + 2 - 3. The second can then
+	'' collect constants from both branches of a sum or product.
+	if( constant_rhs ) then
+		if( astIsCONST( n->r ) = FALSE ) then return n
+	elseif( n->op.op = AST_OP_SUB ) then
+		return n
+	end if
+
+	dim as ASTNODE ptr accumval = NULL
+	var op = n->op.op
+	select case op
 	case AST_OP_ADD, AST_OP_SUB
-		l = n->l
-		r = n->r
-
-		'' Inverse operation (+ vs. -) for rhs tree of '-' BOPs
-		if( o = AST_OP_SUB ) then
-			rsign = -sign
-		else
-			rsign = sign
-		end if
-
-		if( astIsCONST( r ) ) then
-			'' re-using 'r'
-			if( accumval ) then
-				'' Do inverse op if inside the rhs tree of a '-' BOP
-				if( rsign < 0 ) then
-					if( o = AST_OP_ADD ) then
-						o = AST_OP_SUB
-					else
-						o = AST_OP_ADD
-					end if
-				end if
-				accumval = astNewBOP( o, accumval, r )
-			else
-				accumval = r
-
-				'' Negate if inside the rhs of a '-' BOP
-				if( rsign < 0 ) then
-					accumval = astNewUOP( AST_OP_NEG, accumval )
-				end if
-			end if
-
-			'' Delete the BOP node, while 'l' and 'r' are re-used
-			astDelNode( n )
-
-			'' 'l' becomes the new top node
-			n = hConstAccumADDSUB( l, accumval, sign )
-		else
-			'' walk
-			n->l = hConstAccumADDSUB( l, accumval, sign )
-			n->r = hConstAccumADDSUB( r, accumval, rsign )
-		end if
+		n = hConstAccumADDSUB( n, accumval, 1 )
+		op = AST_OP_ADD
+	case AST_OP_MUL
+		n = hCollectTerms( n, accumval, AST_OP_MUL )
 	end select
-
-	return n
-end function
-
-'':::::
-private function hConstAccumMUL _
-	( _
-		byval n as ASTNODE ptr, _
-		byref accumval as ASTNODE ptr _
-	) as ASTNODE ptr
-
-	dim as ASTNODE ptr l = any, r = any
-
-	if( n = NULL ) then
-		return NULL
-	end if
-
-	if( astIsBOP( n, AST_OP_MUL ) ) then
-		l = n->l
-		r = n->r
-
-		if( astIsCONST( r ) ) then
-			'' re-using 'r'
-			if( accumval ) then
-				accumval = astNewBOP( AST_OP_MUL, accumval, r )
-			else
-				accumval = r
-			end if
-
-			'' Delete the BOP node, while 'l' and 'r' are re-used
-			astDelNode( n )
-
-			'' 'l' becomes the new top node
-			n = hConstAccumMUL( l, accumval )
-		else
-			'' walk
-			n->l = hConstAccumMUL( l, accumval )
-			n->r = hConstAccumMUL( r, accumval )
-		end if
-	end if
-
-	return n
-end function
-
-private function hOptConstAccum1( byval n as ASTNODE ptr ) as ASTNODE ptr
-	dim as ASTNODE ptr r = any, accumval = any
-	dim as integer o = any
-
-	'' walk
-	if( n->l ) then
-		n->l = hOptConstAccum1( n->l )
-	end if
-
-	if( n->r ) then
-		n->r = hOptConstAccum1( n->r )
-	end if
-
-	'' check any ADD|SUB|MUL BOP node with a constant at the right leaf and
-	'' then begin accumulating the other constants at the nodes below the
-	'' current, deleting any constant leaf that was added
-	'' (this will handle for ex. a+1+b+2-3, that will become a+b
-	if( n->class = AST_NODECLASS_BOP ) then
-		r = n->r
-		'' Combining floating-point constants changes rounding in precise mode.
-		if( astIsCONST( r ) and _
-		    ((env.clopt.fpmode <> FB_FPMODE_PRECISE) or _
-		     (astGetDataClass( n ) <> FB_DATACLASS_FPOINT)) ) then
-			accumval = NULL
-			o = n->op.op
-
-			select case( o )
-			case AST_OP_ADD, AST_OP_SUB
-				n = hConstAccumADDSUB( n, accumval, 1 )
-
-				'' We checked astIsCONST( r ) above, so we'll always have an accumulated value here,
-				'' but just for safety...
-				if( accumval ) then
-					'' (shouldn't pass hConstAccumADDSUB() as argument to astNewBOP() directly,
-					'' because that could cause problems due to argument evaluation order)
-					n = astNewBOP( o, n, accumval )
-				end if
-
-			case AST_OP_MUL
-				n = hConstAccumMUL( n, accumval )
-				if( accumval ) then
-					n = astNewBOP( AST_OP_MUL, n, accumval )
-				end if
-
-			end select
-		end if
-	end if
-
-	function = n
-end function
-
-private function hOptConstAccum2( byval n as ASTNODE ptr ) as ASTNODE ptr
-	dim as ASTNODE ptr accumval = any
-
-	'' walk
-	if( n->l ) then
-		n->l = hOptConstAccum2( n->l )
-	end if
-
-	if( n->r ) then
-		n->r = hOptConstAccum2( n->r )
-	end if
-
-	'' check any ADD|SUB|MUL BOP node and then go to child leafs accumulating
-	'' any constants found there, deleting those nodes and then add the
-	'' result to a new node, at right side of the current one
-	'' (this will handle for ex. a+1+(b+2)+(c+3), that will become a+b+c+6)
-	if( n->class = AST_NODECLASS_BOP ) then
-		accumval = NULL
-
-		'' Constant accumulation changes floating-point grouping in precise mode.
-		if( (env.clopt.fpmode <> FB_FPMODE_PRECISE) or _
-		    (astGetDataClass( n ) <> FB_DATACLASS_FPOINT) ) then
-			select case n->op.op
-			case AST_OP_ADD
-				'' don't mess with strings..
-				select case as const astGetDataType( n )
-				case FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_FIXSTR, _
-					 FB_DATATYPE_WCHAR
-
-				case else
-					n = hConstAccumADDSUB( n, accumval, 1 )
-					if( accumval ) then
-						n = astNewBOP( AST_OP_ADD, n, accumval )
-					end if
-				end select
-
-			case AST_OP_MUL
-				n = hConstAccumMUL( n, accumval )
-				if( accumval ) then
-					n = astNewBOP( AST_OP_MUL, n, accumval )
-				end if
-
-			end select
-		end if
-	end if
-
-	function = n
-end function
-
-private function hConstDistMUL _
-	( _
-		byval n as ASTNODE ptr, _
-		byref accumval as ASTNODE ptr _
-	) as ASTNODE ptr
-
-	dim as ASTNODE ptr l = any, r = any
-
-	if( n = NULL ) then
-		return NULL
-	end if
-
-	if( astIsBOP( n, AST_OP_ADD ) ) then
-		l = n->l
-		r = n->r
-
-		if( astIsCONST( r ) ) then
-			if( accumval ) then
-				accumval = astNewBOP( AST_OP_ADD, accumval, r )
-			else
-				accumval = r
-			end if
-
-			'' Delete the BOP node, while 'l' and 'r' are re-used
-			astDelNode( n )
-
-			'' 'l' becomes the new top node
-			n = hConstDistMUL( l, accumval )
-		else
-			n->l = hConstDistMUL( l, accumval )
-			n->r = hConstDistMUL( r, accumval )
-		end if
-	end if
-
+	if( accumval <> NULL ) then n = astNewBOP( op, n, accumval )
 	return n
 end function
 
@@ -386,105 +257,63 @@ private function hOptConstDistMUL( byval n as ASTNODE ptr ) as ASTNODE ptr
 	'' can only work when walking the tree bottom-up.
 	''
 
-	'' 1. Check for a MUL BOP node with a CONST rhs (assuming astNewBOP()
-	''    swapped lhs/rhs if the CONST was on lhs, so only one thing has
-	''    to be checked here)
-	if( n->class = AST_NODECLASS_BOP ) then
-		if( astIsCONST( n->r ) ) then
-			'' Distributing across floating-point addition changes rounding.
-			if( (n->op.op = AST_OP_MUL) and _
-			    ((env.clopt.fpmode <> FB_FPMODE_PRECISE) or _
-			     (astGetDataClass( n ) <> FB_DATACLASS_FPOINT)) ) then
-				'' 2. Scan the lhs for ADD BOPs with CONST rhs (hConstDistMUL())
-				''  - Sums up the CONST summands of all such ADDs
-				''  - Removes these ADDs (possibly leaving in other non-const summands)
-				accumval = NULL
-				n->l = hConstDistMUL( n->l, accumval )
+	if( hCanRegroup( *n ) = FALSE ) then return n
+	if( n->op.op <> AST_OP_MUL ) then return n
+	if( astIsCONST( n->r ) = FALSE ) then return n
 
-				if( accumval ) then
-					'' 3. Multiplicate the sum with the MUL's CONST rhs
-					accumval = astNewBOP( AST_OP_MUL, accumval, astCloneTree( n->r ) )
-
-					'' 4. Use an ADD BOP to add the result on top
-					n = astNewBOP( AST_OP_ADD, n, accumval )
-				end if
-			end if
-		end if
+	accumval = NULL
+	n->l = hCollectTerms( n->l, accumval, AST_OP_ADD )
+	if( accumval <> NULL ) then
+		accumval = astNewBOP( AST_OP_MUL, accumval, astCloneTree( n->r ) )
+		n = astNewBOP( AST_OP_ADD, n, accumval )
 	end if
-
 	return n
 end function
 
-private sub hOptConstIdxMult( byval n as ASTNODE ptr )
-	dim as integer optimize = any
-	if( n = NULL ) then exit sub
-	dim as ASTNODE ptr l = n->l
-	if( l = NULL ) then exit sub
+'' x86 addresses have one index scaled by a power of two up to eight.
+'' A global leaves the base register free, so the same register can
+'' also supply an unscaled copy of the index (3x, 5x or 9x).
+private function hIsAddressScale( byval value as longint ) as boolean
+	const X86_MAX_SCALE = 8
+	if( (value < 1) orelse (value > X86_MAX_SCALE) ) then return FALSE
+	return (value and (value - 1)) = 0
+end function
 
-	''
-	'' If top of tree = idx * lgt, and lgt is in the 1..9 range,
-	'' then the length multiplier can be put into ASTNODE.idx.mult,
-	'' allowing the x86 ASM emitter to generate better code.
-	''
-	'' This only works if the multiplier is 1..9 and neither 6 nor 7,
-	'' see also hPrepOperand() and hGetIdxName().
-	''
+private function hCanScaleIndex( byref n as ASTNODE, byval scale as longint ) as boolean
+	if( n.idx.mult <> 1 ) then return FALSE
+	if( irGetOption( IR_OPT_ADDRCISC ) = FALSE ) then return FALSE
+	if( hIsAddressScale( scale ) ) then return TRUE
+	if( (scale <= 1) orelse (hIsAddressScale( scale - 1 ) = FALSE) ) then return FALSE
 
-	if( astIsBOP(l, AST_OP_MUL ) ) then
-		dim as ASTNODE ptr lr = l->r
-		if( (lr <> NULL) andalso astIsCONST( lr ) ) then
-			'' ASM backend?
-			if( irGetOption( IR_OPT_ADDRCISC ) ) then
-				const X86_LEA_MAX_MULTIPLIER = 9
-				'' Check whether the constant is in usable range
-				'' (just casting to 32bit could break if 64bit
-				'' values are given)
-				'' x86 LEA multiplication supports the scale factors 1, 2, 4 and 8.
-				dim as longint c = astConstGetInt( lr )
-				if( (c >= 1) andalso (c <= X86_LEA_MAX_MULTIPLIER) ) then
-					select case as const( cint(c) )
-					case 1, 2, 4, 8
-						'' The main multipliers supported by x86
-						optimize = TRUE
+	if( n.r = NULL ) then return FALSE
+	var s = astGetSymbol( n.r )
+	if( (s = NULL) orelse symbIsParamVar( s ) ) then return FALSE
+	return (symbIsLocal( s ) = FALSE) orelse symbIsStatic( s )
+end function
 
-					case 3, 5, 9
-						'' The x86 ASM backend additionally supports 3, 5, 9,
-						'' but only when accessing a global symbol, instead of one on stack.
-						optimize = FALSE
-						if( n->r <> NULL ) then
-							var s = astGetSymbol( n->r )
-							if( (s <> NULL) andalso (symbIsParamVar( s ) = FALSE) ) then
-								optimize = (symbIsLocal( s ) = FALSE) orelse symbIsStatic( s )
-							end if
-						end if
-
-					case else
-						optimize = FALSE
-					end select
-
-					if( optimize ) then
-						n->idx.mult = cint(c)
-
-						'' relink
-						n->l = l->l
-
-						'' del const node and the BOP itself
-						astDelNode( lr )
-						astDelNode( l )
-
-						l = n->l
-					end if
-				end if
+private sub hOptConstIdxMult( byref n as ASTNODE )
+	var index_expr = n.l
+	if( index_expr = NULL ) then exit sub
+	if( astIsBOP( index_expr, AST_OP_MUL ) ) then
+		var value = index_expr->l
+		var factor = index_expr->r
+		if( (value <> NULL) andalso (factor <> NULL) andalso astIsCONST( factor ) ) then
+			'' Check the full constant before narrowing it to the IR scale.
+			var scale = astConstGetInt( factor )
+			if( hCanScaleIndex( n, scale ) ) then
+				n.idx.mult = cint( scale )
+				n.l = value
+				astDelNode( factor )
+				astDelNode( index_expr )
+				index_expr = value
 			end if
 		end if
 	end if
 
-	'' convert to integer if needed
-	if( (typeGetClass( astGetDataType( l ) ) <> FB_DATACLASS_INTEGER) or _
-	    (typeGetSize( astGetDataType( l ) ) <> env.pointersize) ) then
-		n->l = astNewCONV( FB_DATATYPE_INTEGER, NULL, l )
+	if( (astGetDataClass( index_expr ) <> FB_DATACLASS_INTEGER) orelse _
+	    (typeGetSize( astGetDataType( index_expr ) ) <> env.pointersize) ) then
+		n.l = astNewCONV( FB_DATATYPE_INTEGER, NULL, index_expr )
 	end if
-
 end sub
 
 '' Constant folding is optional. Leave the original address expression in
@@ -507,6 +336,9 @@ function astIncOffset( byval n as ASTNODE ptr, byval ofs as longint ) as integer
 	select case as const n->class
 	case AST_NODECLASS_VAR
 		return hAddOffset( n->var_.ofs, ofs )
+
+	case AST_NODECLASS_OFFSET
+		return hAddOffset( n->ofs.ofs, ofs )
 
 	case AST_NODECLASS_IDX
 		return hAddOffset( n->idx.ofs, ofs )
@@ -604,62 +436,54 @@ private function hOptDerefAddr( byval n as ASTNODE ptr ) as ASTNODE ptr
 	return n
 end function
 
+'' Try the displacement without consuming the constant. On overflow
+'' the expression stays executable with the target's address width.
+private function hFoldDisplacement( byref n as ASTNODE, byref term as ASTNODE ) as boolean
+	if( astIsCONST( @term ) = FALSE ) then return FALSE
+	if( astGetDataClass( @term ) <> FB_DATACLASS_INTEGER ) then return FALSE
+	var delta = astConstGetInt( @term )
+	'' Match the target INTEGER conversion used by pointer indexing.
+	if( typeGetSize( FB_DATATYPE_INTEGER ) = typeGetSize( FB_DATATYPE_LONG ) ) then delta = clng( delta )
+
+	if( n.class = AST_NODECLASS_IDX ) then
+		var scale = n.idx.mult
+		if( scale <= 0 ) then return FALSE
+		if( (delta > AST_OFFSET_MAX \ scale) orelse (delta < AST_OFFSET_MIN \ scale) ) then return FALSE
+		delta *= scale
+	end if
+	return astIncOffset( @n, delta )
+end function
+
 private function hOptConstIDX( byval n as ASTNODE ptr ) as ASTNODE ptr
-	dim as ASTNODE ptr l = any, r = any, accumval = any
-	dim as longint c = any
+	if( n = NULL ) then return NULL
+	if( n->l <> NULL ) then n->l = hOptConstIDX( n->l )
+	if( n->r <> NULL ) then n->r = hOptConstIDX( n->r )
 
-	if( n = NULL ) then
-		return NULL
-	end if
+	if( (n->class <> AST_NODECLASS_IDX) andalso (n->class <> AST_NODECLASS_DEREF) ) then return n
+	if( n->l = NULL ) then return n
 
-	'' walk
-	l = n->l
-	if( l <> NULL ) then
-		n->l = hOptConstIDX( l )
-	end if
-
-	r = n->r
-	if( r <> NULL ) then
-		n->r = hOptConstIDX( r )
-	end if
-
-	'' opt must be done in this order: addsub accum and then idx * lgt
-	select case n->class
-	case AST_NODECLASS_IDX, AST_NODECLASS_DEREF
-		if( n->l ) then
-			accumval = NULL
-			n->l = hConstAccumADDSUB( n->l, accumval, 1 )
-
-			if( accumval ) then
-				c = astConstFlushToInt( accumval )
-				if( n->class = AST_NODECLASS_IDX ) then
-					n->idx.ofs += c * n->idx.mult
-				else
-					n->ptr.ofs += c
-				end if
-			end if
-
-			'' remove l node if it's a const and add it to parent's offset
-			if( astIsCONST( n->l ) ) then
-				c = astConstFlushToInt( n->l )
-				n->l = NULL
-				if( n->class = AST_NODECLASS_IDX ) then
-					n->idx.ofs += c * n->idx.mult
-				else
-					n->ptr.ofs += c
-				end if
-			else
-				'' indexing?
-				if( n->class = AST_NODECLASS_IDX ) then
-					hOptConstIdxMult( n )
-				'' deref..
-				else
-					n = hOptDerefAddr( n )
-				end if
-			end if
+	'' Collect offsets before extracting an x86 index multiplier.
+	dim as ASTNODE ptr accumval = NULL
+	n->l = hConstAccumADDSUB( n->l, accumval, 1 )
+	if( accumval <> NULL ) then
+		if( hFoldDisplacement( *n, *accumval ) = FALSE ) then
+			n->l = astNewBOP( AST_OP_ADD, n->l, accumval )
+			return n
 		end if
-	end select
+		astDelNode( accumval )
+	end if
 
+	if( n->l = NULL ) then return n
+	if( astIsCONST( n->l ) ) then
+		if( hFoldDisplacement( *n, *n->l ) ) then
+			astDelNode( n->l )
+			n->l = NULL
+		end if
+	elseif( n->class = AST_NODECLASS_IDX ) then
+		hOptConstIdxMult( *n )
+	else
+		n = hOptDerefAddr( n )
+	end if
 	return n
 end function
 
@@ -667,131 +491,40 @@ end function
 '' arithmetic association optimizations
 '':::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
-'':::::
-private function hOptAssocADD _
-	( _
-		byval n as ASTNODE ptr _
-	) as ASTNODE ptr
-
-	dim as ASTNODE ptr l = any, r = any, n_old = any
-	dim as integer op = any, rop = any
-
-	if( n = NULL ) then
-		return NULL
-	end if
-
-	'' convert a+(b+c) to a+b+c and a-(b-c) to a-b+c
-	if( n->class = AST_NODECLASS_BOP ) then
-		op = n->op.op
-		select case op
-		case AST_OP_ADD, AST_OP_SUB
-
-			'' don't mess with strings..
-			select case astGetDataType( n )
-			case FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_FIXSTR, _
-				 FB_DATATYPE_WCHAR
-
-			case else
-				'' In precise mode, retain the parsed grouping of floating-point
-				'' additions and subtractions. Reassociation can change rounding.
-				if( (env.clopt.fpmode <> FB_FPMODE_PRECISE) or _
-				    (astGetDataClass( n ) <> FB_DATACLASS_FPOINT) ) then
-					r = n->r
-					if( r->class = AST_NODECLASS_BOP ) then
-						rop = r->op.op
-						select case rop
-						case AST_OP_ADD, AST_OP_SUB
-							if( op = AST_OP_SUB ) then
-								if( rop = AST_OP_SUB ) then
-									op = AST_OP_ADD
-								else
-									rop = AST_OP_SUB
-								end if
-							else
-								if( rop = AST_OP_SUB ) then
-									op = AST_OP_SUB
-									rop = AST_OP_ADD
-								end if
-							end if
-
-							n_old = n
-
-							'' n = (( n->l, r->l ), r->r)
-							n = astNewBOP( op, _
-									   astNewBOP( rop, n->l, r->l ), _
-								   r->r )
-
-							astDelNode( r )
-							astDelNode( n_old )
-						end select
-					end if
-				end if
-			end select
-
-		end select
-	end if
-
-	'' walk
-	l = n->l
-	if( l <> NULL ) then
-		n->l = hOptAssocADD( l )
-	end if
-
-	r = n->r
-	if( r <> NULL ) then
-		n->r = hOptAssocADD( r )
-	end if
-
-	return n
-
+private function hMatchesGroup( byref n as ASTNODE, byval op as integer ) as boolean
+	if( hCanRegroup( n ) = FALSE ) then return FALSE
+	if( n.op.op = op ) then return TRUE
+	return (op = AST_OP_ADD) andalso (n.op.op = AST_OP_SUB)
 end function
 
-'':::::
-private function hOptAssocMUL _
-	( _
-		byval n as ASTNODE ptr _
-	) as ASTNODE ptr
+private function hOptAssoc( byval n as ASTNODE ptr, byval op as integer ) as ASTNODE ptr
+	if( n = NULL ) then return NULL
 
-	dim as ASTNODE ptr l = any, r = any, n_old = any
-
-	if( n = NULL ) then
-		return NULL
-	end if
-
-	'' convert a*(b*c) to a*b*c
-	if( astIsBOP( n, AST_OP_MUL ) ) then
-		'' Keep source grouping for floating point arithmetic in precise mode.
-		if( (env.clopt.fpmode <> FB_FPMODE_PRECISE) or _
-		    (astGetDataClass( n ) <> FB_DATACLASS_FPOINT) ) then
-			r = n->r
-			if( astIsBOP( r, AST_OP_MUL ) ) then
-				n_old = n
-
-				'' n = (( n->l, r->l ), r->r)
-				n = astNewBOP( AST_OP_MUL, _
-				               astNewBOP( AST_OP_MUL, n->l, r->l ), _
-				               r->r )
-
-				astDelNode( r )
-				astDelNode( n_old )
+	'' Reassociate a + (b - c) as (a + b) - c, or a * (b * c)
+	'' as (a * b) * c. Only subtraction reverses the last sign.
+	if( hMatchesGroup( *n, op ) ) then
+		var r = n->r
+		if( (r <> NULL) andalso hMatchesGroup( *r, op ) ) then
+			var lastop = r->op.op
+			if( n->op.op = AST_OP_SUB ) then
+				lastop = iif( lastop = AST_OP_ADD, AST_OP_SUB, AST_OP_ADD )
 			end if
+
+			'' All three operands are reused, in source order.
+			var first = astNewBOP( n->op.op, n->l, r->l )
+			var result = astNewBOP( lastop, first, r->r )
+			astDelNode( r )
+			astDelNode( n )
+			n = result
+			if( n = NULL ) then return NULL
 		end if
 	end if
 
-	'' walk
-	l = n->l
-	if( l <> NULL ) then
-		n->l = hOptAssocMUL( l )
-	end if
-
-	r = n->r
-	if( r <> NULL ) then
-		n->r = hOptAssocMUL( r )
-	end if
-
+	if( n->l <> NULL ) then n->l = hOptAssoc( n->l, op )
+	if( n->r <> NULL ) then n->r = hOptAssoc( n->r, op )
 	return n
-
 end function
+
 
 '':::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 '' other optimizations
@@ -960,221 +693,106 @@ private function hOptToShift( byval n as ASTNODE ptr ) as ASTNODE ptr
 	return n
 end function
 
-private function hTryRemoveCAST( byval n as ASTNODE ptr, byval dtype as FB_DATATYPE ) as ASTNODE ptr
-	dim as ASTNODE ptr l = any
+'' The 64-bit assembler can use a shorter instruction when all values
+'' needed by the operation fit in a LONG or ULONG. Inspect only integer
+'' extensions. A conversion from a float or a pointer has other semantics.
+private function hDwordInput( byval operand as ASTNODE ptr ) as ASTNODE ptr
+	if( operand = NULL ) then return NULL
+	select case astGetDataType( operand )
+	case FB_DATATYPE_LONG, FB_DATATYPE_ULONG
+		return operand
+	case FB_DATATYPE_INTEGER, FB_DATATYPE_UINT, FB_DATATYPE_LONGINT, FB_DATATYPE_ULONGINT
+		if( operand->class <> AST_NODECLASS_CONV ) then return NULL
+		operand = operand->l
+		if( operand = NULL ) then return NULL
+	case else
+		return NULL
+	end select
+	select case astGetDataType( operand )
+	case FB_DATATYPE_BYTE, FB_DATATYPE_UBYTE, FB_DATATYPE_SHORT, FB_DATATYPE_USHORT, _
+	     FB_DATATYPE_LONG, FB_DATATYPE_ULONG
+		return operand
+	end select
+	return NULL
+end function
 
+private function hDwordType( byref value as ASTNODE ) as FB_DATATYPE
+	return iif( typeIsSigned( astGetDataType( @value ) ), FB_DATATYPE_LONG, FB_DATATYPE_ULONG )
+end function
+
+private sub hUseDwordInput( byref operand as ASTNODE ptr, byval dtype as FB_DATATYPE )
+	'' hDwordInput validated the source below the widening conversion.
+	'' A smaller source still needs its sign or zero extension.
+	if( astGetDataType( operand ) = dtype ) then exit sub
+	if( astGetDataType( operand->l ) = dtype ) then
+		var castnode = operand
+		operand = operand->l
+		astDelNode( castnode )
+	else
+		operand->dtype = typeJoin( operand->dtype, dtype )
+	end if
+end sub
+
+private function hOptBOP32( byval n as ASTNODE ptr ) as ASTNODE ptr
 	if( n = NULL ) then return NULL
+	if( irGetOption( IR_OPT_32BITBOPS ) = FALSE ) then return n
 
-	'' convert 'clng(a<long>)' -> 'a'
-	'' convert 'cint(a<long>)' -> 'a'
-	'' convert 'cint(a<any>)' -> 'clng(a)'
+	if( n->l <> NULL ) then n->l = hOptBOP32( n->l )
+	if( n->r <> NULL ) then n->r = hOptBOP32( n->r )
 
-	''   [cint()]    n
-	''     /
-	''  operand      l
+	'' Only a truncating integer conversion lets SHL discard high bits.
+	'' The shift count itself is masked to the operand width on x86.
+	'' A count of 32 wraps to zero on a 32-bit instruction.
+	if( n->class = AST_NODECLASS_CONV ) then
+		select case astGetDataType( n )
+		case FB_DATATYPE_LONG, FB_DATATYPE_ULONG
+			var shift = n->l
+			if( (shift = NULL) orelse (astIsBOP( shift, AST_OP_SHL ) = FALSE) ) then return n
+			if( typeGetSize( astGetDataType( shift ) ) <= typeGetSize( FB_DATATYPE_LONG ) ) then return n
+			var amount = shift->r
+			if( (amount = NULL) orelse (astIsCONST( amount ) = FALSE) ) then return n
+			if( (astConstGetInt( amount ) < 0) orelse _
+			    (astConstGetInt( amount ) >= typeGetBits( FB_DATATYPE_LONG )) ) then return n
 
-	'' only if there is a conversion
-	if( n->class <> AST_NODECLASS_CONV ) then
-		return n
-	end if
-
-	'' only if conversion is [U]LONG or larger
-	select case astGetDataType( n )
-	case FB_DATATYPE_INTEGER, FB_DATATYPE_UINT
-		exit select
-	case FB_DATATYPE_LONG, FB_DATATYPE_ULONG
-		exit select
-	case else
-		return n
-	end select
-
-	l = n->l
-	if( l = NULL ) then return n
-
-	'' if operand is already [U]LONG, just remove the CONV node
-	select case astGetDataType( l )
-	case FB_DATATYPE_LONG, FB_DATATYPE_ULONG
-		astDelNode( n )
-		return l
-	end select
-
-	'' operand is something else .. keep the conversion but change to [U]LONG
-	n->dtype = typeJoin( n->dtype, dtype )
-
-	return n
-end function
-
-private function hGetOperandAs32bit( byval n as ASTNODE ptr ) as FB_DATATYPE
-
-	if( n = NULL ) then
-		return FB_DATATYPE_VOID
-	end if
-
-	'' only integers, don't allow floats
-	if( astGetDataClass( n ) <> FB_DATACLASS_INTEGER ) then
-		return FB_DATATYPE_VOID
-	end if
-
-	'' already 32-bit?
-	if( typeGetSize( astGetDataType(n) ) = 4 ) then
-		return iif( typeIsSigned( astGetDataType(n) ), _
-		            FB_DATATYPE_LONG, FB_DATATYPE_ULONG )
-	end if
-
-	'' otherwise only if a conversion already exists
-	if( n->class <> AST_NODECLASS_CONV ) then
-		return FB_DATATYPE_VOID
-	end if
-
-	'' only if conversion from another integer type
-	if( astGetDataClass( n->l ) <> FB_DATACLASS_INTEGER ) then
-		return FB_DATATYPE_VOID
-	end if
-
-	'' only if conversion from a 32-bit or smaller integer
-	if( typeGetSize( astGetDataType( n->l ) ) > 4 ) then
-		return FB_DATATYPE_VOID
-	end if
-
-	'' return sign based on conversion operand
-	return iif( typeIsSigned( astGetDataType(n->l) ), _
-	            FB_DATATYPE_LONG, FB_DATATYPE_ULONG )
-end function
-
-private function hOptBOP32 _
-	( _
-		byval n as ASTNODE ptr _
-	) as ASTNODE ptr
-
-	dim as ASTNODE ptr l = any
-	dim as FB_DATATYPE ldtype = any, rdtype = any
-	dim as integer op = any
-
-	if( n = NULL ) then
-		return n
-	end if
-
-	'' This rewrite is only enabled by backends that have verified the
-	'' narrower SHL, MOD, and INTDIV forms used below.
-	if( irGetOption( IR_OPT_32BITBOPS ) = FALSE ) then
-		return n
-	end if
-
-	'' walk
-	if( n->l <> NULL ) then
-		n->l = hOptBOP32( n->l )
-	end if
-
-	if( n->r <> NULL ) then
-		n->r = hOptBOP32( n->r )
-	end if
-
-	'' only integers
-	if( astGetDataClass( n ) <> FB_DATACLASS_INTEGER ) then
-		return n
-	end if
-
-	select case n->class
-	case AST_NODECLASS_BOP
-		'' check for both operands <= 32-bit and
-		'' convert 'cint(a<long>) BOP cint(b<long>)'
-		''      to 'cint(a<long> BOP32 b<long>)'
-		''
-		''           BOP                n = l = BOP
-		''        /     \
-		''   [cint()]    [cint()]       l->l, l->r
-		''     /         /
-		''  operand     operand
-
-		l = n
-
-	case AST_NODECLASS_CONV
-		'' check for both operands <= 32-bit and result <= 32-bit
-		'' convert 'clng( cint(a<long>) BOP cint(b<long>) )'
-		''      to 'a<long> BOP32 b<long>'
-		''
-		''            [clng()]          n
-		''             /
-		''           BOP                l = BOP
-		''        /     \
-		''   [cint()]    [cint()]       l->l, l->r
-		''     /         /
-		''  operand     operand
-
-		l = n->l
-
-	case else
-		return n
-	end select
-
-	op = l->op.op
-
-	select case op
-	case AST_OP_SHL
-		select case n->class
-		case AST_NODECLASS_CONV
-			'' can't optimize if result of CONV is larger than 32bit
-			if( typeGetSize( astGetDataType( n ) ) > 4 ) then
-				return n
-			end if
-		case else
-			return n
+			var value = hDwordInput( shift->l )
+			if( value = NULL ) then return n
+			var dtype = hDwordType( *value )
+			if( dtype <> astGetDataType( n ) ) then return n
+			hUseDwordInput( shift->l, dtype )
+			shift->dtype = typeJoin( shift->dtype, dtype )
+			astDelNode( n )
+			return shift
 		end select
-	case AST_OP_MOD, AST_OP_INTDIV
-		exit select
+		return n
+	end if
+
+	if( n->class <> AST_NODECLASS_BOP ) then return n
+	if( (n->op.op <> AST_OP_INTDIV) andalso (n->op.op <> AST_OP_MOD) ) then return n
+	var result_type = astGetDataType( n )
+	select case result_type
+	case FB_DATATYPE_INTEGER, FB_DATATYPE_UINT, FB_DATATYPE_LONGINT, FB_DATATYPE_ULONGINT
+		if( typeGetSize( result_type ) <= typeGetSize( FB_DATATYPE_LONG ) ) then return n
 	case else
 		return n
 	end select
 
-	'' BOP must not yet be optimized
-	if( typeGetSize( astGetDataType( l ) ) <= 4 ) then
-		return n
-	end if
+	var dividend = hDwordInput( n->l )
+	var divisor = hDwordInput( n->r )
+	if( (dividend = NULL) orelse (divisor = NULL) ) then return n
+	var dtype = hDwordType( *dividend )
+	if( dtype <> hDwordType( *divisor ) ) then return n
 
-	'' left side of BOP must be 32 bit or be allowed to be 32 bit
-	ldtype = hGetOperandAs32bit( l->l )
-	if( ldtype = FB_DATATYPE_VOID ) then
-		return n
-	end if
+	'' Extending a negative LONG to UINTEGER changes the quotient and
+	'' remainder. Do not infer the operation's signedness from the input.
+	if( typeIsSigned( dtype ) <> typeIsSigned( result_type ) ) then return n
+	'' IDIV traps on LONG_MIN / -1, even if only the remainder is used.
+	'' Leave a full-width signed dividend to the backend's guarded path.
+	if( typeIsSigned( dtype ) andalso (astGetDataType( dividend ) = FB_DATATYPE_LONG) ) then return n
 
-	'' right side of BOP must be 32 bit or be allowed to be 32 bit
-	rdtype = hGetOperandAs32bit( l->r )
-	if( rdtype = FB_DATATYPE_VOID ) then
-		return n
-	end if
-
-	'' only if ldtype and rdtype are same signed
-	if( typeIsSigned( ldtype ) <> typeIsSigned( rdtype ) ) then
-		return n
-	end if
-
-	select case n->class
-	case AST_NODECLASS_CONV
-		'' change BOP to return [U]LONG
-		if( typeGetSize( astGetDataType( n ) ) <= 4 ) then
-			l->dtype = typeJoin( l->dtype, ldtype )
-		end if
-
-		'' Remove top CONV node
-		astDelNode( n )
-		n = l
-
-	case AST_NODECLASS_BOP
-		'' change BOP to return [U]LONG
-		if( typeGetSize( astGetDataType( n ) ) >= 4 ) then
-			l->dtype = typeJoin( l->dtype, ldtype )
-		end if
-
-		'' Add top CONV node
-		n = astNewCONV( iif( typeIsSigned( astGetDataType( n ) ) , _
-		                FB_DATATYPE_INTEGER, FB_DATATYPE_UINT), NULL, n )
-	end select
-
-	'' Remove CONV to [U]LONG
-	l->l = hTryRemoveCAST( l->l, ldtype )
-	l->r = hTryRemoveCAST( l->r, rdtype )
-
-	return n
+	hUseDwordInput( n->l, dtype )
+	hUseDwordInput( n->r, dtype )
+	n->dtype = typeJoin( n->dtype, dtype )
+	return astNewCONV( result_type, NULL, n )
 end function
 
 ''::::
@@ -2098,15 +1716,15 @@ function astOptimizeTree( byval n as ASTNODE ptr ) as ASTNODE ptr
 
 	astBeginHideWarnings( )
 
-	n = hOptAssocADD( n )
+	n = hOptAssoc( n, AST_OP_ADD )
 
-	n = hOptAssocMUL( n )
+	n = hOptAssoc( n, AST_OP_MUL )
 
 	n = hOptConstDistMUL( n )
 
-	n = hOptConstAccum1( n )
+	n = hOptConstAccum( n, TRUE )
 
-	n = hOptConstAccum2( n )
+	n = hOptConstAccum( n, FALSE )
 
 	hOptConstRemNeg( n )
 

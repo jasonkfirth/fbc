@@ -36,9 +36,7 @@ declare sub fbSemanticModelSetPendingScopeExitSource _
 	)
 
 declare sub parserSelectStmtInit ( )
-declare sub parserSelectStmtEnd ( )
 declare sub parserSelConstStmtInit ( )
-declare sub parserSelConstStmtEnd ( )
 declare sub cCompoundEnd( )
 declare sub fbSemanticModelAcceptProcedureExit( byval target as FBSYMBOL ptr )
 
@@ -54,11 +52,6 @@ end sub
 sub parserCompoundStmtInit( )
 	parserSelectStmtInit( )
 	parserSelConstStmtInit( )
-end sub
-
-sub parserCompoundStmtEnd( )
-	parserSelConstStmtEnd( )
-	parserSelectStmtEnd( )
 end sub
 
 #macro CHECK_CODEMASK( for_tk, until_tk )

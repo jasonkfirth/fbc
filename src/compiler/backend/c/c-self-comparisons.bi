@@ -23,8 +23,9 @@ private function hCSelfAddress(byval n as ASTNODE ptr) as integer
 		'' ADDROF cancels this dereference. Only its pointer computation is
 		'' evaluated; the addressed memory is not read by the comparison.
 		return hCSelfRepeatable(n->l)
+	case else
+		return FALSE
 	end select
-	return FALSE
 end function
 
 private function hCSelfRepeatable(byval n as ASTNODE ptr) as integer
@@ -61,9 +62,12 @@ private function hCSelfRepeatable(byval n as ASTNODE ptr) as integer
 		case AST_OP_ADD, AST_OP_SUB, AST_OP_MUL, AST_OP_AND, AST_OP_OR, _
 		     AST_OP_XOR, AST_OP_SHL, AST_OP_SHR
 			return hCSelfRepeatable(n->l) andalso hCSelfRepeatable(n->r)
+		case else
+			return FALSE
 		end select
+	case else
+		return FALSE
 	end select
-	return FALSE
 end function
 
 private function hCSelfTruth(byval n as ASTNODE ptr, byref truth as integer) as integer

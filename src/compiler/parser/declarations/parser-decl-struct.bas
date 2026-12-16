@@ -68,28 +68,22 @@ declare sub fbSemanticModelExportImplicitCall _
 		byref source as LEX_LOCATION _
 	)
 
-declare sub hTypeBody( byval s as FBSYMBOL ptr )
+declare sub hTypeBody( byref s as FBSYMBOL )
 declare sub fbSemanticModelAggregateBodyBegin(byval parent as FBSYMBOL ptr)
 declare sub fbSemanticModelAggregateBodyEnd(byval parent as FBSYMBOL ptr, byval count as integer)
 declare sub fbSemanticModelAggregateAccess(byval parent as FBSYMBOL ptr, byval ordinal as integer, byval attrib as FB_SYMBATTRIB)
 
-declare sub hPatchByvalParamsToSelf _
-	( _
-		byval parent as FBSYMBOL ptr _
-	)
+declare sub hPatchByvalParamsToSelf( byref parent as FBSYMBOL )
 
-declare sub hPatchByvalResultToSelf _
-	( _
-		byval parent as FBSYMBOL ptr _
-	)
+declare sub hPatchByvalResultToSelf( byref parent as FBSYMBOL )
 
-private sub hBeginNesting( byval parent as FBSYMBOL ptr )
-	if( symbGetIsUnique( parent ) = FALSE ) then
+private sub hBeginNesting( byref parent as FBSYMBOL )
+	if( symbGetIsUnique( @parent ) = FALSE ) then
 		'' must be unique
-		symbSetIsUnique( parent )
+		symbSetIsUnique( @parent )
 
 		'' start nesting
-		symbNestBegin( parent, FALSE )
+		symbNestBegin( @parent, FALSE )
 	end if
 end sub
 
@@ -106,7 +100,7 @@ end sub
 ''
 private sub hTypeProtoDecl _
 	( _
-		byval parent as FBSYMBOL ptr, _
+		byref parent as FBSYMBOL, _
 		byval attrib as FB_SYMBATTRIB _
 	)
 
@@ -114,7 +108,7 @@ private sub hTypeProtoDecl _
 	dim as FB_PROCATTRIB pattrib = FB_PROCATTRIB_NONE
 
 	'' anon?
-	if( symbGetUDTIsAnon( parent ) ) then
+	if( symbGetUDTIsAnon( @parent ) ) then
 		errReport( FB_ERRMSG_METHODINANONUDT )
 		'' error recovery: skip stmt
 		hSkipStmt( )
@@ -131,7 +125,7 @@ private sub hTypeProtoDecl _
 	'' DECLARE
 	lexSkipToken( LEXCHECK_POST_SUFFIX )
 
-	cMethodAttributes( parent, attrib, pattrib )
+	cMethodAttributes( @parent, attrib, pattrib )
 
 	tk = lexGetToken( )
 	select case( tk )
@@ -148,9 +142,8 @@ private sub hTypeProtoDecl _
 	end select
 
 	select case( tk )
-	case FB_TK_SUB, FB_TK_FUNCTION, _
-	     FB_TK_CONSTRUCTOR, FB_TK_DESTRUCTOR, _
-	     FB_TK_OPERATOR, FB_TK_PROPERTY
+	#assert (FB_TK_PROPERTY - FB_TK_SUB) = 5
+	case FB_TK_SUB to FB_TK_PROPERTY
 
 		dim as LEX_LOCATION declaration_start = lexGetCurrentLocation( )
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
@@ -168,13 +161,13 @@ end sub
 '' TypeEnumDecl  =  ENUM|CONST ...
 private sub hTypeEnumDecl _
 	( _
-		byval parent as FBSYMBOL ptr, _
+		byref parent as FBSYMBOL, _
 		byval tk as integer, _
-		byval attrib as integer _
+		byval attrib as FB_SYMBATTRIB _
 	)
 
 	'' anon?
-	if( symbGetUDTIsAnon( parent ) ) then
+	if( symbGetUDTIsAnon( @parent ) ) then
 		errReport( FB_ERRMSG_CONSTINANONUDT )
 		'' error recovery: skip stmt
 		hSkipStmt( )
@@ -191,13 +184,14 @@ private sub hTypeEnumDecl _
 
 end sub
 
-private sub hSetFieldInitree( byval sym as FBSYMBOL ptr, byval initree as ASTNODE ptr )
+private sub hSetFieldInitree( byref sym as FBSYMBOL, byval initree as ASTNODE ptr )
 	if( initree ) then
 		'' Disallow references to local vars, except for temp vars/descriptors
 		if( astTypeIniUsesLocals( initree, FB_SYMBATTRIB_TEMP or FB_SYMBATTRIB_DESCRIPTOR ) ) then
 			errReport( FB_ERRMSG_INVALIDREFERENCETOLOCAL, TRUE )
 			'' error recovery
-			astDelTree( initree )
+			astForgetBitfields( initree )
+			astTypeIniDelete( initree )
 			initree = NULL
 		end if
 	end if
@@ -210,66 +204,79 @@ private sub hSetFieldInitree( byval sym as FBSYMBOL ptr, byval initree as ASTNOD
 	astForgetBitfields( initree )
 
 	if( initree ) then
-		symbSetTypeIniTree( sym, initree )
+		symbSetTypeIniTree( @sym, initree )
 	end if
+end sub
+
+private sub hDiscardFieldBounds( byval bounds as ASTNODE ptr )
+	'' A rejected field never transfers its bound expressions to a
+	'' constructor. Balance the bitfield count before deleting the scope.
+	if( bounds = NULL ) then exit sub
+	astForgetBitfields( bounds )
+	astTypeIniDelete( bounds )
 end sub
 
 private sub hFieldInit _
 	( _
-		byval parent as FBSYMBOL ptr, _
-		byval sym as FBSYMBOL ptr, _
+		byref sym as FBSYMBOL, _
 		byval boundstypeini as ASTNODE ptr, _
 		byref semantic_site as LEX_LOCATION _
 	)
 
-	dim as FBSYMBOL ptr defctor = any, subtype = any
+	'' Anonymous members can share a symbol table with the enclosing
+	'' type. Use the field's own parent for nesting and initialization.
+	var parent = sym.parent
+	if( (parent = NULL) orelse (symbIsStruct( parent ) = FALSE) ) then
+		hDiscardFieldBounds( boundstypeini )
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
-	'' '=' | '=>' ?
+	dim as FBSYMBOL ptr subtype = NULL, dtor = NULL
+	if( symbGetType( @sym ) = FB_DATATYPE_STRUCT ) then
+		subtype = symbGetSubtype( @sym )
+		if( subtype = NULL ) then
+			hDiscardFieldBounds( boundstypeini )
+			if( errGetCount( ) = 0 ) then errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			exit sub
+		end if
+		'' Destruction is implicit even when initialization is explicit.
+		dtor = symbGetCompDtor1( subtype )
+		if( dtor <> NULL ) then
+			fbSemanticModelExportImplicitCall(@sym, dtor, "destructor-call", semantic_site)
+		end if
+	end if
+
 	if( hIsAssignToken( lexGetToken( ) ) = FALSE ) then
-		'' No initializer
-
-		'' Check ctors/dtors
-		if( sym ) then
-			if( symbGetType( sym ) = FB_DATATYPE_STRUCT ) then
-				subtype = symbGetSubtype( sym )
-
-				'' Does it have any constructors? (Then we must call one to initialize this field)
-				if( symbGetCompCtorHead( subtype ) ) then
-					'' Does it have a default constructor?
-					defctor = symbGetCompDefCtor( subtype )
-					if( defctor ) then
-						'' Check visibility of the default constructor
-						if( symbCheckAccess( defctor ) = FALSE ) then
-							errReport( FB_ERRMSG_NOACCESSTODEFAULTCTOR )
-						end if
-						fbSemanticModelExportImplicitCall(sym, defctor, _
-							"default-constructor", semantic_site)
-					else
-						'' It has constructors, but no default one -- we cannot initialize it
-						errReport( FB_ERRMSG_NODEFAULTCTORDEFINED )
-					end if
+		if( (subtype <> NULL) andalso (symbGetCompCtorHead( subtype ) <> NULL) ) then
+			var defctor = symbGetCompDefCtor( subtype )
+			if( defctor <> NULL ) then
+				if( symbCheckAccess( defctor ) = FALSE ) then
+					errReport( FB_ERRMSG_NOACCESSTODEFAULTCTOR )
 				end if
-
-				'' Does it have a destructor?
-				defctor = symbGetCompDtor1( subtype )
-				if( defctor ) then
-					'' Check visibility of the default constructor
-					if( symbCheckAccess( defctor ) = FALSE ) then
-						errReport( FB_ERRMSG_NOACCESSTODTOR )
-					end if
-				end if
+				fbSemanticModelExportImplicitCall(@sym, defctor, _
+					"default-constructor", semantic_site)
+			else
+				errReport( FB_ERRMSG_NODEFAULTCTORDEFINED )
 			end if
+		end if
+		if( (dtor <> NULL) andalso (symbCheckAccess( dtor ) = FALSE) ) then
+			errReport( FB_ERRMSG_NOACCESSTODTOR )
 		end if
 
 		if( boundstypeini ) then
 			symbSetUDTHasInitedField( parent )
-			hBeginNesting( parent )
+			hBeginNesting( *parent )
 			hSetFieldInitree( sym, boundstypeini )
 		end if
-		fbSemanticModelScalarStringDeclaration(sym, NULL, 0, semantic_site)
+		fbSemanticModelScalarStringDeclaration(@sym, NULL, 0, semantic_site)
 
 		exit sub
 	end if
+
+	'' Explicit initialization cannot consume a dynamic field's REDIM
+	'' bounds. Release their private scope even if parsing stops here.
+	hDiscardFieldBounds( boundstypeini )
 
 	if( fbLangOptIsSet( FB_LANG_OPT_INITIALIZER ) = FALSE ) then
 		errReportNotAllowed( FB_LANG_OPT_INITIALIZER )
@@ -278,24 +285,16 @@ private sub hFieldInit _
 		exit sub
 	end if
 
-	if( sym <> NULL ) then
-		'' union or anon?
-		if( symbGetUDTIsUnionOrAnon( parent ) ) then
-			errReport( FB_ERRMSG_CTORINUNION )
-			'' error recovery: skip
-			hSkipUntil( FB_TK_EOL )
-			exit sub
-		end if
+	'' union or anon?
+	if( symbGetUDTIsUnionOrAnon( parent ) ) then
+		errReport( FB_ERRMSG_CTORINUNION )
+		'' error recovery: skip
+		hSkipUntil( FB_TK_EOL )
+		exit sub
 	end if
 
 	'' '=' | '=>'
 	lexSkipToken( )
-
-	if( sym = NULL ) then
-		'' error recovery: skip stmt
-		hSkipStmt( )
-		exit sub
-	end if
 
 	'' Field initializers are only used in constructors (replacing the
 	'' implicit default initialization), so we make sure to add a default
@@ -305,23 +304,23 @@ private sub hFieldInit _
 	'' ANY?
 	if( lexGetToken( ) = FB_TK_ANY ) then
 		'' don't allow var-len strings
-		if( typeIsDynamicString( symbGetType( sym ) ) ) then
+		if( typeIsDynamicString( symbGetType( @sym ) ) ) then
 			errReport( FB_ERRMSG_INVALIDDATATYPES )
 		else
-			symbSetDontInit( sym )
+			symbSetDontInit( @sym )
 		end if
 
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
 		exit sub
 	end if
 
-	hBeginNesting( parent )
+	hBeginNesting( *parent )
 	dim as integer semantic_memory_context = _
-		fbSemanticModelBeginSourceMemoryContext(sym, "field-initializer")
-	dim as ASTNODE ptr initree = cInitializer( sym, FB_INIOPT_ISINI, _
+		fbSemanticModelBeginSourceMemoryContext(@sym, "field-initializer")
+	dim as ASTNODE ptr initree = cInitializer( @sym, FB_INIOPT_ISINI, _
 		FB_DATATYPE_INVALID, NULL, @semantic_site )
 	fbSemanticModelEndSourceMemoryContext(semantic_memory_context)
-	fbSemanticModelScalarStringDeclaration(sym, initree, 0, semantic_site)
+	fbSemanticModelScalarStringDeclaration(@sym, initree, 0, semantic_site)
 	hSetFieldInitree( sym, initree )
 end sub
 
@@ -355,7 +354,7 @@ end sub
 private sub hArrayOrBitfield _
 	( _
 		byval token as integer, _
-		byref attrib as integer, _
+		byref attrib as FB_SYMBATTRIB, _
 		byref bits as integer, _
 		byref dims as integer, _
 		dTB() as FBARRAYDIM, _
@@ -435,7 +434,7 @@ private sub hArrayOrBitfield _
 		astTypeIniEnd( boundstypeini, TRUE )
 
 		if( (not have_bounds) or ((attrib and FB_SYMBATTRIB_DYNAMIC) = 0) ) then
-			astDelTree( boundstypeini )
+			astTypeIniDelete( boundstypeini )
 			boundstypeini = NULL
 		end if
 
@@ -470,9 +469,9 @@ private sub hArrayOrBitfield _
 
 end sub
 
-private function hAddAndInitField _
+private sub hAddAndInitField _
 	( _
-		byval parent as FBSYMBOL ptr, _
+		byref parent as FBSYMBOL, _
 		byval id as zstring ptr, _
 		byval dims as integer, _
 		dTB() as FBARRAYDIM, _
@@ -486,14 +485,12 @@ private function hAddAndInitField _
 		byval semantic_group as longint = 0, _
 		byval semantic_ordinal as integer = 0, _
 		byval semantic_type_alias as FBSYMBOL ptr _
-	) as integer
+	)
 
-	dim as FBSYMBOL ptr sym = any, dtor = any
+	dim as FBSYMBOL ptr sym = any
 	dim as integer typealign = 0
 
 	fbSemanticModelTypeShapeArray(dims)
-
-	function = FALSE
 
 	'' array?
 	if( dims > 0 ) then
@@ -508,7 +505,7 @@ private function hAddAndInitField _
 	end if
 
 	if( bits > 0 ) then
-		if( symbCheckBitField( parent, dtype, lgt, bits ) = FALSE ) then
+		if( symbCheckBitField( @parent, dtype, lgt, bits ) = FALSE ) then
 			errReport( FB_ERRMSG_INVALIDBITFIELD, TRUE )
 			'' error recovery: no bits
 			bits = 0
@@ -517,7 +514,7 @@ private function hAddAndInitField _
 
 	'' ref to self?
 	if( dtype = FB_DATATYPE_STRUCT ) then
-		if( subtype = parent ) then
+		if( subtype = @parent ) then
 			errReport( FB_ERRMSG_RECURSIVEUDT )
 			'' error recovery: fake type
 			dtype = fbSemanticModelRecoveryType( _
@@ -532,42 +529,36 @@ private function hAddAndInitField _
 	    typeGetPtrCnt(semantic_type_alias->typ) = typeGetPtrCnt(dtype) ) then _
 		typealign = semantic_type_alias->typealign
 	sym = symbAddField( _
-		parent, id, dims, dTB(), dtype, subtype, lgt, bits, attrib, typealign)
+		@parent, id, dims, dTB(), dtype, subtype, lgt, bits, attrib, typealign)
 	if( sym = NULL ) then
 		errReportEx( FB_ERRMSG_DUPDEFINITION, id )
-		exit function
+		hDiscardFieldBounds( boundstypeini )
+		exit sub
 	end if
 	fbSemanticModelExportBinding(sym, semantic_site, TRUE)
 	fbSemanticModelTypeAliasDeclaration(sym, semantic_type_alias)
 	fbSemanticModelMemberDeclarationSpelling(sym, id, semantic_site)
-	fbSemanticModelNativeListInput(semantic_group, parent, semantic_ordinal, sym, "as", TRUE, semantic_site)
-	if( symbGetType(sym) = FB_DATATYPE_STRUCT ) then
-		dtor = symbGetCompDtor1(symbGetSubtype(sym))
-		if( dtor <> NULL ) then
-			fbSemanticModelExportImplicitCall(sym, dtor, "destructor-call", semantic_site)
-		end if
-	end if
-
+	fbSemanticModelNativeListInput(semantic_group, @parent, semantic_ordinal, sym, "as", TRUE, semantic_site)
 	if( attrib and FB_SYMBATTRIB_DYNAMIC ) then
 		hComplainAboutConstDynamicArray( sym )
 	end if
 
 	'' Initializer?
-	hFieldInit( parent, sym, boundstypeini, semantic_site )
+	hFieldInit( *sym, boundstypeini, semantic_site )
 
-	function = TRUE
-end function
+end sub
 
 private function hFieldId _
 	( _
-		byval parent as FBSYMBOL ptr, _
+		byref parent as FBSYMBOL, _
 		byref semantic_site as LEX_LOCATION _
 	) as zstring ptr
 	static as zstring * FB_MAXNAMELEN+1 id
 
 	'' allow keywords as field names
 	select case( lexGetClass( ) )
-	case FB_TKCLASS_IDENTIFIER, FB_TKCLASS_KEYWORD, FB_TKCLASS_QUIRKWD
+	#assert (FB_TKCLASS_QUIRKWD - FB_TKCLASS_IDENTIFIER) = 2
+	case FB_TKCLASS_IDENTIFIER to FB_TKCLASS_QUIRKWD
 		semantic_site = lexGetCurrentLocation( )
 		'' Disallow type suffixes on fields
 		if( lexGetType( ) <> FB_DATATYPE_INVALID ) then
@@ -581,10 +572,10 @@ private function hFieldId _
 
 		'' but don't allow keywords if it's an object (because the implicit inst. ptr)
 		if( lexGetClass( ) = FB_TKCLASS_KEYWORD ) then
-			if( symbGetIsUnique( parent ) ) then
+			if( symbGetIsUnique( @parent ) ) then
 				errReport( FB_ERRMSG_KEYWORDFIELDSNOTALLOWEDINCLASSES )
 			else
-				symbSetUDTHasKwdField( parent )
+				symbSetUDTHasKwdField( @parent )
 			end if
 		end if
 
@@ -614,7 +605,7 @@ end function
 private sub hTypeMultElementDecl _
 	( _
 		byval token as integer, _
-		byval parent as FBSYMBOL ptr, _
+		byref parent as FBSYMBOL, _
 		byval attrib as FB_SYMBATTRIB, _
 		byval semantic_header as LEX_LOCATION ptr = NULL _
 	)
@@ -622,13 +613,14 @@ private sub hTypeMultElementDecl _
 	static as FBARRAYDIM dTB(0 to FB_MAXARRAYDIMS-1)
 	dim as zstring ptr id = any
 	dim as FBSYMBOL ptr subtype = any
-	dim as integer dtype = any, bits = any, dims = any, fieldattrib = any
+	dim as integer dtype = any, bits = any, dims = any
+	dim as FB_SYMBATTRIB fieldattrib = any
 	dim as longint lgt = any
 	dim as ASTNODE ptr boundstypeini = any
 	dim as LEX_LOCATION semantic_site = any
 	dim as LEX_LOCATION list_anchor = lexGetCurrentLocation( )
 	if( semantic_header <> NULL ) then list_anchor = *semantic_header
-	dim as longint semantic_group = fbSemanticModelNativeListBegin(parent, "field", list_anchor)
+	dim as longint semantic_group = fbSemanticModelNativeListBegin(@parent, "field", list_anchor)
 	dim as integer semantic_ordinal
 
 	'' AS SymbolType
@@ -653,7 +645,7 @@ private sub hTypeMultElementDecl _
 		'' ','?
 	loop while( hMatch( CHAR_COMMA ) )
 
-	fbSemanticModelNativeListEnd(semantic_group, parent, semantic_ordinal)
+	fbSemanticModelNativeListEnd(semantic_group, @parent, semantic_ordinal)
 
 end sub
 
@@ -664,7 +656,7 @@ end sub
 private sub hTypeElementDecl _
 	( _
 		byval token as integer, _
-		byval parent as FBSYMBOL ptr, _
+		byref parent as FBSYMBOL, _
 		byval attrib as FB_SYMBATTRIB, _
 		byval semantic_header as LEX_LOCATION ptr = NULL _
 	)
@@ -678,7 +670,7 @@ private sub hTypeElementDecl _
 	dim as LEX_LOCATION semantic_site = any
 	dim as LEX_LOCATION list_anchor = lexGetCurrentLocation( )
 	if( semantic_header <> NULL ) then list_anchor = *semantic_header
-	dim as longint semantic_group = fbSemanticModelNativeListBegin(parent, "field", list_anchor)
+	dim as longint semantic_group = fbSemanticModelNativeListBegin(@parent, "field", list_anchor)
 	dim as integer semantic_ordinal
 
 	'' Identifier
@@ -700,14 +692,14 @@ private sub hTypeElementDecl _
 	'' ['=' InitializerExpression]
 	semantic_ordinal += 1
 	hAddAndInitField( parent, id, dims, dTB(), boundstypeini, dtype, subtype, lgt, bits, attrib, semantic_site, semantic_group, semantic_ordinal, semantic_type_alias )
-	fbSemanticModelNativeListEnd(semantic_group, parent, semantic_ordinal)
+	fbSemanticModelNativeListEnd(semantic_group, @parent, semantic_ordinal)
 
 end sub
 
 private sub hFieldDeclWithExplicitDim _
 	( _
 		byval token as integer, _
-		byval s as FBSYMBOL ptr, _
+		byref s as FBSYMBOL, _
 		byval attrib as integer _
 	)
 
@@ -724,14 +716,14 @@ private sub hFieldDeclWithExplicitDim _
 
 end sub
 
-sub hTypeStaticVarDecl _
+private sub hTypeStaticVarDecl _
 	( _
-		byval parent as FBSYMBOL ptr, _
-		byval attrib as integer _
+		byref parent as FBSYMBOL, _
+		byval attrib as FB_SYMBATTRIB _
 	)
 
 	'' Disallow Static member vars inside anonymous UDTs
-	if( symbGetUDTIsAnon( parent ) ) then
+	if( symbGetUDTIsAnon( @parent ) ) then
 		errReport( FB_ERRMSG_STATICVARINANONUDT )
 		'' error recovery: skip stmt
 		hSkipStmt( )
@@ -741,7 +733,7 @@ sub hTypeStaticVarDecl _
 	'' The UDT becomes a "class"
 	hBeginNesting( parent )
 
-	symbSetUdtHasStaticVar( parent )
+	symbSetUdtHasStaticVar( @parent )
 
 	'' Static member variables are really EXTERNs,
 	'' the corresponding DIM must be present in one (and only one) module.
@@ -780,6 +772,11 @@ private function hTypeAdd _
 		errReportEx( FB_ERRMSG_DUPDEFINITION, id )
 		'' error recovery: create a fake symbol
 		s = symbStructBegin( NULL, NULL, parent, symbUniqueLabel( ), NULL, isunion, align, (baseSubtype <> NULL), 0, 0 )
+		if( s = NULL ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			hSkipCompound( iif( isunion, FB_TK_UNION, FB_TK_TYPE ) )
+			return NULL
+		end if
 	end if
 	fbSemanticModelPackingInput(s, parent, semantic_packing, align)
 
@@ -807,7 +804,7 @@ private function hTypeAdd _
 	end if
 
 	'' TypeBody
-	hTypeBody( s )
+	hTypeBody( *s )
 
 	'' finalize
 	symbStructEnd( s, symbGetIsUnique( s ) )
@@ -829,7 +826,7 @@ private function hTypeAdd _
 		end if
 	end if
 
-	function = s
+	return s
 end function
 
 '' [FIELD '=' ConstExpression]
@@ -872,9 +869,7 @@ private function cFieldAlignmentAttribute( byref semantic_packing as FB_SEMANTIC
 	if( semantic_packing.sourceid > 0 ) then semantic_packing.expressionid = expr->semantic_expression
 	var align = astConstFlushToInt( expr )
 	semantic_packing.requested = align
-	if( align < 0 ) then
-		align = 0
-	elseif( align > env.pointersize ) then
+	if( (align < 0) orelse (align > env.pointersize) ) then
 		align = 0
 	elseif( align = GCC3_ALIGN_FIXUP_FROM ) then
 		align = GCC3_ALIGN_FIXUP_TO
@@ -891,34 +886,34 @@ end function
 ''     |  ElementDecl
 ''     |  AS AsElementDecl )+ .
 ''
-private sub hTypeBody( byval s as FBSYMBOL ptr )
+private sub hTypeBody( byref s as FBSYMBOL )
 	dim as integer isunion = any
 	dim as integer isinner = any
 	dim as FB_SYMBATTRIB attrib = any
 	dim as FBSYMBOL ptr inner = any
 	dim as integer semantic_access_count
-	fbSemanticModelAggregateBodyBegin(s)
+	fbSemanticModelAggregateBodyBegin(@s)
 
 	attrib = FB_SYMBATTRIB_NONE  '' Used to hold visibility attributes
 
 	do
 		isinner = FALSE
-		'' END followed by a terminator closes this body; a field named END
-		'' remains a declaration statement. Comments and separators have no
-		'' statement identity of their own.
+		'' A field named END can have a type, dimensions or a bit width.
+		'' Otherwise leave END TYPE/UNION for hTypeAdd(), before creating
+		'' a statement record for this line.
 		if( lexGetToken( ) = FB_TK_END ) then
-			select case lexGetLookAhead(1)
-			case FB_TK_AS, CHAR_LPRNT, FB_TK_STMTSEP
-			case else: exit do
-			end select
+			var following = lexGetLookAhead( 1 )
+			if( (following <> FB_TK_AS) andalso (following <> CHAR_LPRNT) andalso _
+			    (following <> FB_TK_STMTSEP) ) then exit do
 		end if
 		dim as LEX_LOCATION statement_source = lexGetCurrentLocation( )
 		dim as integer statement_errors = errGetCount( )
 		dim as longint statement = fbSemanticModelStatementBegin(statement_source, lexGetToken( ), lexGetClass( ))
 		select case as const lexGetToken( )
 		'' visibility?
-		case FB_TK_PRIVATE, FB_TK_PUBLIC, FB_TK_PROTECTED
-			if( symbGetUDTIsUnion( s ) ) then
+		#assert (FB_TK_PROTECTED - FB_TK_PUBLIC) = 2
+		case FB_TK_PUBLIC to FB_TK_PROTECTED
+			if( symbGetUDTIsUnion( @s ) ) then
 				errReport( FB_ERRMSG_SYNTAXERROR )
 			end if
 
@@ -938,9 +933,9 @@ private sub hTypeBody( byval s as FBSYMBOL ptr )
 				errReport( FB_ERRMSG_EXPECTEDSTMTSEP )
 			end if
 			semantic_access_count += 1
-			fbSemanticModelAggregateAccess(s, semantic_access_count, attrib)
+			fbSemanticModelAggregateAccess(@s, semantic_access_count, attrib)
 
-			'' ':' will be skipped bellow to allow stmt separators
+			'' Leave ':' for cStmtSeparator() below.
 
 		'' single-line comment?
 		case FB_TK_COMMENT, FB_TK_REM
@@ -955,19 +950,6 @@ private sub hTypeBody( byval s as FBSYMBOL ptr )
 		case FB_TK_EOF
 			exit do
 
-		'' END?
-		case FB_TK_END
-			'' isn't it a field called "end"?
-			select case lexGetLookAhead( 1 )
-			case FB_TK_AS, CHAR_LPRNT, FB_TK_STMTSEP
-				hTypeElementDecl( FB_TK_DIM, s, attrib )
-
-			'' it's not a field, exit
-			case else
-				exit do
-
-			end select
-
 		'' (TYPE|UNION)?
 		case FB_TK_TYPE, FB_TK_UNION
 			'' isn't it a field called TYPE|UNION?
@@ -979,7 +961,8 @@ private sub hTypeBody( byval s as FBSYMBOL ptr )
 			'' ambiguity: can be a stmt separator or bitfield
 			case FB_TK_STMTSEP
 				'' not a bitfield? separator..
-				if( lexGetLookAheadClass( 2 ) <> FB_TKCLASS_NUMLITERAL ) then
+				const AFTER_COLON = 2
+				if( lexGetLookAheadClass( AFTER_COLON ) <> FB_TKCLASS_NUMLITERAL ) then
 					isinner = TRUE
 				else
 					'' bitfield..
@@ -996,13 +979,13 @@ private sub hTypeBody( byval s as FBSYMBOL ptr )
 			'' Otherwise TYPE|UNION maybe starts an inner declaration
 			case else
 				'' Inside an anonymous type|union?  Don't allow named types
-				if( symbIsStruct( s ) andalso symbGetUDTIsAnon( s ) ) then
+				if( symbIsStruct( @s ) andalso symbGetUDTIsAnon( @s ) ) then
 					hTypeElementDecl( FB_TK_DIM, s, attrib )
 
 				'' allow named UNION|TYPE to be nested in another UNION|TYPE
 				else
 					hBeginNesting( s )
-					symbSetUdtHasNested( s )
+					symbSetUdtHasNested( @s )
 					cTypeDecl( attrib )
 
 				end if
@@ -1012,7 +995,7 @@ private sub hTypeBody( byval s as FBSYMBOL ptr )
 			if( isinner ) then
 				'' It's an anonymous inner UDT.
 				isunion = lexGetToken( ) = FB_TK_UNION
-				if( symbGetUDTIsUnion( s ) = isunion ) then
+				if( symbGetUDTIsUnion( @s ) = isunion ) then
 					errReport( FB_ERRMSG_SYNTAXERROR )
 					'' error recovery: fake type
 					isunion = not isunion
@@ -1024,30 +1007,32 @@ private sub hTypeBody( byval s as FBSYMBOL ptr )
 				dim as FB_SEMANTIC_PACKING_INPUT semantic_packing
 				dim as integer align = cFieldAlignmentAttribute( semantic_packing )
 				if( align = 0 ) then
-					align = symbGetUDTAlign( s )
+					align = symbGetUDTAlign( @s )
 				end if
 
 				'' create a "temp" one
 				dim as longint anonymous_construct = fbSemanticModelConstructBegin(iif(isunion, FB_TK_UNION, FB_TK_TYPE))
-				inner = hTypeAdd( s, symbUniqueId( ), NULL, isunion, align, semantic_packing )
+				inner = hTypeAdd( @s, symbUniqueId( ), NULL, isunion, align, semantic_packing )
 				dim as LEX_LOCATION anonymous_ending = lexGetLastLocation( )
 				fbSemanticModelConstructEnd(anonymous_construct, anonymous_ending)
 
-				if( isunion ) then
-					symbSetUDTIsUnion( inner )
-					symbSetUDTHasAnonUnion( s )
+				if( inner <> NULL ) then
+					if( isunion ) then
+						symbSetUDTIsUnion( inner )
+						symbSetUDTHasAnonUnion( @s )
+					end if
+
+					'' Walk through all anonymous UDT symbols and promote
+					'' their attributes from the root.
+					dim as FBSYMBOL ptr walkSymbols = symbGetUDTSymbTbHead( inner )
+					do while( walkSymbols <> NULL )
+						symbGetAttrib( walkSymbols ) or= attrib
+						walkSymbols = symbGetNext( walkSymbols )
+					loop
+
+					'' insert it into the parent UDT
+					symbInsertInnerUDT( @s, inner )
 				end if
-
-				'' Walk through all anonymous UDT symbols and promote
-				'' their attributes from the root.
-				dim as FBSYMBOL ptr walkSymbols = symbGetUDTSymbTbHead( inner )
-				do while( walkSymbols <> NULL )
-					symbGetAttrib( walkSymbols ) or= attrib
-					walkSymbols = symbGetNext( walkSymbols )
-				loop
-
-				'' insert it into the parent UDT
-				symbInsertInnerUDT( s, inner )
 			end if
 
 		'' AS?
@@ -1094,14 +1079,14 @@ private sub hTypeBody( byval s as FBSYMBOL ptr )
 		end if
 	loop
 
-	fbSemanticModelAggregateBodyEnd(s, semantic_access_count)
+	fbSemanticModelAggregateBodyEnd(@s, semantic_access_count)
 	'' no fields added?
-	if( symbUdtGetFirstField( s ) = NULL ) then
+	if( symbUdtGetFirstField( @s ) = NULL ) then
 		errReport( FB_ERRMSG_NOELEMENTSDEFINED )
 	end if
 end sub
 
-private sub hDisallowNestedClasses( byval sym as FBSYMBOL ptr )
+private sub hDisallowNestedClasses( byref sym as FBSYMBOL )
 	dim as FBSYMBOL ptr member = any
 	'' Not at module level?
 	if( parser.scope > FB_MAINSCOPE ) then
@@ -1112,7 +1097,7 @@ private sub hDisallowNestedClasses( byval sym as FBSYMBOL ptr )
 		'' symbUdtDeclareDefaultMembers())
 		'' Similar for static member variables (really Externs); normal
 		'' Externs aren't allowed in scopes either.
-		member = symbGetCompSymbTb( sym ).head
+		member = symbGetCompSymbTb( @sym ).head
 		while( member )
 			if( symbIsProc( member ) ) then
 				errReportEx( FB_ERRMSG_NOOOPINFUNCTIONS, symbGetName( member ) )
@@ -1312,17 +1297,19 @@ sub cTypeDecl( byval attrib as FB_SYMBATTRIB )
 	dim as ASTNODE ptr currblock = ast.currblock
 	dim as FBSYMBOL ptr currprocsym = parser.currproc
 	dim as FBSYMBOL ptr currblocksym = parser.currblock
-	dim as integer scope_depth = parser.scope
+	dim as uinteger scope_depth = parser.scope
 
 	sym = hTypeAdd( NULL, id, palias, isunion, align, semantic_packing, baseSubtype, stringType )
-	if( checkid ) then
-		fbSemanticModelExportBinding(sym, semantic_site, TRUE)
-		fbSemanticModelTypeDeclarationSpelling(sym, @id, iif(isunion, "union", "type"), semantic_site)
-	end if
+	if( sym <> NULL ) then
+		if( checkid ) then
+			fbSemanticModelExportBinding(sym, semantic_site, TRUE)
+			fbSemanticModelTypeDeclarationSpelling(sym, @id, iif(isunion, "union", "type"), semantic_site)
+		end if
 
-	'' set visibility flags
-	sym->attrib or= (attrib and FB_SYMBATTRIB_VIS_PRIVATE)
-	sym->attrib or= (attrib and FB_SYMBATTRIB_VIS_PROTECTED)
+		'' set visibility flags
+		sym->attrib or= (attrib and FB_SYMBATTRIB_VIS_PRIVATE)
+		sym->attrib or= (attrib and FB_SYMBATTRIB_VIS_PROTECTED)
+	end if
 
 	'' restore the context
 	ast.proc.curr = currproc
@@ -1332,13 +1319,15 @@ sub cTypeDecl( byval attrib as FB_SYMBATTRIB )
 	parser.currblock = currblocksym
 	parser.scope = scope_depth
 
-	hDisallowNestedClasses( sym )
+	if( sym <> NULL ) then hDisallowNestedClasses( *sym )
 
 	'' end the compound
 	stk = cCompStmtGetTOS( FB_TK_TYPE )
 	if( stk <> NULL ) then
 		cCompStmtPop( stk )
 	end if
+
+	if( sym = NULL ) then exit sub
 
 	'' has methods? must be unique..
 	if( symbGetIsUnique( sym ) ) then
@@ -1366,21 +1355,21 @@ sub cTypeDecl( byval attrib as FB_SYMBATTRIB )
 	'' byval params to self?
 	if( symbGetUdtHasRecByvalParam( sym ) ) then
 		if( symbCompIsTrivial( sym ) = FALSE ) then
-			hPatchByvalParamsToSelf( sym )
+			hPatchByvalParamsToSelf( *sym )
 		end if
 	end if
 
 	'' byval results or static vars using this UDT as data type?
 	if( symbGetUdtHasRecByvalRes( sym ) ) then
-		hPatchByvalResultToSelf( sym )
+		hPatchByvalResultToSelf( *sym )
 	end if
 end sub
 
-private sub hPatchByvalParamsToSelf( byval parent as FBSYMBOL ptr )
+private sub hPatchByvalParamsToSelf( byref parent as FBSYMBOL )
 	dim as FBSYMBOL ptr sym = any, param = any
 
 	'' For each method...
-	sym = symbGetUDTSymbtb( parent ).head
+	sym = symbGetUDTSymbtb( @parent ).head
 	while( sym )
 		if( symbIsProc( sym ) ) then
 			'' For each param...
@@ -1388,7 +1377,7 @@ private sub hPatchByvalParamsToSelf( byval parent as FBSYMBOL ptr )
 			while( param )
 				'' BYVAL AS ParentUDT?
 				if( symbGetParamMode( param ) = FB_PARAMMODE_BYVAL ) then
-					if( symbIsParentNamespace( symbGetType( param ), symbGetSubtype( param ), parent) ) then
+					if( symbIsParentNamespace( symbGetType( param ), symbGetSubtype( param ), @parent) ) then
 						symbRecalcLen( param )
 					end if
 				end if
@@ -1402,11 +1391,11 @@ private sub hPatchByvalParamsToSelf( byval parent as FBSYMBOL ptr )
 
 	'' recurse in to nested types only if the type
 	'' is expected to have nested types
-	if( symbGetUdtHasNested( parent ) ) then
-		sym = symbGetUDTSymbtb( parent ).head
+	if( symbGetUdtHasNested( @parent ) ) then
+		sym = symbGetUDTSymbtb( @parent ).head
 		while( sym )
 			if( symbIsStruct( sym ) ) then
-				hPatchByvalParamsToSelf( sym )
+				hPatchByvalParamsToSelf( *sym )
 			end if
 			sym = sym->next
 		wend
@@ -1414,15 +1403,15 @@ private sub hPatchByvalParamsToSelf( byval parent as FBSYMBOL ptr )
 
 end sub
 
-private sub hPatchByvalResultToSelf( byval parent as FBSYMBOL ptr )
+private sub hPatchByvalResultToSelf( byref parent as FBSYMBOL )
 	dim as FBSYMBOL ptr sym = any
 
-	sym = symbGetUDTSymbtb( parent ).head
+	sym = symbGetUDTSymbtb( @parent ).head
 	while( sym )
 
 		'' Function or static variable? Using parent UDT as Byval (result) data type?
 		if( not symbIsRef( sym ) ) then
-			if( symbIsParentNamespace( symbGetType( sym ), symbGetSubtype( sym ), parent ) ) then
+			if( symbIsParentNamespace( symbGetType( sym ), symbGetSubtype( sym ), @parent ) ) then
 				if( symbIsProc( sym ) ) then
 					symbProcRecalcRealType( sym )
 					'' (FBSYMBOL->lgt is 0 for procedures anyways, no need to update)
@@ -1437,11 +1426,11 @@ private sub hPatchByvalResultToSelf( byval parent as FBSYMBOL ptr )
 
 	'' recurse in to nested types only if the type
 	'' is expected to have nested types
-	if( symbGetUdtHasNested( parent ) ) then
-		sym = symbGetUDTSymbtb( parent ).head
+	if( symbGetUdtHasNested( @parent ) ) then
+		sym = symbGetUDTSymbtb( @parent ).head
 		while( sym )
 			if( symbIsStruct( sym ) ) then
-				hPatchByvalResultToSelf( sym )
+				hPatchByvalResultToSelf( *sym )
 			end if
 			sym = sym->next
 		wend

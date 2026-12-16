@@ -26,6 +26,7 @@
 #include once "core/fbint.bi"
 #include once "parser/parser.bi"
 #include once "runtime/rtl.bi"
+#include once "support/utf16.bi"
 #include once "ast/ast.bi"
 #include once "tooling/semantic-hooks.bi"
 #include once "tooling/semantic-expressions.bi"
@@ -60,7 +61,8 @@ private function hMathOp(byval op as AST_OP) as ASTNODE ptr
 	'' ABS|SGN|FIX|FRAC|INT|SIN|ASIN|COS|ACOS|TAN|ATN|SQR|LOG|EXP
 	lexSkipToken( LEXCHECK_POST_SUFFIX )
 	hMatchLPRNT( )
-	hMatchExpressionEx( expr, FB_DATATYPE_INTEGER )
+	expr = hMatchExpr( FB_DATATYPE_INTEGER )
+	if( expr = NULL ) then return NULL
 	has_closing_parenthesis = (lexGetToken( ) = CHAR_RPRNT)
 	hMatchRPRNT( )
 
@@ -93,7 +95,7 @@ private function hMathOp(byval op as AST_OP) as ASTNODE ptr
 		end if
 	end if
 
-	function = expr
+	return expr
 end function
 
 private function hAtan2() as ASTNODE ptr
@@ -113,9 +115,14 @@ private function hAtan2() as ASTNODE ptr
 	'' ATAN2( Expression ',' Expression )
 	lexSkipToken( LEXCHECK_POST_SUFFIX )
 	hMatchLPRNT( )
-	hMatchExpressionEx( expr, FB_DATATYPE_INTEGER )
+	expr = hMatchExpr( FB_DATATYPE_INTEGER )
+	if( expr = NULL ) then return NULL
 	hMatchCOMMA( )
-	hMatchExpressionEx( expr2, FB_DATATYPE_INTEGER )
+	expr2 = hMatchExpr( FB_DATATYPE_INTEGER )
+	if( expr2 = NULL ) then
+		astDelTree( expr )
+		return NULL
+	end if
 	has_closing_parenthesis = (lexGetToken( ) = CHAR_RPRNT)
 	hMatchRPRNT( )
 
@@ -144,15 +151,29 @@ private function hAtan2() as ASTNODE ptr
 			semantic_operator_override)
 	end if
 
-	function = expr
+	return expr
 end function
 
-private function hLen _
-	( _
-		byval expr as ASTNODE ptr, _
-		byref lgt as longint _
-	) as ASTNODE ptr
+'' LEN stops at the first zero WCHAR. Decoding into a host WSTRING
+'' would count the wrong units when cross-compiling between UTF-16 and UTF-32.
+private function hWideLiteralLen( byval text as wstring ptr ) as longint
+	if( text = NULL ) then return 0
+	var limit = text + len( *text )
+	var unit_bytes = fbGetTargetWcharSize( )
+	dim as longint count = 0
+	while( text < limit )
+		dim as uinteger first_unit, second_unit
+		var ch = hReadWstrChar( text, limit )
+		var units = hTargetWstrUnits( ch, unit_bytes, first_unit, second_unit )
+		if( first_unit = 0 ) then exit while
+		count += units
+	wend
+	return count
+end function
 
+private function hLen( byval expr as ASTNODE ptr ) as ASTNODE ptr
+	if( expr = NULL ) then return NULL
+	dim as longint lgt = any
 	dim as FBSYMBOL ptr litsym = any
 	dim as ASTNODE ptr lenexpr = any
 
@@ -175,11 +196,7 @@ private function hLen _
 			return rtlWstrLen( expr )
 		end if
 
-		'' String literal, evaluate at compile-time
-		'' symbGetStrLength( litsym ) will return the number of codepoints
-		'' that are used to store the escaped WSTRING literal, when what
-		'' we really want is the number of codepoints unescaped.
-		lgt = len( *hUnescapeW( symbGetVarLitTextW( litsym ) ) )
+		lgt = hWideLiteralLen( symbGetVarLitTextW( litsym ) )
 
 	case FB_DATATYPE_FIXSTR
 		'' len( fixstr ) returns the N from STRING * N, i.e. it works like sizeof()
@@ -204,10 +221,10 @@ private function hLen _
 	end select
 
 	astDelTree( expr )
-	return NULL
+	return astNewCONSTi( lgt )
 end function
 
-private function hLenSizeof( byval tk as integer, byval isasm as integer ) as ASTNODE ptr
+private function hLenSizeof( byval tk as FB_TOKEN, byval isasm as integer ) as ASTNODE ptr
 	dim as ASTNODE ptr expr = any
 	dim as integer dtype = any
 	dim as longint lgt = any
@@ -241,16 +258,11 @@ private function hLenSizeof( byval tk as integer, byval isasm as integer ) as AS
 			tk = FB_TK_SIZEOF
 		end if
 
-	'' then must be a type
-	elseif( tk = FB_TK_SIZEOF ) then
+	else
 		dim is_fixlenstr as integer
 		cUdtTypeMember( dtype, subtype, lgt, is_fixlenstr )
 
-	elseif( tk = FB_TK_LEN ) then
-		dim is_fixlenstr as integer
-		cUdtTypeMember( dtype, subtype, lgt, is_fixlenstr )
-
-		if( is_fixlenstr ) then
+		if( (tk = FB_TK_LEN) andalso is_fixlenstr ) then
 			'' A fixed string occupies whole code units including its terminator.
 			'' Keep large byte counts exact when converting to character counts.
 			select case typeGetDtAndPtrOnly( dtype )
@@ -287,25 +299,16 @@ private function hLenSizeof( byval tk as integer, byval isasm as integer ) as AS
 		end if
 	end if
 
-	if( expr ) then
-		if( tk = FB_TK_LEN ) then
-			'' len()
-			'' If an expression is returned, then it's an
-			'' fb_[W]StrLen() call, otherwise it's a sizeof() and
-			'' the length is returned in lgt.
-			expr = hLen( expr, lgt )
-			if( expr = NULL ) then
-				expr = astNewCONSTi( lgt )
-			end if
-		else
-			'' sizeof()
-			lgt = astSizeOf( expr )
-			astDelTree( expr )
-			expr = astNewCONSTi( lgt )
-		end if
+	if( expr = NULL ) then
+		expr = astNewCONSTi( lgt )
+	elseif( tk = FB_TK_LEN ) then
+		expr = hLen( expr )
 	else
+		lgt = astSizeOf( expr )
+		astDelTree( expr )
 		expr = astNewCONSTi( lgt )
 	end if
+
 	if( semantic_enabled andalso semantic_has_close andalso (expr <> NULL) ) then
 		semantic_end = lexGetLastLocation( )
 		semantic_nonphysical_end = lexGetNonphysicalTokenCount( )
@@ -331,67 +334,66 @@ function cMathFunct _
 		byval isasm as integer _
 	) as ASTNODE ptr
 
-	function = FALSE
-
 	select case as const tk
 	'' ABS( Expression )
 	case FB_TK_ABS
-		function = hMathOp(AST_OP_ABS)
+		return hMathOp(AST_OP_ABS)
 
 	'' SGN( Expression )
 	case FB_TK_SGN
-		function = hMathOp(AST_OP_SGN)
+		return hMathOp(AST_OP_SGN)
 
 	'' FIX( Expression )
 	case FB_TK_FIX
-		function = hMathOp(AST_OP_FIX)
+		return hMathOp(AST_OP_FIX)
 
 	'' FRAC( Expression )
 	case FB_TK_FRAC
-		function = hMathOp(AST_OP_FRAC)
+		return hMathOp(AST_OP_FRAC)
 
 	'' INT( Expression )
 	case FB_TK_INT
-		function = hMathOp(AST_OP_FLOOR)
+		return hMathOp(AST_OP_FLOOR)
 
 	'' SIN/COS/...( Expression )
 	case FB_TK_SIN
-		function = hMathOp(AST_OP_SIN)
+		return hMathOp(AST_OP_SIN)
 
 	case FB_TK_ASIN
-		function = hMathOp(AST_OP_ASIN)
+		return hMathOp(AST_OP_ASIN)
 
 	case FB_TK_COS
-		function = hMathOp(AST_OP_COS)
+		return hMathOp(AST_OP_COS)
 
 	case FB_TK_ACOS
-		function = hMathOp(AST_OP_ACOS)
+		return hMathOp(AST_OP_ACOS)
 
 	case FB_TK_TAN
-		function = hMathOp(AST_OP_TAN)
+		return hMathOp(AST_OP_TAN)
 
 	case FB_TK_ATN
-		function = hMathOp(AST_OP_ATAN)
+		return hMathOp(AST_OP_ATAN)
 
 	case FB_TK_SQR
-		function = hMathOp(AST_OP_SQRT)
+		return hMathOp(AST_OP_SQRT)
 
 	case FB_TK_LOG
-		function = hMathOp(AST_OP_LOG)
+		return hMathOp(AST_OP_LOG)
 
 	case FB_TK_EXP
-		function = hMathOp(AST_OP_EXP)
+		return hMathOp(AST_OP_EXP)
 
 	'' ATAN2( Expression ',' Expression )
 	case FB_TK_ATAN2
-		function = hAtan2()
+		return hAtan2()
 
 	'' LEN|SIZEOF( data type | Expression{idx-less arrays too} )
 	case FB_TK_LEN, FB_TK_SIZEOF
-		function = hLenSizeof( tk, isasm )
+		return hLenSizeof( tk, isasm )
 
+	case else
+		return NULL
 	end select
-
 end function
 
 '' end of parser/intrinsics/parser-quirk-math.bas

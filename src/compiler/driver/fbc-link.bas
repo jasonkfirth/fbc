@@ -36,18 +36,19 @@ private function clearDefList(byref deffile as string) as integer
 		return FALSE
 	end if
 
-	'' Keep the intermediate next to the linker output so NAME stays on
-	'' the same volume. A fixed .clean.def may already belong to the user.
-	dim as string cleaned = fbcDriverGetShortTempFileStem( deffile, "clean-def" ) + ".tmp"
-	if( hFileExists( cleaned ) ) then
+	dim as FBCSTAGEDFILE staged
+	if( fbcDriverStageOutput( staged, deffile ) = FALSE ) then
 		close #fi
 		return FALSE
 	end if
 	var fo = freefile( )
-	if( open( cleaned, for output, as #fo ) <> 0 ) then
+	if( open( staged.filename, for output, as #fo ) <> 0 ) then
 		close #fi
-		return FALSE
+		return fbcDriverFinishOutput( staged, FALSE )
 	end if
+
+	'' A library without exports still needs a valid .def for dlltool.
+	if( lof( fi ) = 0 ) then print #fo, "EXPORTS"
 
 	dim as string ln
 	const DATA_SUFFIX = "DATA"
@@ -61,32 +62,9 @@ private function clearDefList(byref deffile as string) as integer
 		print #fo, ln
 	wend
 
-	'' Preserve the linker output if flushing the replacement failed.
-	var close_error = close( #fo )
+	var written = (close( #fo ) = 0)
 	close #fi
-	if( close_error <> 0 ) then
-		fbcAddTemp( cleaned )
-		return FALSE
-	end if
-
-	'' Windows NAME cannot replace an existing destination. If the
-	'' original could not be removed, clean up only our own temporary.
-	if( kill( deffile ) <> 0 ) then
-		fbcAddTemp( cleaned )
-		return FALSE
-	end if
-	return (name( cleaned, deffile ) = 0)
-end function
-
-private function hGenerateEmptyDefFile( byref deffile as string ) as integer
-	var f = freefile( )
-	if( open( deffile, for output, as #f ) ) then
-		return FALSE
-	end if
-
-	print #f, "EXPORTS"
-
-	return (close( #f ) = 0)
+	return fbcDriverFinishOutput( staged, written )
 end function
 
 private function makeImpLib _
@@ -99,16 +77,6 @@ private function makeImpLib _
 	'' from DATA segment, causing an exception (UPPERCASE'd symbols assumption??)
 	if( clearDefList( deffile ) = FALSE ) then
 		return FALSE
-	end if
-
-	'' If the .def file is empty (happens if there were no EXPORTs),
-	'' then add a single "EXPORTS" line, otherwise dlltool will complain
-	'' about a syntax error. (ld --output-def should probably do this
-	'' automatically, or dlltool should be fixed, but oh well)
-	if( filelen( deffile ) = 0 ) then
-		if( hGenerateEmptyDefFile( deffile ) = FALSE ) then
-			return FALSE
-		end if
 	end if
 
 	dim as string ln

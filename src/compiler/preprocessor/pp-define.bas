@@ -45,7 +45,10 @@ declare sub fbSemanticModelExportBinding _
 ''::::
 sub ppDefineInit( )
 
-	listInit( @pp.argtblist, 8, len( LEXPP_ARGTB ), LIST_FLAGS_NOCLEAR )
+	'' Nested macro expansion takes one argument table per active call.
+	'' Grow on demand so simple inputs need only the initial block.
+	const INITIAL_ARG_TABLES = 8
+	listInit( @pp.argtblist, INITIAL_ARG_TABLES, len( LEXPP_ARGTB ), LIST_FLAGS_NOCLEAR )
 
 end sub
 
@@ -65,11 +68,12 @@ private function isMacroAllowed(byref s as FBSYMBOL) as integer
 	'' Error recovery: continue parsing as usual
 	if (pp.skipping = FALSE) then
 		if (s.def.flags and FB_DEFINE_FLAGS_NOGCC) then
-			select case env.clopt.backend
-			case FB_BACKEND_GCC, FB_BACKEND_CLANG, FB_BACKEND_LLVM
-				errReport(FB_ERRMSG_STMTUNSUPPORTEDINC)
+			if( (env.clopt.backend = FB_BACKEND_GCC) orelse _
+			    (env.clopt.backend = FB_BACKEND_CLANG) orelse _
+			    (env.clopt.backend = FB_BACKEND_LLVM) ) then
+				errReport( FB_ERRMSG_STMTUNSUPPORTEDINC )
 				return FALSE
-			end select
+			end if
 		end if
 	end if
 	return TRUE
@@ -146,70 +150,59 @@ private sub hMacroPush _
 
 end sub
 
-private function hBeginMacroInvocation _
-	( _
-		byref s as FBSYMBOL, _
-		byref hasParens as integer, _
-		byref param as FB_DEFPARAM ptr, _
-		byref argtb as LEXPP_ARGTB ptr, _
-		byref is_variadic as integer, _
-		byref outcome as string _
-	) as integer
+'' A nested expansion has its own caller position and result. Keep
+'' the number of arguments supplied separate from the number of occupied
+'' table slots, since the final variadic slot can contain many arguments.
+type PPMACROEXPANSION
+	observation as longint
+	ending as LEX_LOCATION
+	outcome as string
+	argument_count as integer
+	replacement_units as integer
+end type
 
-	hasParens = FALSE
-	var hasWhitespace = lexEatWhitespace( )
+type PPMACROARGS
+	argtb as LEXPP_ARGTB ptr
+	last as integer
+	hasparens as boolean
+	variadic as boolean
+	wide as boolean
+	depth as integer
+	delimiter as uinteger   '' zero when no character belongs to the caller
+end type
 
-	if( lexCurrentChar( ) = CHAR_LPRNT ) then
-		hasParens = TRUE
+private function hMacroInvocationStart _
+	( byref s as FBSYMBOL, byref hasparens as boolean ) as boolean
+
+	var whitespace = lexEatWhitespace( )
+	hasparens = (lexCurrentChar( ) = CHAR_LPRNT)
+	if( symbGetDefineFlags( @s ) and FB_DEFINE_FLAGS_NEEDPARENS ) then
+		'' A bare macro name may itself be passed as an argument.
+		return hasparens
 	end if
 
-	if( (symbGetDefineFlags( @s ) and FB_DEFINE_FLAGS_NEEDPARENS) <> 0 ) then
-		if( hasParens = FALSE ) then
-			'' A macro name can be passed as an argument without invoking it.
-			outcome = "not-invoked"
-			return FALSE
-		end if
-	else
-		'' With optional parentheses, whitespace makes the '(' part of arg 1.
-		hasParens and= not hasWhitespace
-	end if
-
-	if( isMacroAllowed( s ) = FALSE ) then
-		outcome = "unsupported"
-		return FALSE
-	end if
-
-	pp.invoking += 1
-
-	if( hasParens ) then
-		lexEatChar( )
-	end if
-
-	'' Each recursive expansion needs its own argument storage.
-	param = symbGetDefineHeadParam( @s )
-	if( param <> NULL ) then
-		argtb = listNewNode( @pp.argtblist )
-		argtb->count = 0
-	else
-		argtb = NULL
-	end if
-
-	is_variadic = ((s.def.flags and FB_DEFINE_FLAGS_VARIADIC) <> 0)
+	'' With optional parentheses, whitespace makes '(' part of arg 1.
+	if( whitespace ) then hasparens = FALSE
 	return TRUE
 end function
 
-private sub hTrimMacroArg _
-	( _
-		byval argtb as LEXPP_ARGTB ptr, _
-		byval num as integer, _
-		byval is_wide as integer _
-	)
-
-	if( argtb = NULL ) then
-		exit sub
+private function hMatchEmptyMacroCall( byref s as FBSYMBOL ) as boolean
+	dim as boolean hasparens
+	if( hMacroInvocationStart( s, hasparens ) = FALSE ) then return FALSE
+	if( hasparens ) then
+		lexEatChar( )
+		lexEatWhitespace( )
+		if( lexCurrentChar( ) <> CHAR_RPRNT ) then
+			errReport( FB_ERRMSG_EXPECTEDRPRNT )
+		else
+			lexEatChar( )
+		end if
 	end if
+	return TRUE
+end function
 
-	with( argtb->tb(num) )
+private sub hTrimMacroArg( byref argument as LEXPP_ARG, byval is_wide as boolean )
+	with argument
 		if( is_wide ) then
 			if( (.textw.data <> NULL) andalso (.textw.len > 0) ) then
 				fbSemanticModelMacroNumericTrim(.semantic_numeric_head, _
@@ -241,7 +234,14 @@ private sub hTrimMacroArg _
 	end with
 end sub
 
-private sub hClearMacroSource( byref argument as LEXPP_ARG )
+private sub hInitMacroArg( byref argument as LEXPP_ARG, byval is_wide as boolean )
+	'' The list reuses uncleared storage. Only one side of the text
+	'' union is active for the entire lifetime of this argument.
+	if( is_wide ) then
+		DWstrZero( argument.textw )
+	else
+		DZstrZero( argument.text )
+	end if
 	dim as LEX_LOCATION blank
 	argument.semantic_first = blank
 	argument.semantic_last = blank
@@ -260,988 +260,494 @@ private sub hObserveMacroSource( byref argument as LEXPP_ARG, byref source as LE
 	argument.semantic_has_source = TRUE
 end sub
 
-private sub hAddMissingMacroArgs _
-	( _
-		byval s as FBSYMBOL ptr, _
-		byval nextparam as FB_DEFPARAM ptr, _
-		byval argtb as LEXPP_ARGTB ptr, _
-		byref num as integer, _
-		byval is_variadic as integer, _
-		byval is_wide as integer _
-	)
+private sub hAppendMacroArgToken _
+	( byref argument as LEXPP_ARG, byref t as FBTOKEN, byval is_wide as boolean )
 
-	if( (argtb = NULL) orelse (s = NULL) orelse (nextparam = NULL) ) then
-		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-		exit sub
-	end if
-	if( (symbGetDefParamNext( nextparam ) <> NULL) or (not is_variadic) ) then
-		hReportMacroError( *s, FB_ERRMSG_ARGCNTMISMATCH )
-	end if
-	dim as integer last_arg = symbGetDefineParams( s ) - 1
-	if( (num < 0) orelse (num >= last_arg) orelse (last_arg > ubound( argtb->tb )) ) then
-		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-		exit sub
-	end if
-	do
-		num += 1
-		hClearMacroSource(argtb->tb(num))
-		'' argtb entries must be cleared because this is a NOCLEAR list.
-		if( is_wide ) then
-			DWstrZero( argtb->tb(num).textw )
+	hObserveMacroSource( argument, t.source )
+	if( is_wide ) then
+		fbSemanticModelMacroArgumentCapture(argument.semantic_numeric_head, @t, argument.textw.len)
+		if( t.dtype = FB_DATATYPE_WCHAR ) then
+			DWstrConcatAssign( argument.textw, t.textw )
 		else
-			DZstrZero( argtb->tb(num).text )
+			DWstrConcatAssignA( argument.textw, t.text )
 		end if
-	loop while( num < last_arg )
+	else
+		fbSemanticModelMacroArgumentCapture(argument.semantic_numeric_head, @t, argument.text.len)
+		if( t.dtype = FB_DATATYPE_WCHAR ) then
+			DZstrConcatAssignW( argument.text, t.textw )
+		else
+			DZstrConcatAssign( argument.text, t.text )
+		end if
+	end if
 end sub
 
-'':::::
-'' Macro loading is a byte-oriented scanner with shared nesting and quote state.
-''
-private function hLoadMacro _
+'' Return TRUE when the current argument ends. At depth one a comma
+'' separates formal parameters, except inside the final variadic slot.
+'' An optional call can end on a delimiter belonging to its caller.
+private function hMacroArgumentEnds _
 	( _
-		byref s as FBSYMBOL, byval observation as longint, _
-		byref argument_count as integer, byref ending as LEX_LOCATION, byref outcome as string _
-	) as integer
+		byref s as FBSYMBOL, _
+		byref args as PPMACROARGS, _
+		byref t as FBTOKEN, _
+		byval in_vararg as boolean _
+	) as boolean
 
-	dim as FB_DEFPARAM ptr param = any, nextparam = any
-	dim as FB_DEFTOK ptr dt = any
-	dim as FBTOKEN t
-	dim as LEXPP_ARGTB ptr argtb = any
-	dim as integer prntcnt = any, num = any, reached_vararg = any, is_variadic = any
-	dim as zstring ptr argtext = any
-	static as string text
-	static as DZSTRING expanded
+	select case as const t.id
+	case CHAR_LPRNT
+		args.depth += 1
 
-	function = -1
+	case CHAR_RPRNT
+		args.depth -= 1
+		if( args.depth = 0 ) then
+			if( (args.hasparens = FALSE) andalso (pp.invoking > 1) andalso _
+			    (args.argtb->count >= symbGetDefineParams( @s )) ) then
+				args.delimiter = CHAR_RPRNT
+			end if
+			return TRUE
+		end if
 
-	dim as integer hasParens = any
-	if( hBeginMacroInvocation( s, hasParens, param, argtb, is_variadic, outcome ) = FALSE ) then
-		exit function
+	case CHAR_COMMA
+		if( args.depth <> 1 ) then return FALSE
+		if( (args.hasparens = FALSE) andalso (args.variadic = FALSE) andalso _
+		    (args.argtb->count >= symbGetDefineParams( @s )) ) then
+			if( pp.invoking > 1 ) then args.delimiter = CHAR_COMMA
+			args.depth = 0
+			return TRUE
+		end if
+
+		'' A leading comma still supplies an empty first argument.
+		if( args.argtb->count = 0 ) then args.argtb->count = 1
+		args.argtb->count += 1
+		return not in_vararg
+
+	case FB_TK_EOF to FB_TK_COMMENT
+		if( args.hasparens ) then
+			if( (t.id <> FB_TK_EOL) andalso (t.id <> FB_TK_EOF) ) then return FALSE
+			hReportMacroError( s, FB_ERRMSG_EXPECTEDRPRNT )
+			args.depth = 0
+			return TRUE
+		end if
+
+		if( t.id = FB_TK_COMMENT ) then
+			fbSemanticModelAcceptComment(t.id, t.source)
+			do
+				lexNextToken( @t, LEX_FLAGS or LEXCHECK_NOMULTILINECOMMENT )
+			loop until( (t.id = FB_TK_EOL) orelse (t.id = FB_TK_EOF) )
+		end if
+
+		if( t.id = FB_TK_STMTSEP ) then
+			args.delimiter = CHAR_COLON
+		elseif( t.id = FB_TK_EOL ) then
+			args.delimiter = CHAR_LF
+		end if
+		'' EOF has no code unit to restore. Appending a terminator
+		'' would put it inside the expansion's reported length.
+		args.depth -= 1
+		return TRUE
+	end select
+
+	return FALSE
+end function
+
+private function hReadMacroArgs _
+	( _
+		byref s as FBSYMBOL, _
+		byref expansion as PPMACROEXPANSION, _
+		byref args as PPMACROARGS, _
+		byval is_wide as boolean _
+	) as boolean
+
+	if( hMacroInvocationStart( s, args.hasparens ) = FALSE ) then
+		expansion.outcome = "not-invoked"
+		return FALSE
+	end if
+	if( isMacroAllowed( s ) = FALSE ) then
+		expansion.outcome = "unsupported"
+		return FALSE
 	end if
 
-	prntcnt = 1
-	reached_vararg = FALSE
+	'' Validate the declared slots before consuming the opening delimiter.
+	'' The actual count can exceed this limit for a variadic macro.
+	var param = symbGetDefineHeadParam( @s )
+	var slots = symbGetDefineParams( @s )
+	if( (param = NULL) orelse (slots <= 0) orelse (slots > FB_MAXDEFINEARGS) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		expansion.outcome = "failed"
+		return FALSE
+	end if
 
-	var readdchar = -1
-	dim as integer segment_ordinal = 0
+	args.argtb = listNewNode( @pp.argtblist )
+	if( args.argtb = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		expansion.outcome = "failed"
+		return FALSE
+	end if
+	args.argtb->count = 0
+	args.last = 0
+	args.wide = is_wide
+	args.variadic = ((s.def.flags and FB_DEFINE_FLAGS_VARIADIC) <> 0)
+	args.delimiter = 0
+	args.depth = 1
+	pp.invoking += 1
+	if( args.hasparens ) then lexEatChar( )
 
-	'' for each arg
-	num = 0   '' num represents the current last cleared/used entry in the argtb
+	dim as FBTOKEN t
 	do
-		if( argtb ) then
-			'' argtb entries must be cleared! (it's a NOCLEAR list)
-			DZstrZero( argtb->tb(num).text )
-			hClearMacroSource(argtb->tb(num))
-		end if
-
-		nextparam = symbGetDefParamNext( param )
-
-		'' Last param?
-		if( nextparam = NULL ) then
-			reached_vararg = is_variadic
-		end if
-
-		'' read text until a comma or right-parentheses is found
+		dim byref argument as LEXPP_ARG = args.argtb->tb(args.last)
+		hInitMacroArg( argument, is_wide )
+		var nextparam = symbGetDefParamNext( param )
+		var in_vararg = args.variadic andalso (nextparam = NULL)
 		do
-			lexNextToken( @t, LEXCHECK_NOWHITESPC or _
-							  LEXCHECK_NOSUFFIX or _
-							  LEXCHECK_NOQUOTES or _
-							  LEXCHECK_NOPERIOD )
-
-			select case as const t.id
-			'' (
-			case CHAR_LPRNT
-				prntcnt += 1
-
-			'' )
-			case CHAR_RPRNT
-				if( prntcnt > 0 ) then
-					prntcnt -= 1
-
-					'' determine if we need to add back the right paren ')'
-					'' if parens were optional and we didn't have any parens
-					'' for this macro to start with, we need to add back the
-					'' right paren ')' since it will be needed by the caller.
-					if( prntcnt = 0 ) then
-						if( (symbGetDefineFlags( @s ) and FB_DEFINE_FLAGS_NEEDPARENS) = 0 ) then
-							if( hasParens = FALSE ) then
-								if( argtb->count >= symbGetDefineParams( @s ) ) then
-									if( pp.invoking > 1 ) then
-										readdchar = CHAR_RPRNT
-									end if
-								end if
-							end if
-						end if
-
-						'' Closing ')'
-						exit do
-					end if
-				end if
-
-			'' ,
-			case CHAR_COMMA
-				'' A comma indicates the next arg, so we should
-				'' end the current arg now, unless we're at the
-				'' "..." vararg, which just "absorbs" everything
-				'' until the closing ')'.
-				if( prntcnt = 1 ) then
-
-					'' Check if comma is ending the macro list of arguments:
-					'' if parens are optional and we didn't have any parens
-					'' for this macro to start with, and we now have enough
-					'' arguments to satisfy the macro, then we can consider
-					'' the macro call complete.  Add back the comma for the
-					'' caller.
-					if( (symbGetDefineFlags( @s ) and FB_DEFINE_FLAGS_NEEDPARENS) = 0 ) then
-						if( is_variadic = FALSE ) then
-							if( hasParens = FALSE ) then
-								if( argtb->count >= symbGetDefineParams( @s ) ) then
-									if( pp.invoking > 1 ) then
-										readdchar = CHAR_COMMA
-									end if
-									prntcnt = 0
-									exit do
-								end if
-							end if
-						end if
-					end if
-
-					if( argtb ) then
-						if( argtb->count = 0 ) then
-							argtb->count = 1
-						end if
-						argtb->count += 1
-					endif
-					if( reached_vararg = FALSE ) then
-						exit do
-					end if
-				end if
-
-			case FB_TK_STMTSEP
-				if( not hasParens ) then
-					readdchar = CHAR_COLON
-					if( prntcnt > 0 ) then
-						prntcnt -= 1
-					end if
-					exit do
-				end if
-
-			case FB_TK_EOL, FB_TK_EOF
-				if( hasParens ) then
-					hReportMacroError( s, FB_ERRMSG_EXPECTEDRPRNT )
-					prntcnt = 0
-				else
-					if( prntcnt > 0 ) then
-						prntcnt -= 1
-					end if
-					readdchar = iif(t.id = FB_TK_EOF, 0, CHAR_LF)
-				end if
-				exit do
-
-			case FB_TK_COMMENT
-				if( hasParens ) then
-					if( argtb ) then
-						if( argtb->count = 0 ) then
-							argtb->count = 1
-						end if
-					end if
-				else
-					fbSemanticModelAcceptComment(t.id, t.source)
-					do
-						'' Continue through the private token buffer used for macro
-						'' arguments.  The shared lookahead belongs to the outer lexer.
-						lexNextToken( @t, LEX_FLAGS or LEXCHECK_NOMULTILINECOMMENT )
-
-						select case t.id
-						case FB_TK_EOL, FB_TK_EOF
-							exit do
-						end select
-					loop
-
-					readdchar = iif(t.id = FB_TK_EOF, 0, CHAR_LF)
-					if( prntcnt > 0 ) then
-						prntcnt -= 1
-					end if
-
-					exit do
-				end if
-
-			case CHAR_SPACE, CHAR_TAB
-
-			case else
-				if( argtb ) then
-					if( argtb->count = 0 ) then
-						argtb->count = 1
-					end if
-				endif
-
-			end select
-
-			'' we are still in an argument, so just join the current
-			'' token to the current argument
-			if( argtb <> NULL ) then
-				hObserveMacroSource(argtb->tb(num), t.source)
-				fbSemanticModelMacroArgumentCapture(argtb->tb(num).semantic_numeric_head, @t, argtb->tb(num).text.len)
-				if( t.dtype <> FB_DATATYPE_WCHAR ) then
-					DZstrConcatAssign( argtb->tb(num).text, t.text )
-				else
-					DZstrConcatAssignW( argtb->tb(num).text, t.textw )
-				end if
+			lexNextToken( @t, LEXCHECK_NOWHITESPC or LEXCHECK_NOSUFFIX or _
+			                  LEXCHECK_NOQUOTES or LEXCHECK_NOPERIOD )
+			if( hMacroArgumentEnds( s, args, t, in_vararg ) ) then exit do
+			if( (args.argtb->count = 0) andalso (t.id <> CHAR_SPACE) andalso (t.id <> CHAR_TAB) ) then
+				args.argtb->count = 1
 			end if
+			hAppendMacroArgToken( argument, t, is_wide )
 		loop
 
-		hTrimMacroArg( argtb, num, FALSE )
-
-		'' Reached closing parentheses?
-		if( prntcnt = 0 ) then
-			'' End of param list not yet reached?
-			if( nextparam ) then
-				'' Too few args specified. This is an error, unless it's
-				'' only the "..." vararg param that wasn't given any arg.
-				hAddMissingMacroArgs( @s, nextparam, argtb, num, is_variadic, FALSE )
+		hTrimMacroArg( argument, is_wide )
+		if( args.depth = 0 ) then
+			'' Only the final variadic argument can be omitted. All
+			'' remaining slots must still be safe to expand and free.
+			if( nextparam <> NULL ) then
+				if( (args.variadic = FALSE) orelse (symbGetDefParamNext( nextparam ) <> NULL) ) then
+					hReportMacroError( s, FB_ERRMSG_ARGCNTMISMATCH )
+				end if
 			end if
-
 			exit do
 		end if
 
-		'' Reached end of param list?
-		if( nextparam = NULL ) then
-			'' Too many args specified
+		if( (nextparam = NULL) orelse (args.last >= slots - 1) ) then
 			hReportMacroError( s, FB_ERRMSG_ARGCNTMISMATCH )
-			'' error recovery: skip until next ')'
 			hSkipUntil( CHAR_RPRNT, TRUE, LEX_FLAGS )
 			exit do
 		end if
-
-		'' Next
 		param = nextparam
-		num += 1
+		args.last += 1
 	loop
 
-	ending = t.source
-	if( argtb <> NULL ) then
-		argument_count = argtb->count
-		for argument as integer = 0 to num
-			fbSemanticModelMacroArgument(observation, argument, @argtb->tb(argument), FALSE)
-		next
-	end if
-	text = ""
-	DZstrReset( expanded )
+	while( args.last < slots - 1 )
+		args.last += 1
+		hInitMacroArg( args.argtb->tb(args.last), is_wide )
+	wend
+	expansion.ending = t.source
+	expansion.argument_count = args.argtb->count
+	for i as integer = 0 to args.last
+		fbSemanticModelMacroArgument(expansion.observation, i, @args.argtb->tb(i), is_wide)
+	next
+	return TRUE
+end function
 
-	'' should we call a function to get definition text?
-	if( symbGetMacroCallbackZ( @s ) <> NULL ) then
-		'' call function
-		fbSemanticModelMacroPhase("callback")
-		dim as integer errnum = FB_ERRMSG_OK
-		var res = symbGetMacroCallbackZ( @s )( argtb, errnum )
-		fbSemanticModelMacroCallback(observation, res, errnum)
-		if( errnum = FB_ERRMSG_OK ) then
-			text = res
+private sub hEndMacroInvocation( byref args as PPMACROARGS )
+	'' Replacement text, including callback output, has been copied.
+	'' Free every initialized slot before returning the table to the pool.
+	for i as integer = 0 to args.last
+		if( args.wide ) then
+			DWstrAssign( args.argtb->tb(i).textw, NULL )
 		else
-			outcome = "failed"
-			hReportMacroError( s, errnum )
+			DZstrAssign( args.argtb->tb(i).text, NULL )
 		end if
-		fbSemanticModelMacroSegment(observation, 0, -1, -1, "callback", 0, len(text))
-		segment_ordinal = 1
+	next
+	listDelNode( @pp.argtblist, args.argtb )
+	pp.invoking -= 1
+end sub
 
-	'' just load text as-is
+'' Expansion owns a scratch buffer for each representation. Copy the
+'' complete text into the lexer before the next invocation can reuse it.
+type PPMACROTEXT
+	narrow as DZSTRING
+	wide as DWSTRING
+end type
+
+private function hMacroTextLength( byref text as PPMACROTEXT, byval wide as boolean ) as integer
+	if( wide ) then return text.wide.len
+	return text.narrow.len
+end function
+
+private sub hAppendQuotedArgument _
+	( byref text as PPMACROTEXT, byref argument as LEXPP_ARG, byval wide as boolean )
+
+	'' Stringification preserves escape sequences and doubles only
+	'' embedded quotes. An omitted variadic argument becomes "".
+	if( wide ) then
+		if( argument.textw.data = NULL ) then
+			DWstrConcatAssignA( text.wide, QUOTE + QUOTE )
+			exit sub
+		end if
+		static as DWSTRING quotew, quotequotew
+		if( quotew.data = NULL ) then
+			DWstrAssignA( quotew, QUOTE )
+			DWstrAssignA( quotequotew, QUOTE + QUOTE )
+		end if
+		DWstrConcatAssignA( text.wide, "$" + QUOTE )
+		DWstrConcatAssign( text.wide, hReplaceW( argument.textw.data, quotew.data, _
+		                                        quotequotew.data, argument.textw.len ) )
+		DWstrConcatAssign( text.wide, quotew.data )
 	else
-		if( argtb ) then
-			dt = symbGetDefineHeadToken( @s )
-			dim as integer token_ordinal = 0
-			do while( dt )
-				dim as integer offset = expanded.len
-				dim as integer parameter = -1
-				dim as string segment_kind = "text"
-				select case as const( symbGetDefTokType( dt ) )
-				'' parameter?
-				case FB_DEFTOK_TYPE_PARAM
-					parameter = symbGetDefTokParamNum(dt)
-					segment_kind = "parameter"
-					assert( symbGetDefTokParamNum( dt ) <= num )
-					argtext = argtb->tb( symbGetDefTokParamNum( dt ) ).text.data
+		if( argument.text.data = NULL ) then
+			DZstrConcatAssign( text.narrow, QUOTE + QUOTE )
+			exit sub
+		end if
+		DZstrConcatAssign( text.narrow, "$" + QUOTE )
+		DZstrConcatAssign( text.narrow, hReplace( argument.text.data, QUOTE, QUOTE + QUOTE ) )
+		DZstrConcatAssign( text.narrow, QUOTE )
+	end if
+end sub
 
-					'' Only if not empty ("..." param can be empty)
-					if( argtext <> NULL ) then
-						DZstrConcatAssign( expanded, argtext )
-					end if
+private function hExpandMacroTokens _
+	( _
+		byref s as FBSYMBOL, _
+		byref args as PPMACROARGS, _
+		byref text as PPMACROTEXT, _
+		byval observation as longint _
+	) as integer
 
-				'' stringize parameter?
-				case FB_DEFTOK_TYPE_PARAMSTR
-					parameter = symbGetDefTokParamNum(dt)
-					segment_kind = "stringify"
-					assert( symbGetDefTokParamNum( dt ) <= num )
-					argtext = argtb->tb( symbGetDefTokParamNum( dt ) ).text.data
-
-					'' Only if not empty ("..." param can be empty)
-					if( argtext <> NULL ) then
-						'' don't escape, preserve the sequencies as-is
-						DZstrConcatAssign( expanded, "$" + QUOTE )
-						DZstrConcatAssign( expanded, hReplace( argtext, QUOTE, QUOTE + QUOTE ) )
-						DZstrConcatAssign( expanded, QUOTE )
-					else
-						'' If it's empty, produce an empty string ("")
-						DZstrConcatAssign( expanded, QUOTE + QUOTE )
-					end if
-
-				'' ordinary text..
-				case FB_DEFTOK_TYPE_TEX
-					DZstrConcatAssign( expanded, symbGetDefTokText( dt ) )
-
-				'' unicode text?
-				case FB_DEFTOK_TYPE_TEXW
-					DZstrConcatAssign( expanded, str( *symbGetDefTokTextW( dt ) ) )
-				end select
-				fbSemanticModelMacroSegment(observation, segment_ordinal, token_ordinal, parameter, segment_kind, offset, expanded.len - offset)
-				if( segment_kind = "parameter" ) then
-					fbSemanticModelMacroNumericSegment(observation, argtb->tb(parameter).semantic_numeric_head, offset, expanded.len - offset)
-				elseif( segment_kind = "text" ) then
-					fbSemanticModelMacroNumericSegment(observation, dt->semantic_numeric_head, offset, expanded.len - offset)
+	'' Only hReadMacroArgs can start an invocation. Keep the table
+	'' live until the text and its numeric provenance have been copied.
+	if( args.argtb = NULL ) then return -1
+	dim byref argtb as LEXPP_ARGTB = *args.argtb
+	dim as integer ordinal = 0
+	var dt = symbGetDefineHeadToken( @s )
+	do while( dt <> NULL )
+		var offset = hMacroTextLength( text, args.wide )
+		dim as integer parameter = -1
+		dim as string segment_kind = "text"
+		var kind = symbGetDefTokType( dt )
+		select case as const kind
+		case FB_DEFTOK_TYPE_PARAM, FB_DEFTOK_TYPE_PARAMSTR
+			parameter = symbGetDefTokParamNum( dt )
+			if( (parameter < 0) orelse (parameter > args.last) ) then return -1
+			dim byref argument as LEXPP_ARG = argtb.tb(parameter)
+			if( kind = FB_DEFTOK_TYPE_PARAMSTR ) then
+				segment_kind = "stringify"
+				hAppendQuotedArgument( text, argument, args.wide )
+			else
+				segment_kind = "parameter"
+				if( args.wide ) then
+					if( argument.textw.data <> NULL ) then DWstrConcatAssign( text.wide, argument.textw.data )
+				else
+					if( argument.text.data <> NULL ) then DZstrConcatAssign( text.narrow, argument.text.data )
 				end if
-				segment_ordinal += 1
-				token_ordinal += 1
+			end if
 
-				'' next
-				dt = symbGetDefTokNext( dt )
-			loop
+		case FB_DEFTOK_TYPE_TEX
+			if( args.wide ) then
+				DWstrConcatAssignA( text.wide, symbGetDefTokText( dt ) )
+			else
+				DZstrConcatAssign( text.narrow, symbGetDefTokText( dt ) )
+			end if
+		case FB_DEFTOK_TYPE_TEXW
+			if( args.wide ) then
+				DWstrConcatAssign( text.wide, symbGetDefTokTextW( dt ) )
+			else
+				DZstrConcatAssign( text.narrow, str( *symbGetDefTokTextW( dt ) ) )
+			end if
+		case else
+			return -1
+		end select
 
-			if( expanded.data <> NULL ) then
-				text = *expanded.data
+		var units = hMacroTextLength( text, args.wide ) - offset
+		fbSemanticModelMacroSegment(observation, ordinal, ordinal, parameter, segment_kind, offset, units)
+		if( kind = FB_DEFTOK_TYPE_PARAM ) then
+			fbSemanticModelMacroNumericSegment(observation, argtb.tb(parameter).semantic_numeric_head, offset, units)
+		elseif( parameter < 0 ) then
+			fbSemanticModelMacroNumericSegment(observation, dt->semantic_numeric_head, offset, units)
+		end if
+		ordinal += 1
+		dt = symbGetDefTokNext( dt )
+	loop
+	return ordinal
+end function
+
+private sub hExpandMacroCallback _
+	( _
+		byref s as FBSYMBOL, _
+		byref expansion as PPMACROEXPANSION, _
+		byref args as PPMACROARGS, _
+		byref text as PPMACROTEXT _
+	)
+
+	fbSemanticModelMacroPhase("callback")
+	dim as integer errnum = FB_ERRMSG_OK
+	if( args.wide andalso (symbGetMacroCallbackW( @s ) <> NULL) ) then
+		var res = symbGetMacroCallbackW( @s )( args.argtb, errnum )
+		fbSemanticModelMacroCallbackW(expansion.observation, res, errnum)
+		if( errnum = FB_ERRMSG_OK ) then DWstrAssign( text.wide, res )
+	else
+		var res = symbGetMacroCallbackZ( @s )( args.argtb, errnum )
+		fbSemanticModelMacroCallback(expansion.observation, res, errnum)
+		if( errnum = FB_ERRMSG_OK ) then
+			if( args.wide ) then
+				DWstrAssignA( text.wide, res )
+			else
+				DZstrAssign( text.narrow, res )
 			end if
 		end if
+	end if
 
-		if( readdchar <> -1 ) then
-			fbSemanticModelMacroSegment(observation, segment_ordinal, -1, -1, "restored-delimiter", len(text), 1)
-			text += chr(readdchar)
+	'' A callback can expand other macros before failing. Their text
+	'' belongs to the nested invocation, even on the error path.
+	if( errnum <> FB_ERRMSG_OK ) then
+		expansion.outcome = "failed"
+		hReportMacroError( s, errnum )
+		if( args.wide ) then
+			DWstrReset( text.wide )
+		else
+			DZstrReset( text.narrow )
 		end if
-
 	end if
+	fbSemanticModelMacroSegment(expansion.observation, 0, -1, -1, "callback", 0, hMacroTextLength( text, args.wide ))
+end sub
 
-	'' The loader owns every argument buffer, including the final slot and
-	'' callback arguments. Returned replacement text has already been copied.
-	if( argtb <> NULL ) then
-		for argument as integer = 0 to num
-			DZstrAssign(argtb->tb(argument).text, NULL)
-		next
-		listDelNode(@pp.argtblist, argtb)
-	end if
-	if( lex.ctx->deflen = 0 ) then
-		DZstrAssign( lex.ctx->deftext, text )
+private function hLoadMacro _
+	( byref s as FBSYMBOL, byref expansion as PPMACROEXPANSION, byval wide as boolean ) as integer
+
+	dim as PPMACROARGS args
+	if( hReadMacroArgs( s, expansion, args, wide ) = FALSE ) then return -1
+
+	'' The argument scan above can recurse. Reset the reusable buffer
+	'' only after it returns, before writing this invocation's result.
+	static as PPMACROTEXT text
+	dim as integer segments = 1
+	if( symbGetMacroCallbackZ( @s ) <> NULL ) then
+		hExpandMacroCallback( s, expansion, args, text )
 	else
-		DZstrAssign( lex.ctx->deftext, text + *lex.ctx->defptr )
+		if( wide ) then
+			DWstrReset( text.wide )
+		else
+			DZstrReset( text.narrow )
+		end if
+		segments = hExpandMacroTokens( s, args, text, expansion.observation )
+		if( segments < 0 ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			expansion.outcome = "failed"
+			hEndMacroInvocation( args )
+			return -1
+		end if
 	end if
 
-	pp.invoking -= 1
+	if( args.delimiter <> 0 ) then
+		fbSemanticModelMacroSegment(expansion.observation, segments, -1, -1, "restored-delimiter", hMacroTextLength( text, wide ), 1)
+		if( wide ) then
+			DWstrConcatAssignC( text.wide, args.delimiter )
+		else
+			DZstrConcatAssignC( text.narrow, args.delimiter )
+		end if
+	end if
+	hEndMacroInvocation( args )
 
-	function = len( text )
-
+	'' The remaining suffix was already counted by the enclosing macro.
+	'' Append it before replacing the lexer buffer that owns the suffix.
+	var units = hMacroTextLength( text, wide )
+	if( wide ) then
+		if( lex.ctx->deflen > 0 ) then DWstrConcatAssign( text.wide, lex.ctx->defptrw )
+		DWstrAssign( lex.ctx->deftextw, text.wide.data )
+	else
+		if( lex.ctx->deflen > 0 ) then DZstrConcatAssign( text.narrow, lex.ctx->defptr )
+		DZstrAssign( lex.ctx->deftext, text.narrow.data )
+	end if
+	return units
 end function
 
 ''::::
 private function hLoadDefine _
-	( _
-		byval s as FBSYMBOL ptr, byval observation as longint, _
-		byref replacement_units as integer, byref argument_count as integer, _
-		byref ending as LEX_LOCATION, byref outcome as string _
-	) as integer
+	( byref s as FBSYMBOL, byref expansion as PPMACROEXPANSION ) as integer
 
-	static as string text
+	var observation = expansion.observation
+	var wide = (env.inf.format <> FBFILE_FORMAT_ASCII)
 	dim as integer lgt = any
 
-	if( s = NULL ) then return FALSE
+	if( symbGetDefineParams( @s ) > 0 ) then
+		lgt = hLoadMacro( s, expansion, wide )
+		if( lgt < 0 ) then return FALSE
 
-	'' define has args?
-	if( symbGetDefineParams( s ) > 0 ) then
-
-		lgt = hLoadMacro( *s, observation, argument_count, ending, outcome )
-		if( lgt = -1 ) then
-			return FALSE
+	elseif( symbGetDefineCallback( @s ) <> NULL ) then
+		'' Built-in text callbacks always produce a narrow string. Quote
+		'' it before conversion so both input formats see the same text.
+		fbSemanticModelMacroPhase("callback")
+		var text = symbGetDefineCallback( @s )( )
+		fbSemanticModelMacroCallback(observation, text, FB_ERRMSG_OK)
+		if( symbGetDefineFlags( @s ) and FB_DEFINE_FLAGS_STR ) then
+			text = "$" + QUOTE + text + QUOTE
 		end if
 
-	'' no args
-	else
-
-		'' should we call a function to get definition text?
-		if( symbGetDefineCallback( s ) <> NULL ) then
-			'' call function
-			fbSemanticModelMacroPhase("callback")
-			var callback_text = symbGetDefineCallback(s)()
-			fbSemanticModelMacroCallback(observation, callback_text, FB_ERRMSG_OK)
-			if( symbGetDefineFlags( s ) and FB_DEFINE_FLAGS_STR ) then
-				text = "$" + QUOTE + callback_text + QUOTE
+		if( wide ) then
+			static as DWSTRING converted
+			DWstrAssignA( converted, text )
+			if( lex.ctx->deflen = 0 ) then
+				DWstrAssign( lex.ctx->deftextw, converted.data )
 			else
-				text = callback_text
+				DWstrAssign( lex.ctx->deftextw, *converted.data + *lex.ctx->defptrw )
 			end if
-
+			lgt = converted.len
+		else
 			if( lex.ctx->deflen = 0 ) then
 				DZstrAssign( lex.ctx->deftext, text )
 			else
 				DZstrAssign( lex.ctx->deftext, text + *lex.ctx->defptr )
 			end if
-
 			lgt = len( text )
-			fbSemanticModelMacroSegment(observation, 0, -1, -1, "callback", 0, lgt)
+		end if
+		fbSemanticModelMacroSegment(observation, 0, -1, -1, "callback", 0, lgt)
 
-		'' just load text as-is
-		else
-
-			'' arg-less macro?
-			if( symbGetDefineIsArgless( s ) ) then
-				var hasParens = FALSE
-				var hasWhitespace = lexEatWhitespace( )
-
-				'' '('?
-				if( lexCurrentChar( ) = CHAR_LPRNT ) then
-					hasParens = TRUE
-				end if
-
-				if( (symbGetDefineFlags( s ) and FB_DEFINE_FLAGS_NEEDPARENS) <> 0 ) then
-					if( hasParens = FALSE ) then
-						'' not an error, macro can be passed as param to other macros
-						return FALSE
-					end if
-				else
-					'' parens optional? then whitespace before '(' will determine that the '('
-					'' is part of the first argument instead of starting the argument list
-					hasParens and= not hasWhitespace
-				end if
-
-				if( hasParens ) then
-					lexEatChar( )
-					lexEatWhitespace( )
-
-					'' ')'
-					if( lexCurrentChar( ) <> CHAR_RPRNT ) then
-						errReport( FB_ERRMSG_EXPECTEDRPRNT )
-					else
-						lexEatChar( )
-					end if
-				end if
-			end if
-
-			if( symbGetType( s ) <> FB_DATATYPE_WCHAR ) then
-				if( lex.ctx->deflen = 0 ) then
-					DZstrAssign( lex.ctx->deftext, symbGetDefineText( s ) )
-				else
-					DZstrAssign( lex.ctx->deftext, _
-								 *symbGetDefineText( s ) + *lex.ctx->defptr )
-				end if
-
-			else
-				if( lex.ctx->deflen = 0 ) then
-					DZstrAssignW( lex.ctx->deftext, symbGetDefineTextW( s ) )
-				else
-					DZstrAssign( lex.ctx->deftext, _
-								 str( *symbGetDefineTextW( s ) ) + *lex.ctx->defptr )
-				end if
-			end if
-
-			lgt = symbGetSizeOf( s )
-			fbSemanticModelMacroSegment(observation, 0, -1, -1, "definition-text", 0, lgt)
-			fbSemanticModelMacroNumericSegment(observation, s->def.semantic_numeric_head, 0, lgt)
+	else
+		if( symbGetDefineIsArgless( @s ) ) then
+			if( hMatchEmptyMacroCall( s ) = FALSE ) then return FALSE
 		end if
 
+		'' Includes can switch source encodings. Preserve any unread
+		'' suffix from the enclosing expansion in the current format.
+		if( wide ) then
+			if( symbGetType( @s ) = FB_DATATYPE_WCHAR ) then
+				if( lex.ctx->deflen = 0 ) then
+					DWstrAssign( lex.ctx->deftextw, symbGetDefineTextW( @s ) )
+				else
+					DWstrAssign( lex.ctx->deftextw, *symbGetDefineTextW( @s ) + *lex.ctx->defptrw )
+				end if
+			else
+				if( lex.ctx->deflen = 0 ) then
+					DWstrAssignA( lex.ctx->deftextw, symbGetDefineText( @s ) )
+				else
+					DWstrAssign( lex.ctx->deftextw, wstr( *symbGetDefineText( @s ) ) + *lex.ctx->defptrw )
+				end if
+			end if
+		else
+			if( symbGetType( @s ) = FB_DATATYPE_WCHAR ) then
+				if( lex.ctx->deflen = 0 ) then
+					DZstrAssignW( lex.ctx->deftext, symbGetDefineTextW( @s ) )
+				else
+					DZstrAssign( lex.ctx->deftext, str( *symbGetDefineTextW( @s ) ) + *lex.ctx->defptr )
+				end if
+			else
+				if( lex.ctx->deflen = 0 ) then
+					DZstrAssign( lex.ctx->deftext, symbGetDefineText( @s ) )
+				else
+					DZstrAssign( lex.ctx->deftext, *symbGetDefineText( @s ) + *lex.ctx->defptr )
+				end if
+			end if
+		end if
+		lgt = symbGetSizeOf( @s )
+		fbSemanticModelMacroSegment(observation, 0, -1, -1, "definition-text", 0, lgt)
+		fbSemanticModelMacroNumericSegment(observation, s.def.semantic_numeric_head, 0, lgt)
 	end if
 
-	''
-	lex.ctx->defptr = lex.ctx->deftext.data
-	ending.end_line = lex.ctx->linenum
-	ending.end_column = lex.ctx->column
-	ending.raw_end_line = lex.ctx->raw_linenum
-	ending.raw_end_column = lex.ctx->column
-	replacement_units = lgt
+	if( wide ) then
+		lex.ctx->defptrw = lex.ctx->deftextw.data
+	else
+		lex.ctx->defptr = lex.ctx->deftext.data
+	end if
+	with expansion.ending
+		.end_line = lex.ctx->linenum
+		.end_column = lex.ctx->column
+		.raw_end_line = lex.ctx->raw_linenum
+		.raw_end_column = lex.ctx->column
+	end with
+	expansion.replacement_units = lgt
 	fbSemanticModelMacroPushOrigin(observation, lex.ctx->deflen, lgt)
 	lex.ctx->deflen += lgt
-
-	'' force a re-read
-	lex.ctx->currchar = cuint( INVALID )
-
 	return TRUE
-
-end function
-
-'' The wchar macro scanner mirrors hLoadMacro() and keeps the same state flow.
-''
-private function hLoadMacroW _
-	( _
-		byref s as FBSYMBOL, byval observation as longint, _
-		byref argument_count as integer, byref ending as LEX_LOCATION, byref outcome as string _
-	) as integer
-
-	dim as FB_DEFPARAM ptr param = any, nextparam = any
-	dim as FB_DEFTOK ptr dt = any
-	dim as FBTOKEN t
-	dim as LEXPP_ARGTB ptr argtb = any
-	dim as integer prntcnt = any, num = any, reached_vararg = any, is_variadic = any
-	dim as wstring ptr argtext = any
-	static as DWSTRING text, quotew, quotequotew, dollarquotew
-
-	function = -1
-	if( quotew.data = NULL ) then
-		DWstrAssignA( quotew, QUOTE )
-		DWstrAssignA( quotequotew, QUOTE )
-		DWstrConcatAssignA( quotequotew, QUOTE )
-		DWstrAssignA( dollarquotew, "$" )
-		DWstrConcatAssignA( dollarquotew, QUOTE )
-	end if
-
-	dim as integer hasParens = any
-	if( hBeginMacroInvocation( s, hasParens, param, argtb, is_variadic, outcome ) = FALSE ) then
-		exit function
-	end if
-
-	prntcnt = 1
-	reached_vararg = FALSE
-
-	var readdchar = -1
-	dim as integer segment_ordinal = 0
-
-	'' for each arg
-	num = 0 '' num represents the current last cleared/used entry in the argtb
-	do
-		if( argtb ) then
-			'' argtb entries must be cleared! (it's a NOCLEAR list)
-			DWstrZero( argtb->tb(num).textw )
-			hClearMacroSource(argtb->tb(num))
-		end if
-
-		nextparam = symbGetDefParamNext( param )
-
-		'' Last param?
-		if( nextparam = NULL ) then
-			reached_vararg = is_variadic
-		end if
-
-		'' read text until a comma or right-parentheses is found
-		do
-			lexNextToken( @t, LEXCHECK_NOWHITESPC or _
-							  LEXCHECK_NOSUFFIX or _
-							  LEXCHECK_NOQUOTES or _
-							  LEXCHECK_NOPERIOD )
-
-			select case as const t.id
-			'' (
-			case CHAR_LPRNT
-				prntcnt += 1
-
-			'' )
-			case CHAR_RPRNT
-				if( prntcnt > 0 ) then
-					prntcnt -= 1
-
-					'' determine if we need to add back the right paren ')'
-					'' if parens were optional and we didn't have any parens
-					'' for this macro to start with, we need to add back the
-					'' right paren ')' since it will be needed by the caller.
-					if( prntcnt = 0 ) then
-						if( (symbGetDefineFlags( @s ) and FB_DEFINE_FLAGS_NEEDPARENS) = 0 ) then
-							if( hasParens = FALSE ) then
-								if( argtb->count >= symbGetDefineParams( @s ) ) then
-									if( pp.invoking > 1 ) then
-										readdchar = CHAR_RPRNT
-									end if
-								end if
-							end if
-						end if
-
-						'' Closing ')'
-						exit do
-					end if
-				end if
-
-			'' ,
-			case CHAR_COMMA
-				'' A comma indicates the next arg, so we should
-				'' end the current arg now, unless we're at the
-				'' "..." vararg, which just "absorbs" everything
-				'' until the closing ')'.
-				if( prntcnt = 1 ) then
-
-					'' Check if comma is ending the macro list of arguments:
-					'' if parens are optional and we didn't have any parens
-					'' for this macro to start with, and we now have enough
-					'' arguments to satisfy the macro, then we can consider
-					'' the macro call complete.  Add back the comma for the
-					'' caller.
-					if( (symbGetDefineFlags( @s ) and FB_DEFINE_FLAGS_NEEDPARENS) = 0 ) then
-						if( is_variadic = FALSE ) then
-							if( hasParens = FALSE ) then
-								if( argtb->count >= symbGetDefineParams( @s ) ) then
-									if( pp.invoking > 1 ) then
-										readdchar = CHAR_COMMA
-									end if
-									prntcnt = 0
-									exit do
-								end if
-							end if
-						end if
-					end if
-
-					if( argtb ) then
-						if( argtb->count = 0 ) then
-							argtb->count = 1
-						end if
-						argtb->count += 1
-					endif
-					if( reached_vararg = FALSE ) then
-						exit do
-					end if
-				end if
-
-			case FB_TK_STMTSEP
-				if( not hasParens ) then
-					readdchar = CHAR_COLON
-					if( prntcnt > 0 ) then
-						prntcnt -= 1
-					end if
-					exit do
-				end if
-
-			case FB_TK_EOL, FB_TK_EOF
-				if( hasParens ) then
-					hReportMacroError( s, FB_ERRMSG_EXPECTEDRPRNT )
-					prntcnt = 0
-				else
-					if( prntcnt > 0 ) then
-						prntcnt -= 1
-					end if
-					readdchar = iif(t.id = FB_TK_EOF, 0, CHAR_LF)
-				end if
-				exit do
-
-			case FB_TK_COMMENT
-				if( hasParens ) then
-					if( argtb ) then
-						if( argtb->count = 0 ) then
-							argtb->count = 1
-						end if
-					end if
-				else
-					fbSemanticModelAcceptComment(t.id, t.source)
-					do
-						'' Continue through the private token buffer used for macro
-						'' arguments.  The shared lookahead belongs to the outer lexer.
-						lexNextToken( @t, LEX_FLAGS or LEXCHECK_NOMULTILINECOMMENT )
-
-						select case t.id
-						case FB_TK_EOL, FB_TK_EOF
-							exit do
-						end select
-					loop
-
-					readdchar = iif(t.id = FB_TK_EOF, 0, CHAR_LF)
-					if( prntcnt > 0 ) then
-						prntcnt -= 1
-					end if
-
-					exit do
-				end if
-
-			case CHAR_SPACE, CHAR_TAB
-
-			case else
-				if( argtb ) then
-					if( argtb->count = 0 ) then
-						argtb->count = 1
-					end if
-				endif
-
-			end select
-
-			'' we are still in an argument, so just join the current
-			'' token to the current argument
-			if( argtb <> NULL ) then
-				if( t.dtype <> FB_DATATYPE_WCHAR ) then
-					hObserveMacroSource(argtb->tb(num), t.source)
-					fbSemanticModelMacroArgumentCapture(argtb->tb(num).semantic_numeric_head, @t, argtb->tb(num).textw.len)
-					DWstrConcatAssignA( argtb->tb(num).textw, t.text )
-				else
-					hObserveMacroSource(argtb->tb(num), t.source)
-					fbSemanticModelMacroArgumentCapture(argtb->tb(num).semantic_numeric_head, @t, argtb->tb(num).textw.len)
-					DWstrConcatAssign( argtb->tb(num).textw, t.textw )
-				end if
-			end if
-		loop
-
-		hTrimMacroArg( argtb, num, TRUE )
-
-		'' Reached closing parentheses?
-		if( prntcnt = 0 ) then
-			'' End of param list not yet reached?
-			if( nextparam ) then
-				'' Too few args specified. This is an error, unless it's
-				'' only the "..." vararg param that wasn't given any arg.
-				hAddMissingMacroArgs( @s, nextparam, argtb, num, is_variadic, TRUE )
-			end if
-
-			exit do
-		end if
-
-		'' Reached end of param list?
-		if( nextparam = NULL ) then
-			'' Too many args specified
-			hReportMacroError( s, FB_ERRMSG_ARGCNTMISMATCH )
-			'' error recovery: skip until next ')'
-			hSkipUntil( CHAR_RPRNT, TRUE, LEX_FLAGS )
-			exit do
-		end if
-
-		'' Next
-		param = nextparam
-		num += 1
-	loop
-
-	'' text = ""
-	DWstrAssign( text, NULL )
-
-	ending = t.source
-	if( argtb <> NULL ) then
-		argument_count = argtb->count
-		for argument as integer = 0 to num
-			fbSemanticModelMacroArgument(observation, argument, @argtb->tb(argument), TRUE)
-		next
-	end if
-	'' should we call a function to get definition text?
-	if( symbGetMacroCallbackZ( @s ) <> NULL ) then
-		'' call function
-		fbSemanticModelMacroPhase("callback")
-		dim as integer errnum = FB_ERRMSG_OK
-		'' hander for wstring?
-		if( symbGetMacroCallbackW( @s ) ) then
-			var res = symbGetMacroCallbackW( @s )( argtb, errnum )
-			fbSemanticModelMacroCallbackW(observation, res, errnum)
-			if( errnum = FB_ERRMSG_OK ) then
-				DWstrAssign( text, res )
-			else
-				outcome = "failed"
-				hReportMacroError( s, errnum )
-			end if
-		else
-			var res = symbGetMacroCallbackZ( @s )( argtb, errnum )
-			fbSemanticModelMacroCallback(observation, res, errnum)
-			if( errnum = FB_ERRMSG_OK ) then
-				DWstrAssignA( text, res )
-			else
-				outcome = "failed"
-				hReportMacroError( s, errnum )
-			end if
-		end if
-		fbSemanticModelMacroSegment(observation, 0, -1, -1, "callback", 0, text.len)
-		segment_ordinal = 1
-
-	'' just load text as-is
-	else
-		if( argtb ) then
-			dt = symbGetDefineHeadToken( @s )
-			dim as integer token_ordinal = 0
-			do while( dt )
-				dim as integer offset = text.len
-				dim as integer parameter = -1
-				dim as string segment_kind = "text"
-				select case as const( symbGetDefTokType( dt ) )
-				'' parameter?
-				case FB_DEFTOK_TYPE_PARAM
-					parameter = symbGetDefTokParamNum(dt)
-					segment_kind = "parameter"
-					assert( symbGetDefTokParamNum( dt ) <= num )
-					argtext = argtb->tb( symbGetDefTokParamNum( dt ) ).textw.data
-
-					'' Only if not empty ("..." param can be empty)
-					if( argtext <> NULL ) then
-						DWstrConcatAssign( text, argtext )
-					end if
-
-				'' stringize parameter?
-				case FB_DEFTOK_TYPE_PARAMSTR
-					parameter = symbGetDefTokParamNum(dt)
-					segment_kind = "stringify"
-					assert( symbGetDefTokParamNum( dt ) <= num )
-					argtext = argtb->tb( symbGetDefTokParamNum( dt ) ).textw.data
-
-					'' Only if not empty ("..." param can be empty)
-					if( argtext <> NULL ) then
-						'' don't escape, preserve the sequencies as-is
-						DWstrConcatAssign( text, dollarquotew.data )
-						DWstrConcatAssign( text, hReplaceW( argtext, quotew.data, quotequotew.data, _
-													argtb->tb( symbGetDefTokParamNum( dt ) ).textw.len ) )
-						DWstrConcatAssign( text, quotew.data )
-					else
-						'' If it's empty, produce an empty string ("")
-						DWstrConcatAssign( text, quotequotew.data )
-					end if
-
-				'' ordinary text..
-				case FB_DEFTOK_TYPE_TEX
-					DWstrConcatAssignA( text, symbGetDefTokText( dt ) )
-
-				'' unicode text?
-				case FB_DEFTOK_TYPE_TEXW
-					DWstrConcatAssign( text, symbGetDefTokTextW( dt ) )
-				end select
-				fbSemanticModelMacroSegment(observation, segment_ordinal, token_ordinal, parameter, segment_kind, offset, text.len - offset)
-				if( segment_kind = "parameter" ) then
-					fbSemanticModelMacroNumericSegment(observation, argtb->tb(parameter).semantic_numeric_head, offset, text.len - offset)
-				elseif( segment_kind = "text" ) then
-					fbSemanticModelMacroNumericSegment(observation, dt->semantic_numeric_head, offset, text.len - offset)
-				end if
-				segment_ordinal += 1
-				token_ordinal += 1
-
-				'' next
-				dt = symbGetDefTokNext( dt )
-			loop
-
-		end if
-	end if
-
-	if( argtb <> NULL ) then
-		for argument as integer = 0 to num
-			DWstrAssign(argtb->tb(argument).textw, NULL)
-		next
-		listDelNode(@pp.argtblist, argtb)
-	end if
-	if( readdchar <> -1 ) then
-		fbSemanticModelMacroSegment(observation, segment_ordinal, -1, -1, "restored-delimiter", text.len, 1)
-		DWstrConcatAssignA( text, chr(readdchar) )
-	end if
-
-	if( lex.ctx->deflen = 0 ) then
-		DWstrAssign( lex.ctx->deftextw, text.data )
-	else
-		DWstrAssign( lex.ctx->deftextw, *text.data + *lex.ctx->defptrw )
-	end if
-
-	pp.invoking -= 1
-
-	function = len( *text.data )
-
-end function
-
-''::::
-private function hLoadDefineW _
-	( _
-		byval s as FBSYMBOL ptr, byval observation as longint, _
-		byref replacement_units as integer, byref argument_count as integer, _
-		byref ending as LEX_LOCATION, byref outcome as string _
-	) as integer
-
-	static as DWSTRING text, quotew, dollarquotew
-	dim as integer lgt = any
-
-	if( s = NULL ) then return FALSE
-	if( quotew.data = NULL ) then
-		DWstrAssignA( quotew, QUOTE )
-		DWstrAssignA( dollarquotew, "$" )
-		DWstrConcatAssignA( dollarquotew, QUOTE )
-	end if
-
-	'' define has args?
-	if( symbGetDefineParams( s ) > 0 ) then
-
-		lgt = hLoadMacroW( *s, observation, argument_count, ending, outcome )
-		if( lgt = -1 ) then
-			return FALSE
-		end if
-
-	'' no args
-	else
-
-		'' should we call a function to get definition text?
-		if( symbGetDefineCallback( s ) <> NULL ) then
-			'' call function
-			fbSemanticModelMacroPhase("callback")
-			var callback_text = symbGetDefineCallback(s)()
-			fbSemanticModelMacroCallback(observation, callback_text, FB_ERRMSG_OK)
-			if( symbGetDefineFlags( s ) and FB_DEFINE_FLAGS_STR ) then
-				DWstrAssign( text, dollarquotew.data )
-				DWstrConcatAssignA( text, callback_text )
-				DWstrConcatAssign( text, quotew.data )
-			else
-				DWstrAssignA( text, callback_text )
-			end if
-
-			if( lex.ctx->deflen = 0 ) then
-				DWstrAssign( lex.ctx->deftextw, text.data )
-			else
-				DWstrAssign( lex.ctx->deftextw, *text.data + *lex.ctx->defptrw )
-			end if
-
-			lgt = len( *text.data )
-			fbSemanticModelMacroSegment(observation, 0, -1, -1, "callback", 0, lgt)
-
-		'' just load text as-is
-		else
-
-			'' arg-less macro?
-			if( symbGetDefineIsArgless( s ) ) then
-				var hasParens = FALSE
-				var hasWhitespace = lexEatWhitespace( )
-
-				'' '('?
-				if( lexCurrentChar( ) = CHAR_LPRNT ) then
-					hasParens = TRUE
-				end if
-
-				if( (symbGetDefineFlags( s ) and FB_DEFINE_FLAGS_NEEDPARENS) <> 0 ) then
-					if( hasParens = FALSE ) then
-						'' not an error, macro can be passed as param to other macros
-						return FALSE
-					end if
-				else
-					'' parens optional? then whitespace before '(' will determine that the '('
-					'' is part of the first argument instead of starting the argument list
-					hasParens and= not hasWhitespace
-				end if
-
-				if( hasParens ) then
-					lexEatChar( )
-					lexEatWhitespace( )
-
-					'' ')'
-					if( lexCurrentChar( ) <> CHAR_RPRNT ) then
-						errReport( FB_ERRMSG_EXPECTEDRPRNT )
-					else
-						lexEatChar( )
-					end if
-				end if
-			end if
-
-			if( symbGetType( s ) <> FB_DATATYPE_WCHAR ) then
-				if( lex.ctx->deflen = 0 ) then
-					DWstrAssignA( lex.ctx->deftextw, symbGetDefineText( s ) )
-				else
-					DWstrAssign( lex.ctx->deftextw, _
-								 wstr( *symbGetDefineText( s ) ) + *lex.ctx->defptrw )
-				end if
-
-			else
-				if( lex.ctx->deflen = 0 ) then
-					DWstrAssign( lex.ctx->deftextw, symbGetDefineTextW( s ) )
-				else
-					DWstrAssign( lex.ctx->deftextw, _
-								 *symbGetDefineTextW( s ) + *lex.ctx->defptrw )
-				end if
-			end if
-
-			lgt = symbGetSizeOf( s )
-			fbSemanticModelMacroSegment(observation, 0, -1, -1, "definition-text", 0, lgt)
-			fbSemanticModelMacroNumericSegment(observation, s->def.semantic_numeric_head, 0, lgt)
-		end if
-
-	end if
-
-	''
-	lex.ctx->defptrw = lex.ctx->deftextw.data
-	ending.end_line = lex.ctx->linenum
-	ending.end_column = lex.ctx->column
-	ending.raw_end_line = lex.ctx->raw_linenum
-	ending.raw_end_column = lex.ctx->column
-	replacement_units = lgt
-	fbSemanticModelMacroPushOrigin(observation, lex.ctx->deflen, lgt)
-	lex.ctx->deflen += lgt
-
-	return TRUE
-
 end function
 
 ''::::
@@ -1258,13 +764,14 @@ function ppDefineLoad _
 	end if
 
 	dim as integer loaded = any
-	dim as longint observation = fbSemanticModelMacroBegin(s, source)
-	dim as LEX_LOCATION ending = source
+	dim as PPMACROEXPANSION expansion
+	expansion.observation = fbSemanticModelMacroBegin(s, source)
+	expansion.ending = source
 	dim as integer previous_errors = errGetCount( )
 
 	'' Check the snapshot size before walking either of its arrays.
 	if( (saved.depth >= LEX_MAXMACROSTACK) orelse hMacroIsActive( *s, saved ) ) then
-		fbSemanticModelMacroResult(observation, "recursive", NULL, 0, FALSE, 0, ending)
+		fbSemanticModelMacroResult(expansion.observation, "recursive", NULL, 0, FALSE, 0, expansion.ending)
 		errReport( FB_ERRMSG_RECURSIVEMACRO )
 		'' error recovery: skip
 		hSkipUntil( INVALID, FALSE, LEX_FLAGS )
@@ -1272,22 +779,17 @@ function ppDefineLoad _
 	end if
 
 	var olddeflen = lex.ctx->deflen
-	dim as integer replacement_units = 0, argument_count = 0
-	dim as string outcome = "expanded"
+	expansion.outcome = "expanded"
 	dim as string previous_phase = fbSemanticModelMacroCurrentPhase( )
 	dim as longint previous_loader
-	fbSemanticModelMacroEnter(observation, previous_loader)
+	fbSemanticModelMacroEnter(expansion.observation, previous_loader)
 
-	if( env.inf.format = FBFILE_FORMAT_ASCII ) then
-		loaded = hLoadDefine( s, observation, replacement_units, argument_count, ending, outcome )
-	else
-		loaded = hLoadDefineW( s, observation, replacement_units, argument_count, ending, outcome )
-	end if
+	loaded = hLoadDefine( *s, expansion )
 	fbSemanticModelMacroLeave(previous_loader, previous_phase)
-	if( (loaded = FALSE) and (outcome = "expanded") ) then outcome = "not-invoked"
-	if( (outcome = "expanded") and (errGetCount( ) <> previous_errors) ) then outcome = "recovered"
-	fbSemanticModelMacroResult(observation, outcome, lex.ctx->defptr, replacement_units, _
-		env.inf.format <> FBFILE_FORMAT_ASCII, argument_count, ending)
+	if( (loaded = FALSE) and (expansion.outcome = "expanded") ) then expansion.outcome = "not-invoked"
+	if( (expansion.outcome = "expanded") and (errGetCount( ) <> previous_errors) ) then expansion.outcome = "recovered"
+	fbSemanticModelMacroResult(expansion.observation, expansion.outcome, lex.ctx->defptr, expansion.replacement_units, _
+		env.inf.format <> FBFILE_FORMAT_ASCII, expansion.argument_count, expansion.ending)
 
 	'' Not empty?
 	if( (loaded <> FALSE) and (lex.ctx->deflen > olddeflen) ) then
@@ -1306,7 +808,6 @@ end function
 '':::::
 private function hRtrimMacroText _
 	( _
-		byval tokhead as FB_DEFTOK ptr, _
 		byval toktail as FB_DEFTOK ptr _
 	) as FB_DEFTOK ptr
 
@@ -1327,12 +828,7 @@ private function hRtrimMacroText _
 		end select
 	loop
 
-	if( toktail = NULL ) then
-		function = NULL
-	else
-		function = tokhead
-	end if
-
+	return toktail
 end function
 
 '':::::
@@ -1417,7 +913,8 @@ private function hReadMacroText _
 						'' no LEX_FLAGS, white-spaces must be skipped
 						lexSkipToken( )
 
-						tokhead = hRtrimMacroText( tokhead, toktail )
+						toktail = hRtrimMacroText( toktail )
+						if( toktail = NULL ) then tokhead = NULL
 
 						exit do
 					end if
@@ -1475,7 +972,7 @@ private function hReadMacroText _
 			lexSkipToken( LEX_FLAGS )
 
 		'' identifier? check if it's a parameter (params can be keywords too)
-		case FB_TKCLASS_IDENTIFIER, FB_TKCLASS_KEYWORD, FB_TKCLASS_QUIRKWD
+		case FB_TKCLASS_IDENTIFIER to FB_TKCLASS_QUIRKWD
 			toktail = symbAddDefineTok( toktail, FB_DEFTOK_TYPE_TEX )
 			if( tokhead = NULL ) then
 				tokhead = toktail
@@ -1585,101 +1082,165 @@ private function hFindDisabledCommandReplacement _
 end function
 
 '':::::
+'' The temporary parameter list belongs to this declaration until
+'' symbAddDefineMacro accepts it. A plain name and a name followed by
+'' empty parentheses have the same count but different invocation rules.
+type PPDEFINEHEADER
+	paramhead as FB_DEFPARAM ptr
+	params as integer
+	flags as FB_DEFINE_FLAGS
+	isargless as boolean
+	rejected as boolean
+	previous_errors as integer
+end type
+
+private function hDefinitionRejected( byref header as const PPDEFINEHEADER ) as boolean
+	return header.rejected orelse (errGetCount( ) <> header.previous_errors)
+end function
+
 private sub hReadDefineText _
 	( _
 		byval sym as FBSYMBOL ptr, _
 		byval defname as zstring ptr, _
-		byval isargless as integer, _
-		byval ismultiline as integer, _
-		byval flags as integer _
+		byref header as const PPDEFINEHEADER, _
+		byval ismultiline as integer _
 	)
 
-	dim as zstring ptr text = any
-	dim as wstring ptr textw = any
 	dim as integer numeric_head = 0
-
-	if( env.inf.format = FBFILE_FORMAT_ASCII ) then
-		'' LITERAL*
+	dim as zstring ptr text = NULL
+	dim as wstring ptr textw = NULL
+	var narrow = (env.inf.format = FBFILE_FORMAT_ASCII)
+	if( narrow ) then
 		text = ppReadLiteral( ismultiline, @numeric_head )
-
-		'' already defined? if there are no differences, do nothing..
-		if( sym <> NULL ) then
-			if( (symbGetDefineParams( sym ) > 0) orelse _
-			    (symbGetType( sym ) <> FB_DATATYPE_CHAR) orelse _
-			    (*symbGetDefineText( sym ) <> *text) ) then
-				errReportEx( FB_ERRMSG_DUPDEFINITION, defname )
-			end if
-		else
-			dim as FBSYMBOL ptr added = symbAddDefine( defname, text, len( *text ), isargless, , flags )
-			if( added = NULL ) then
-				hReportRedefinition( NULL, defname )
-			else
-				added->def.semantic_numeric_head = numeric_head
-			end if
-		end if
-
-	'' unicode..
 	else
-		'' LITERAL*
 		textw = ppReadLiteralW( ismultiline, @numeric_head )
+	end if
 
-		'' already defined? if there are no differences, do nothing..
-		if( sym <> NULL ) then
-			if( (symbGetDefineParams( sym ) > 0) orelse _
-			    (symbGetType( sym ) <> FB_DATATYPE_WCHAR) orelse _
-			    (*symbGetDefineTextW( sym ) <> *textw) ) then
-				errReportEx( FB_ERRMSG_DUPDEFINITION, defname )
-			end if
-		else
-			dim as FBSYMBOL ptr added = symbAddDefineW( defname, textw, len( *textw ), isargless, , flags )
-			if( added = NULL ) then
-				hReportRedefinition( NULL, defname )
+	'' Consume the body for recovery, but never publish a failed read.
+	if( hDefinitionRejected( header ) ) then exit sub
+
+	if( sym <> NULL ) then
+		'' A zero-argument macro consumes parentheses. Repeating just its
+		'' replacement text as an object-like define would change expansion.
+		var different = (symbGetDefineParams( sym ) <> 0) orelse _
+			(cbool( symbGetDefineIsArgless( sym ) ) <> header.isargless)
+		if( header.isargless ) then
+			different or= (((symbGetDefineFlags( sym ) xor header.flags) and FB_DEFINE_FLAGS_NEEDPARENS) <> 0)
+		end if
+		if( different = FALSE ) then
+			if( narrow ) then
+				different = (symbGetType( sym ) <> FB_DATATYPE_CHAR) orelse _
+					(*symbGetDefineText( sym ) <> *text)
 			else
-				added->def.semantic_numeric_head = numeric_head
+				different = (symbGetType( sym ) <> FB_DATATYPE_WCHAR) orelse _
+					(*symbGetDefineTextW( sym ) <> *textw)
 			end if
 		end if
+		if( different ) then errReportEx( FB_ERRMSG_DUPDEFINITION, defname )
+		exit sub
+	end if
 
+	dim as FBSYMBOL ptr added
+	if( narrow ) then
+		added = symbAddDefine( *defname, text, header.isargless, , header.flags )
+	else
+		added = symbAddDefineW( *defname, textw, header.isargless, , header.flags )
+	end if
+
+	if( added = NULL ) then
+		hReportRedefinition( NULL, defname )
+	else
+		added->def.semantic_numeric_head = numeric_head
 	end if
 end sub
 
 private function hMatchParamEllipsis( ) as integer
-
 	const FLAGS = LEXCHECK_NODEFINE or LEXCHECK_NOSYMBOL
+	const DOTS = len( "..." )
 
-	function = FALSE
+	'' Leave an incomplete ellipsis for the closing-parenthesis check.
+	if( lexGetToken( FLAGS ) <> CHAR_DOT ) then return FALSE
+	for i as integer = 1 to DOTS - 1
+		if( lexGetLookAhead( i, FLAGS ) <> CHAR_DOT ) then return FALSE
+	next
+	for i as integer = 1 to DOTS
+		lexSkipToken( FLAGS )
+	next
+	return TRUE
+end function
 
-	'' '...' ?
-	if( lexGetToken( FLAGS ) = CHAR_DOT ) then
-		if( lexGetLookAhead( 1, FLAGS ) = CHAR_DOT ) then
-			if( lexGetLookAhead( 2, FLAGS ) = CHAR_DOT ) then
-				'' Skip the dots
-				lexSkipToken( FLAGS )
-				lexSkipToken( FLAGS )
-				lexSkipToken( FLAGS )
-				function = TRUE
+private sub hReadDefineParams( byref header as PPDEFINEHEADER )
+	const FLAGS = LEXCHECK_NODEFINE or LEXCHECK_NOSYMBOL
+	dim as FB_DEFPARAM ptr lastparam = NULL
+
+	lexSkipToken( FLAGS )
+	if( lexGetToken( FLAGS ) = CHAR_RPRNT ) then
+		header.isargless = TRUE
+	else
+		do
+			'' The temporary parameter hash has exactly FB_MAXDEFINEARGS
+			'' slots. Recover through the rest of the header before reading
+			'' a multiline body, so its directives cannot run at file scope.
+			if( header.params >= FB_MAXDEFINEARGS ) then
+				errReport( FB_ERRMSG_TOOMANYPARAMS )
+				header.rejected = TRUE
+				hSkipUntil( CHAR_RPRNT, TRUE, LEX_FLAGS )
+				exit sub
 			end if
-		end if
+
+			dim as FB_DEFPARAM ptr param
+			select case as const lexGetClass( )
+			case FB_TKCLASS_IDENTIFIER to FB_TKCLASS_QUIRKWD
+				param = symbAddDefineParam( lastparam, lexGetText( ) )
+			case else
+				errReport( FB_ERRMSG_EXPECTEDIDENTIFIER )
+				header.rejected = TRUE
+				hSkipUntil( CHAR_RPRNT, TRUE, LEX_FLAGS )
+				exit sub
+			end select
+			if( param = NULL ) then
+				errReport( FB_ERRMSG_DUPDEFINITION )
+				header.rejected = TRUE
+			else
+				if( header.paramhead = NULL ) then header.paramhead = param
+				lastparam = param
+			end if
+			header.params += 1
+			lexSkipToken( FLAGS )
+			if( lexGetToken( FLAGS ) <> CHAR_COMMA ) then exit do
+			lexSkipToken( FLAGS )
+		loop
+
+		'' Only the final named argument may be variadic.
+		if( hMatchParamEllipsis( ) ) then header.flags or= FB_DEFINE_FLAGS_VARIADIC
 	end if
 
-end function
+	if( lexGetToken( LEX_FLAGS ) <> CHAR_RPRNT ) then
+		errReport( FB_ERRMSG_EXPECTEDRPRNT )
+		header.rejected = TRUE
+		hSkipUntil( CHAR_RPRNT, TRUE, LEX_FLAGS )
+	else
+		lexSkipToken( LEX_FLAGS and (not LEXCHECK_NOWHITESPC) )
+	end if
+end sub
 
 private function hMacroDefinitionsMatch _
 	( _
-		byval sym as FBSYMBOL ptr, _
+		byref sym as FBSYMBOL, _
 		byval tokhead as FB_DEFTOK ptr, _
 		byval params as integer, _
 		byval flags as FB_DEFINE_FLAGS _
 	) as integer
 
-	if( symbGetDefineParams( sym ) <> params ) then
+	if( symbGetDefineParams( @sym ) <> params ) then
 		return FALSE
 	end if
 
-	if( symbGetDefineFlags( sym ) <> flags ) then
+	if( symbGetDefineFlags( @sym ) <> flags ) then
 		return FALSE
 	end if
 
-	var oldtok = symbGetDefineHeadToken( sym )
+	var oldtok = symbGetDefineHeadToken( @sym )
 	var newtok = tokhead
 
 	while( (oldtok <> NULL) andalso (newtok <> NULL) )
@@ -1703,6 +1264,10 @@ private function hMacroDefinitionsMatch _
 			if( *symbGetDefTokTextW( oldtok ) <> *symbGetDefTokTextW( newtok ) ) then
 				return FALSE
 			end if
+
+		case else
+			'' An unknown payload has no equivalence rule.
+			return FALSE
 		end select
 
 		oldtok = symbGetDefTokNext( oldtok )
@@ -1719,15 +1284,13 @@ end function
 ''                      ENDMACRO .
 sub ppDefine( byval ismultiline as integer )
 	static as zstring * FB_MAXNAMELEN+1 defname
-	dim as integer params = any, isargless = any, flags = any
-	dim as FB_DEFPARAM ptr paramhead = any, lastparam = any
-	dim as FBSYMBOL ptr sym = any
+	dim as integer flags = any
+	dim as FBSYMBOL ptr sym = NULL
 	dim as FBSYMCHAIN ptr chain_ = any
 	dim as FBSYMBOL ptr base_parent = any
-	dim as FB_DEFTOK ptr tokhead = any
-	dim as FB_DEFINE_FLAGS define_flags = any
-	dim as integer previous_errors = errGetCount( )
-	dim as integer was_defined = FALSE
+	dim as PPDEFINEHEADER header
+	header.previous_errors = errGetCount( )
+	header.flags = FB_DEFINE_FLAGS_NEEDPARENS
 
 	'' note: using the PP hashtb here, so any non-PP keyword won't be found
 
@@ -1750,11 +1313,12 @@ sub ppDefine( byval ismultiline as integer )
 	'' contains a period? (with LEX_FLAGS it won't skip white spaces)
 	if( lexGetToken( flags ) = CHAR_DOT ) then
 		errReport( FB_ERRMSG_CANTINCLUDEPERIODS )
+		header.rejected = TRUE
 	end if
 
 	if( chain_ <> NULL ) then
 		sym = chain_->sym
-		if( symbIsDisabledCommand( sym ) ) then
+		if( (sym <> NULL) andalso symbIsDisabledCommand( sym ) ) then
 			sym = hFindDisabledCommandReplacement( sym )
 		end if
 		if( symbCanMacroShadowKeyword( sym ) ) then
@@ -1770,154 +1334,60 @@ sub ppDefine( byval ismultiline as integer )
 				sym = NULL
 			else
 				hReportRedefinition( sym, @defname )
-				'' error recovery: fake an id
-				defname = *symbUniqueLabel( )
+				header.rejected = TRUE
+				sym = NULL
 			end if
 		end if
-	else
-		sym = NULL
 	end if
-	if( sym <> NULL ) then was_defined = symbIsDefine(sym)
+	var was_defined = (sym <> NULL)
 
-	params = 0
-	paramhead = NULL
-	isargless = FALSE
-	define_flags = FB_DEFINE_FLAGS_NEEDPARENS
-
-
-	'' #macro?
-	if( ismultiline ) then
-		'' '?'?
-		if( lexGetToken( flags ) = CHAR_QUESTION ) then
-			lexSkipToken( LEXCHECK_NODEFINE )
-			define_flags and= NOT FB_DEFINE_FLAGS_NEEDPARENS
-		end if
+	'' A question mark allows a multiline macro to omit parentheses.
+	if( ismultiline andalso (lexGetToken( flags ) = CHAR_QUESTION) ) then
+		lexSkipToken( LEXCHECK_NODEFINE )
+		header.flags and= not FB_DEFINE_FLAGS_NEEDPARENS
 	end if
 
-
-	'' '('?
 	if( lexGetToken( flags ) = CHAR_LPRNT ) then
-		lexSkipToken( LEXCHECK_NODEFINE or LEXCHECK_NOSYMBOL )
+		hReadDefineParams( header )
+	elseif( (ismultiline = FALSE) andalso (lexGetToken( LEX_FLAGS ) = CHAR_SPACE) ) then
+		lexSkipToken( LEX_FLAGS and not LEXCHECK_NOWHITESPC )
+	end if
 
-		'' not arg-less?
-		if( lexGetToken( LEXCHECK_NODEFINE or LEXCHECK_NOSYMBOL ) <> CHAR_RPRNT ) then
-			lastparam = NULL
-			do
-				'' Check before allocating the next parameter.  The parameter
-				'' hash table has exactly FB_MAXDEFINEARGS entries.
-				if( params >= FB_MAXDEFINEARGS ) then
-					errReport( FB_ERRMSG_TOOMANYPARAMS )
-					'' error recovery: skip until next ')'
-					hSkipUntil( CHAR_RPRNT, TRUE )
-					symbDelDefineMacroData( NULL, paramhead )
-					exit sub
-				end if
-
-				select case as const lexGetClass( )
-				case FB_TKCLASS_IDENTIFIER, FB_TKCLASS_KEYWORD, FB_TKCLASS_QUIRKWD
-					lastparam = symbAddDefineParam( lastparam, lexGetText( ) )
-
-				case else
-					errReport( FB_ERRMSG_EXPECTEDIDENTIFIER )
-					'' error recovery: fake a param
-					lastparam = symbAddDefineParam( lastparam, symbUniqueLabel( ) )
-				end select
-
-				if( lastparam = NULL ) then
-					errReport( FB_ERRMSG_DUPDEFINITION )
-				end if
-
-				lexSkipToken( LEXCHECK_NODEFINE or LEXCHECK_NOSYMBOL )
-
-				params += 1
-
-				if( paramhead = NULL ) then
-					paramhead = lastparam
-				end if
-
-				'' ','?
-				if( lexGetToken( LEXCHECK_NODEFINE or LEXCHECK_NOSYMBOL ) <> CHAR_COMMA ) then
-					exit do
-				end if
-
-				lexSkipToken( LEXCHECK_NODEFINE or LEXCHECK_NOSYMBOL )
-			loop
-
-			'' Check for ellipsis after the last parameter's name, before the ')'.
-			'' (variadic macros)
-			if( hMatchParamEllipsis( ) ) then
-				define_flags or= FB_DEFINE_FLAGS_VARIADIC
-			end if
-		else
-			isargless = TRUE
-		end if
-
-		'' ')'
-		if( lexGetToken( LEX_FLAGS ) <> CHAR_RPRNT ) then
-			errReport( FB_ERRMSG_EXPECTEDRPRNT )
-			'' error recovery: skip until next ')'
-			hSkipUntil( CHAR_RPRNT, TRUE, LEX_FLAGS )
-		else
-			lexSkipToken( LEX_FLAGS and (not LEXCHECK_NOWHITESPC) )
-		end if
+	if( header.params = 0 ) then
+		hReadDefineText( sym, @defname, header, ismultiline )
+		sym = hLookupRedefinition( @defname )
 	else
-		if( ismultiline = FALSE ) then
-			if( lexGetToken( LEX_FLAGS ) = CHAR_SPACE ) then
-				'' skip white-spaces
-				lexSkipToken( LEX_FLAGS and not LEXCHECK_NOWHITESPC )
+		'' Always consume the body, including #ENDMACRO. Only a successful
+		'' insertion transfers the lists to the symbol table.
+		var tokhead = hReadMacroText( ismultiline )
+		if( hDefinitionRejected( header ) ) then
+			symbDelDefineMacroData( tokhead, header.paramhead )
+		elseif( sym <> NULL ) then
+			'' Tokens refer to argument numbers, so local parameter names
+			'' may differ between otherwise identical definitions.
+			if( hMacroDefinitionsMatch( *sym, tokhead, header.params, header.flags ) = FALSE ) then
+				errReportEx( FB_ERRMSG_DUPDEFINITION, defname )
+			end if
+			symbDelDefineMacroData( tokhead, header.paramhead )
+		else
+			sym = symbAddDefineMacro( @defname, tokhead, header.params, header.paramhead, header.flags )
+			if( sym = NULL ) then
+				hReportRedefinition( NULL, @defname )
+				symbDelDefineMacroData( tokhead, header.paramhead )
 			end if
 		end if
 	end if
 
-	'' not a macro?
-	if( params = 0 ) then
-		hReadDefineText( sym, @defname, isargless, ismultiline, define_flags )
-		sym = hLookupRedefinition(@defname)
-		if( (sym <> NULL) andalso symbIsDefine(sym) ) then fbSemanticModelExportBinding(sym, semantic_site, TRUE)
-		dim as string action = iif(errGetCount( ) <> previous_errors, "definition-rejected", iif(was_defined, "identical", "define"))
-		dim as LEX_LOCATION ending = lexGetLastLocation( )
-		dim as LEX_LOCATION definition_site = semantic_site
-		if( definition_site.source_file = ending.source_file ) then
-			definition_site.end_line = ending.end_line
-			definition_site.end_column = ending.end_column
-			definition_site.raw_end_line = ending.raw_end_line
-			definition_site.raw_end_column = ending.raw_end_column
-			definition_site.raw_valid and= ending.raw_valid
-			definition_site.is_physical and= ending.is_physical
+	'' A reserved name can be rejected without a diagnostic. Only a
+	'' selected definition can supply a binding for this source range.
+	dim as string action = "definition-rejected"
+	if( (sym <> NULL) andalso symbIsDefine( sym ) ) then
+		fbSemanticModelExportBinding(sym, semantic_site, TRUE)
+		if( hDefinitionRejected( header ) = FALSE ) then
+			action = iif( was_defined, "identical", "define" )
 		end if
-		if( (sym <> NULL) andalso (symbIsDefine(sym) = FALSE) ) then sym = NULL
-		'' A reserved QB/intrinsic name can be rejected without a diagnostic.
-		'' Do not publish that attempt as an accepted definition with no identity.
-		if( sym = NULL ) then action = "definition-rejected"
-		fbSemanticModelMacroLifecycle(sym, action, defname, definition_site)
-		exit sub
-	end if
-
-	'' macro..
-	tokhead = hReadMacroText( ismultiline )
-
-	'' Parameter names are represented by argument numbers in the replacement
-	'' token list, so equivalent definitions can be compared directly even when
-	'' the repeated declaration uses different parameter names.
-	if( sym <> NULL ) then
-		if( hMacroDefinitionsMatch( sym, tokhead, params, define_flags ) = FALSE ) then
-			errReportEx( FB_ERRMSG_DUPDEFINITION, defname )
-		end if
-		symbDelDefineMacroData( tokhead, paramhead )
 	else
-		sym = symbAddDefineMacro( @defname, tokhead, params, paramhead, define_flags )
-		if( sym = NULL ) then
-			hReportRedefinition( NULL, @defname )
-			symbDelDefineMacroData( tokhead, paramhead )
-		end if
-	end if
-	if( (sym <> NULL) andalso symbIsDefine(sym) ) then fbSemanticModelExportBinding(sym, semantic_site, TRUE)
-	dim as string action = iif(errGetCount( ) <> previous_errors, "definition-rejected", iif(was_defined, "identical", "define"))
-	if( (sym = NULL) orelse (symbIsDefine(sym) = FALSE) ) then
-		'' The lifecycle receipt must describe a selected definition, not just the
-		'' spelling that was attempted by the source directive.
 		sym = NULL
-		action = "definition-rejected"
 	end if
 	dim as LEX_LOCATION ending = lexGetLastLocation( )
 	dim as LEX_LOCATION definition_site = semantic_site

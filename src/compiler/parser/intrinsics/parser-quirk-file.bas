@@ -32,6 +32,135 @@
 #include once "ast/ast.bi"
 #include once "tooling/semantic-recovery.bi"
 
+'' The caller owns the file number. Each printed item takes a clone,
+'' including the implicit newline and the end of a USING sequence.
+private function hPrintItems( byval filexpr as ASTNODE ptr, byval islprint as integer ) as integer
+	dim as ASTNODE ptr filexprcopy, expr
+	dim as integer expressions, issemicolon, iscomma, istab, isspc
+
+	function = FALSE
+	dim as integer hasformat = FALSE
+
+	'' (Expression?|SPC(Expression)|TAB(Expression) ';'|"," )*
+	expressions = 0
+	do
+
+		'' (USING Expression{str} ';')?
+		if( hMatch( FB_TK_USING, LEXCHECK_POST_SUFFIX ) ) then
+
+			if( hasformat ) then
+				errReport( FB_ERRMSG_EXPECTEDEOL )
+				filexprcopy = astCloneTree( filexpr )
+				if( rtlPrintUsingEnd( filexprcopy, _
+					islprint ) = FALSE ) then
+					exit function
+				end if
+			end if
+
+			dim as ASTNODE ptr usingexpr
+			hMatchExpressionEx( usingexpr, FB_DATATYPE_STRING )
+
+			if( hMatch( CHAR_SEMICOLON ) = FALSE ) then
+				errReport( FB_ERRMSG_EXPECTEDSEMICOLON )
+			end if
+
+			if( rtlPrintUsingInit( usingexpr, islprint ) = FALSE ) then exit function
+			'' The runtime call now owns the format expression.
+			hasformat = TRUE
+		end if
+
+		'' (Expression?|SPC(Expression)|TAB(Expression)
+		isspc = hMatch( FB_TK_SPC, LEXCHECK_POST_LANG_SUFFIX )
+		istab = FALSE
+		if( isspc = FALSE ) then istab = hMatch( FB_TK_TAB, LEXCHECK_POST_LANG_SUFFIX )
+		if( isspc or istab ) then
+			hMatchLPRNT( )
+			hMatchExpressionEx( expr, FB_DATATYPE_INTEGER )
+			hMatchRPRNT( )
+		else
+			expr = cExpression( )
+		end if
+
+		iscomma = FALSE
+		issemicolon = FALSE
+		if( hMatch( CHAR_COMMA ) ) then
+			if( hasformat ) then
+				'' QB automatically converted them to semi-colons in the editor.
+				errReport( FB_ERRMSG_EXPECTEDSEMICOLON )
+			end if
+			iscomma = TRUE
+		elseif( hMatch( CHAR_SEMICOLON ) ) then
+			issemicolon = TRUE
+		end if
+
+		if( (isspc or istab) and (issemicolon = FALSE) ) then
+			'' only semicolons are supported after SPC()/TAB() (QB editor autocorrected them)
+			errReport( FB_ERRMSG_EXPECTEDSEMICOLON )
+		end if
+
+		'' handle PRINT w/o expressions
+		if( (iscomma = FALSE) andalso _
+			(issemicolon = FALSE) andalso _
+			(expr = NULL) ) then
+			exit do
+		end if
+
+		if( isspc or istab ) then
+			filexprcopy = astCloneTree( filexpr )
+			if( rtlPrintSPCTab( filexprcopy, _
+				expr, _
+				istab, _
+				islprint ) = FALSE ) then
+				exit function
+			end if
+		else
+			if( hasformat = FALSE ) then
+				filexprcopy = astCloneTree( filexpr )
+				if( rtlPrint( filexprcopy, _
+					iscomma, _
+					issemicolon, _
+					expr, _
+					islprint ) = FALSE ) then
+					errReport( FB_ERRMSG_INVALIDDATATYPES )
+				end if
+
+			else
+				filexprcopy = astCloneTree( filexpr )
+				if( rtlPrintUsing( filexprcopy, _
+					expr, _
+					iscomma, _
+					issemicolon, _
+					islprint ) = FALSE ) then
+					errReport( FB_ERRMSG_INVALIDDATATYPES )
+				end if
+			end if
+		end if
+
+		expressions += 1
+	loop while( iscomma or issemicolon )
+
+	if( hasformat = FALSE ) then
+		if( expressions = 0 ) then
+			filexprcopy = astCloneTree( filexpr )
+			if( rtlPrint( filexprcopy, _
+				FALSE, _
+				FALSE, _
+				NULL, _
+				islprint ) = FALSE ) then
+				exit function
+			end if
+		end if
+	else
+		filexprcopy = astCloneTree( filexpr )
+		if( rtlPrintUsingEnd( filexprcopy, _
+			islprint ) = FALSE ) then
+			exit function
+		end if
+	end if
+
+	function = TRUE
+end function
+
 '':::::
 '' PrintStmt      =   (PRINT|'?') ('#' Expression ',')? (USING Expression{str} ';')? (Expression? ';'|"," )*
 ''
@@ -40,9 +169,8 @@ function cPrintStmt  _
 		byval tk as FB_TOKEN _
 	) as integer
 
-	dim as ASTNODE ptr usingexpr, filexpr, filexprcopy, expr
-	dim as integer expressions, issemicolon, iscomma, istab, isspc, islprint
-
+	dim as ASTNODE ptr filexpr
+	dim as integer islprint
 	function = FALSE
 
 	'' (PRINT|'?')
@@ -81,138 +209,8 @@ function cPrintStmt  _
 		astAdd( astRemSideFx( filexpr ) )
 	end if
 
-	usingexpr = NULL
-
-	'' (Expression?|SPC(Expression)|TAB(Expression) ';'|"," )*
-	expressions = 0
-	do
-
-		'' (USING Expression{str} ';')?
-		if( hMatch( FB_TK_USING, LEXCHECK_POST_SUFFIX ) ) then
-
-			if( usingexpr <> NULL ) then
-#if 1 '' remove this to allow multiple USINGs on one line
-				errReport( FB_ERRMSG_EXPECTEDEOL )
-#endif
-				filexprcopy = astCloneTree( filexpr )
-				if( rtlPrintUsingEnd( filexprcopy, _
-					islprint ) = FALSE ) then
-					exit function
-				end if
-			end if
-
-			hMatchExpressionEx( usingexpr, FB_DATATYPE_STRING )
-
-			if( hMatch( CHAR_SEMICOLON ) = FALSE ) then
-				errReport( FB_ERRMSG_EXPECTEDSEMICOLON )
-			end if
-
-			if( rtlPrintUsingInit( usingexpr, islprint ) = FALSE ) then
-				exit function
-			end if
-		end if
-
-		'' (Expression?|SPC(Expression)|TAB(Expression)
-		isspc = FALSE
-		istab = FALSE
-		if( hMatch( FB_TK_SPC, LEXCHECK_POST_LANG_SUFFIX ) ) then
-			isspc = TRUE
-			hMatchLPRNT( )
-			hMatchExpressionEx( expr, FB_DATATYPE_INTEGER )
-			hMatchRPRNT( )
-		elseif( hMatch( FB_TK_TAB, LEXCHECK_POST_LANG_SUFFIX ) ) then
-			istab = TRUE
-			hMatchLPRNT( )
-			hMatchExpressionEx( expr, FB_DATATYPE_INTEGER )
-			hMatchRPRNT( )
-		else
-			expr = cExpression( )
-		end if
-
-		iscomma = FALSE
-		issemicolon = FALSE
-		if( hMatch( CHAR_COMMA ) ) then
-			if( usingexpr <> NULL ) then
-				'' QB automatically converted them to semi-colons in the editor.
-				errReport( FB_ERRMSG_EXPECTEDSEMICOLON )
-			end if
-			iscomma = TRUE
-		elseif( hMatch( CHAR_SEMICOLON ) ) then
-			issemicolon = TRUE
-		end if
-
-		if( (isspc or istab) and (issemicolon = FALSE) ) then
-			'' only semicolons are supported after SPC()/TAB() (QB editor autocorrected them)
-			errReport( FB_ERRMSG_EXPECTEDSEMICOLON )
-		end if
-
-		'' handle PRINT w/o expressions
-		if( (iscomma = FALSE) andalso _
-			(issemicolon = FALSE) andalso _
-			(expr = NULL) ) then
-			exit do
-		end if
-
-		if( isspc or istab ) then
-			filexprcopy = astCloneTree( filexpr )
-			if( rtlPrintSPCTab( filexprcopy, _
-				expr, _
-				istab, _
-				islprint ) = FALSE ) then
-				exit function
-			end if
-		else
-			if( usingexpr = NULL /'or expr = NULL'/ ) then
-			/' (commented check allows multiple consecutive commas/semicolons in USING statements.
-			QB doesn't support it though, so I'm not sure we should. '/
-				filexprcopy = astCloneTree( filexpr )
-				if( rtlPrint( filexprcopy, _
-					iscomma, _
-					issemicolon, _
-					expr, _
-					islprint ) = FALSE ) then
-					errReport( FB_ERRMSG_INVALIDDATATYPES )
-				end if
-
-			else
-				filexprcopy = astCloneTree( filexpr )
-				if( rtlPrintUsing( filexprcopy, _
-					expr, _
-					iscomma, _
-					issemicolon, _
-					islprint ) = FALSE ) then
-					errReport( FB_ERRMSG_INVALIDDATATYPES )
-				end if
-			end if
-		end if
-
-		expressions += 1
-	loop while( iscomma or issemicolon )
-
-	if( usingexpr = NULL ) then
-		if( expressions = 0 ) then
-			filexprcopy = astCloneTree( filexpr )
-			if( rtlPrint( filexprcopy, _
-				FALSE, _
-				FALSE, _
-				NULL, _
-				islprint ) = FALSE ) then
-				exit function
-			end if
-		end if
-	else
-		filexprcopy = astCloneTree( filexpr )
-		if( rtlPrintUsingEnd( filexprcopy, _
-			islprint ) = FALSE ) then
-			exit function
-		end if
-	end if
-
-	''
+	function = hPrintItems( filexpr, islprint )
 	astDelTree( filexpr )
-
-	function = TRUE
-
 end function
 
 '':::::
@@ -584,6 +582,14 @@ private sub hDiscardTransfer _
 end sub
 
 
+'' A whole-array transfer copies its storage verbatim. Dynamic string
+'' elements contain descriptors and cannot be transferred this way.
+private function hTransferArrayAllowed( byval sym as FBSYMBOL ptr ) as boolean
+	if( sym = NULL ) then return FALSE
+	if( symbIsArray( sym ) = FALSE ) then return FALSE
+	return typeIsDynamicString( symbGetType( sym ) ) = FALSE
+end function
+
 '':::::
 '' Put          = PUT '#' Expression ',' Expression? ',' Expression{str|int|float|array} (',' Expression)?
 ''
@@ -594,7 +600,6 @@ private function hFilePut _
 
 	dim as ASTNODE ptr fileexpr, posexpr, srcexpr, elmexpr
 	dim as integer isarray
-	dim as FBSYMBOL ptr s
 
 	'' '#'?
 	if( lexGetToken( ) = CHAR_SHARP ) then
@@ -628,14 +633,9 @@ private function hFilePut _
 			"parser/intrinsics/parser-quirk-file.bas", __LINE__)
 	end if
 
-	isarray = FALSE
-	if( astIsNIDXARRAY( srcexpr ) ) then
-		s = astGetSymbol( srcexpr )
-		assert( s )
-		assert( symbIsArray( s ) )
-		isarray = TRUE
-		'' don't allow var-len strings
-		if( typeIsDynamicString( symbGetType( s ) ) ) then
+	isarray = astIsNIDXARRAY( srcexpr )
+	if( isarray ) then
+		if( hTransferArrayAllowed( astGetSymbol( srcexpr ) ) = FALSE ) then
 			errReport( FB_ERRMSG_INVALIDDATATYPES, TRUE )
 			hDiscardTransfer( isfunc, fileexpr, posexpr, srcexpr )
 			return fbSemanticModelRecoveryNode( _
@@ -708,7 +708,6 @@ private function hFileGet _
 
 	dim as ASTNODE ptr fileexpr, posexpr, dstexpr, elmexpr, iobexpr
 	dim as integer isarray
-	dim as FBSYMBOL ptr s
 
 	'' '#'?
 	if( lexGetToken( ) = CHAR_SHARP ) then
@@ -735,14 +734,9 @@ private function hFileGet _
 			"parser/intrinsics/parser-quirk-file.bas", __LINE__)
 	end if
 
-	isarray = FALSE
-	if( astIsNIDXARRAY( dstexpr ) ) then
-		s = astGetSymbol( dstexpr )
-		assert( s )
-		assert( symbIsArray( s ) )
-		isarray = TRUE
-		'' don't allow var-len strings
-		if( typeIsDynamicString( symbGetType( s ) ) ) then
+	isarray = astIsNIDXARRAY( dstexpr )
+	if( isarray ) then
+		if( hTransferArrayAllowed( astGetSymbol( dstexpr ) ) = FALSE ) then
 			errReport( FB_ERRMSG_INVALIDDATATYPES, TRUE )
 			hDiscardTransfer( isfunc, fileexpr, posexpr, dstexpr )
 			return fbSemanticModelRecoveryNode( _
@@ -792,7 +786,7 @@ private function hFileGet _
 	if( hMatch( CHAR_COMMA ) ) then
 		iobexpr = cVarOrDeref( )
 		if( iobexpr <> NULL ) then
-			s = astGetSymbol( iobexpr )
+			var s = astGetSymbol( iobexpr )
 			if( s <> NULL ) then
 				'' It's for a BYREF AS INTEGER parameter, so it
 				'' must be an integer type of the same size to
@@ -906,35 +900,32 @@ private function hFileOpenShortForm _
 
 end function
 
-private function hParseFileOpenMode( ) as integer
+private function hParseFileOpenMode( byref mode as FBFILEMODE ) as boolean
 
-	dim as integer mode = FB_FILE_MODE_RANDOM
+	mode = FB_FILE_MODE_RANDOM
 
 	if( hMatch( FB_TK_FOR, LEXCHECK_POST_SUFFIX ) ) then
-		select case ucase( *lexGetText( ) )
-		case "INPUT"
+		if( hMatchIdOrKw( "INPUT", LEXCHECK_POST_SUFFIX ) ) then
 			mode = FB_FILE_MODE_INPUT
-		case "OUTPUT"
+		elseif( hMatchIdOrKw( "OUTPUT", LEXCHECK_POST_SUFFIX ) ) then
 			mode = FB_FILE_MODE_OUTPUT
-		case "BINARY"
+		elseif( hMatchIdOrKw( "BINARY", LEXCHECK_POST_SUFFIX ) ) then
 			mode = FB_FILE_MODE_BINARY
-		case "RANDOM"
+		elseif( hMatchIdOrKw( "RANDOM", LEXCHECK_POST_SUFFIX ) ) then
 			mode = FB_FILE_MODE_RANDOM
-		case "APPEND"
+		elseif( hMatchIdOrKw( "APPEND", LEXCHECK_POST_SUFFIX ) ) then
 			mode = FB_FILE_MODE_APPEND
-		case else
-			return -1
-		end select
-
-		lexSkipToken( LEXCHECK_POST_SUFFIX )
+		else
+			return FALSE
+		end if
 	end if
-	return mode
+	return TRUE
 end function
 
 private function hParseFileOpenEncoding _
 	( _
-		byval isfunc as integer, _
-		byval file_mode as integer _
+		byval isfunc as boolean, _
+		byval file_mode as FBFILEMODE _
 	) as ASTNODE ptr
 
 	dim as ASTNODE ptr fencoding = NULL
@@ -945,9 +936,10 @@ private function hParseFileOpenEncoding _
 
 	'' ENCODING is only allowed for text modes.
 	select case file_mode
-	case FB_FILE_MODE_INPUT, FB_FILE_MODE_OUTPUT, FB_FILE_MODE_APPEND
+	case FB_FILE_MODE_INPUT to FB_FILE_MODE_APPEND
 		if( hMatch( FB_TK_ENCODING, LEXCHECK_POST_SUFFIX ) ) then
-			hMatchExpressionEx( fencoding, FB_DATATYPE_STRING )
+			fencoding = hMatchExpr( FB_DATATYPE_STRING )
+			if( fencoding = NULL ) then return NULL
 
 			if( isfunc ) then
 				hMatch( CHAR_COMMA )
@@ -969,6 +961,28 @@ private sub hFileOpenMatchFuncComma( byval isfunc as integer )
 
 end sub
 
+'' lexGetText() strips quotes. A literal named "ERR" is a filename,
+'' while the ERR keyword selects the standard error stream. QB handles
+'' device names in the runtime and never consumes a device keyword here.
+private function hFileOpenKind( ) as FBOPENKIND
+	if( fbLangIsSet( FB_LANG_QB ) ) then return FB_FILE_TYPE_QB
+
+	if( hMatchIdOrKw( "ERR", LEXCHECK_POST_SUFFIX ) ) then return FB_FILE_TYPE_ERR
+	if( hMatchIdOrKw( "TCP", LEXCHECK_POST_SUFFIX ) ) then
+		if( hMatchIdOrKw( "SERVER", LEXCHECK_POST_SUFFIX ) ) then return FB_FILE_TYPE_TCPSERVER
+		return FB_FILE_TYPE_TCP
+	end if
+
+	'' The remaining device names may also be user-defined identifiers.
+	if( lexGetSymChain( ) <> NULL ) then return FB_FILE_TYPE_FILE
+	if( hMatchIdOrKw( "CONS", LEXCHECK_POST_SUFFIX ) ) then return FB_FILE_TYPE_CONS
+	if( hMatchIdOrKw( "PIPE", LEXCHECK_POST_SUFFIX ) ) then return FB_FILE_TYPE_PIPE
+	if( hMatchIdOrKw( "SCRN", LEXCHECK_POST_SUFFIX ) ) then return FB_FILE_TYPE_SCRN
+	if( hMatchIdOrKw( "LPT", LEXCHECK_POST_SUFFIX ) ) then return FB_FILE_TYPE_LPT
+	if( hMatchIdOrKw( "COM", LEXCHECK_POST_SUFFIX ) ) then return FB_FILE_TYPE_COM
+	return FB_FILE_TYPE_FILE
+end function
+
 private function hFileOpen _
 	( _
 		byval isfunc as integer _
@@ -976,77 +990,15 @@ private function hFileOpen _
 
 	dim as ASTNODE ptr filenum, filename, fmode, faccess, flock, flen, fencoding
 	dim as integer short_form
-	dim as integer file_mode, access_mode, lock_mode
-	dim as FBOPENKIND open_kind
+	dim as FBFILEMODE file_mode
+	dim as FBFILEACCESS access_mode = FB_FILE_ACCESS_ANY
+	dim as FBFILELOCK lock_mode = FB_FILE_LOCK_SHARED
+	var open_kind = hFileOpenKind( )
 
 	function = NULL
-
-	open_kind = FB_FILE_TYPE_FILE
-
 	short_form = FALSE
-
-	'' if it's a qb-style open, we only get an identifier, or a literal
-	if( fbLangIsSet( FB_LANG_QB ) = FALSE ) then
-		'' special devices
-		select case ucase( *lexGetText( ) )
-		case "CONS"
-			'' not a symbol?
-			if( lexGetSymChain( ) = NULL ) then
-				lexSkipToken( LEXCHECK_POST_SUFFIX )
-				open_kind = FB_FILE_TYPE_CONS
-			end if
-
-		case "ERR"
-			lexSkipToken( LEXCHECK_POST_SUFFIX )
-			open_kind = FB_FILE_TYPE_ERR
-
-		case "PIPE"
-			'' not a symbol?
-			if( lexGetSymChain( ) = NULL ) then
-				lexSkipToken( LEXCHECK_POST_SUFFIX )
-				open_kind = FB_FILE_TYPE_PIPE
-			end if
-
-		case "SCRN"
-			'' not a symbol?
-			if( lexGetSymChain( ) = NULL ) then
-				lexSkipToken( LEXCHECK_POST_SUFFIX )
-				open_kind = FB_FILE_TYPE_SCRN
-			end if
-
-		case "LPT"
-			'' not a symbol?
-			if( lexGetSymChain( ) = NULL ) then
-				lexSkipToken( LEXCHECK_POST_SUFFIX )
-				open_kind = FB_FILE_TYPE_LPT
-			end if
-
-		case "COM"
-			'' not a symbol?
-			if( lexGetSymChain( ) = NULL ) then
-				lexSkipToken( LEXCHECK_POST_SUFFIX )
-				open_kind = FB_FILE_TYPE_COM
-			end if
-
-		case "TCP"
-			lexSkipToken( LEXCHECK_POST_SUFFIX )
-			if( hMatchIdOrKw( "SERVER", LEXCHECK_POST_SUFFIX ) ) then
-				open_kind = FB_FILE_TYPE_TCPSERVER
-			else
-				open_kind = FB_FILE_TYPE_TCP
-			end if
-		end select
-
-	end if
-
 	if( isfunc ) then
-		'' '('
 		hMatchLPRNT( )
-	end if
-
-	'' if it's a qb-style open, we only get an identifier, or a literal
-	if( fbLangIsSet( FB_LANG_QB ) ) then
-		open_kind = FB_FILE_TYPE_QB
 	end if
 
 	select case as const open_kind
@@ -1063,27 +1015,23 @@ private function hFileOpen _
 			hMatch( CHAR_COMMA )
 		end if
 
-		' only test for short OPEN form when using the "normal" OPEN
-		select case open_kind
-		case FB_FILE_TYPE_FILE, FB_FILE_TYPE_QB
+		'' Only ordinary files accept OPEN mode, number, filename.
+		if( (open_kind = FB_FILE_TYPE_FILE) orelse (open_kind = FB_FILE_TYPE_QB) ) then
 			if( isfunc ) then
 				select case lexGetToken( )
 				case FB_TK_FOR, FB_TK_ACCESS, FB_TK_AS
-					exit select
+					short_form = FALSE
 				case else
 					short_form = TRUE
 				end select
 			else
-				if( hMatch( CHAR_COMMA ) ) then
-					'' ',' -> indicates the short form
-					short_form = TRUE
-				end if
+				short_form = hMatch( CHAR_COMMA )
 			end if
-		end select
+		end if
 
 	case else
 
-		' no file name provided for this kind of OPEN statmenets
+		'' These devices have no file name.
 		filename = astNewCONSTstr( "" )
 
 	end select
@@ -1098,8 +1046,19 @@ private function hFileOpen _
 	'' long form..
 
 	'' (FOR (INPUT|OUTPUT|BINARY|RANDOM|APPEND))?
-	file_mode = hParseFileOpenMode( )
-	if( file_mode < 0 ) then
+	if( hParseFileOpenMode( file_mode ) = FALSE ) then
+		'' FOR commits us to long OPEN. Don't reinterpret a bad mode as
+		'' the start of an assignment or a second expression.
+		errReportEx( FB_ERRMSG_SYNTAXERROR, "expected INPUT, OUTPUT, BINARY, RANDOM or APPEND after FOR" )
+		astDelTree( filename )
+		if( isfunc ) then
+			hSkipUntil( CHAR_RPRNT, TRUE )
+			function = fbSemanticModelRecoveryNode( _
+				astNewCONSTi( 0 ), "replacement-constant", __FUNCTION__, _
+				"parser/intrinsics/parser-quirk-file.bas", __LINE__)
+		else
+			hSkipStmt( )
+		end if
 		exit function
 	end if
 
@@ -1119,9 +1078,9 @@ private function hFileOpen _
 			else
 				access_mode = FB_FILE_ACCESS_READ
 			end if
+		else
+			errReportEx( FB_ERRMSG_SYNTAXERROR, "expected READ or WRITE after ACCESS" )
 		end if
-	else
-		access_mode = FB_FILE_ACCESS_ANY
 	end if
 
 	faccess = astNewCONSTi( access_mode )
@@ -1129,10 +1088,8 @@ private function hFileOpen _
 	hFileOpenMatchFuncComma( isfunc )
 
 	'' (SHARED|LOCK (READ|WRITE|READ WRITE))?
-	if( hMatch( FB_TK_SHARED, LEXCHECK_POST_SUFFIX ) ) then
-		lock_mode = FB_FILE_LOCK_SHARED
-
-	elseif( hMatchIdOrKw( "LOCK", LEXCHECK_POST_SUFFIX ) ) then
+	if( (hMatch( FB_TK_SHARED, LEXCHECK_POST_SUFFIX ) = FALSE) andalso _
+	    hMatchIdOrKw( "LOCK", LEXCHECK_POST_SUFFIX ) ) then
 		if( hMatchIdOrKw( "WRITE", LEXCHECK_POST_SUFFIX ) ) then
 			lock_mode = FB_FILE_LOCK_WRITE
 		elseif( hMatchIdOrKw( "READ", LEXCHECK_POST_SUFFIX ) ) then
@@ -1141,9 +1098,9 @@ private function hFileOpen _
 			else
 				lock_mode = FB_FILE_LOCK_READ
 			end if
+		else
+			errReportEx( FB_ERRMSG_SYNTAXERROR, "expected READ or WRITE after LOCK" )
 		end if
-	else
-		lock_mode = FB_FILE_LOCK_SHARED
 	end if
 
 	flock = astNewCONSTi( lock_mode )
@@ -1243,7 +1200,6 @@ function cFileStmt _
 
 	dim as ASTNODE ptr filenum, expr1, expr2
 	dim as integer islock
-	dim as integer semantic_result = FALSE
 
 	function = FALSE
 
@@ -1251,13 +1207,15 @@ function cFileStmt _
 	case FB_TK_OPEN
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
 
-		semantic_result = (hFileOpen( FALSE ) <> NULL)
+		if( hFileOpen( FALSE ) = NULL ) then exit function
+		fbSemanticModelStatementOperation( "file-open" )
 
 
 	'' CLOSE ('#'? Expression)*
 	case FB_TK_CLOSE
 
-		semantic_result = (hFileClose( FALSE ) <> NULL)
+		if( hFileClose( FALSE ) = NULL ) then exit function
+		fbSemanticModelStatementOperation( "file-close" )
 
 	'' SEEK '#'? Expression ',' Expression
 	case FB_TK_SEEK
@@ -1270,7 +1228,8 @@ function cFileStmt _
 
 		hMatchExpressionEx( expr1, FB_DATATYPE_INTEGER )
 
-		semantic_result = rtlFileSeek( filenum, expr1 )
+		if( rtlFileSeek( filenum, expr1 ) = FALSE ) then exit function
+		fbSemanticModelStatementOperation( "file-seek" )
 
 	'' PUT '#' Expression ',' Expression? ',' Expression{str|int|float|array}
 	case FB_TK_PUT
@@ -1280,7 +1239,8 @@ function cFileStmt _
 
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
 
-		semantic_result = (hFilePut( FALSE ) <> NULL)
+		if( hFilePut( FALSE ) = NULL ) then exit function
+		fbSemanticModelStatementOperation( "file-put" )
 
 	'' GET '#' Expression ',' Expression? ',' Variable{str|int|float|array}
 	case FB_TK_GET
@@ -1290,15 +1250,12 @@ function cFileStmt _
 
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
 
-		semantic_result = (hFileGet( FALSE ) <> NULL)
+		if( hFileGet( FALSE ) = NULL ) then exit function
+		fbSemanticModelStatementOperation( "file-get" )
 
 	'' (LOCK|UNLOCK) '#'? Expression, Expression (TO Expression)?
 	case FB_TK_LOCK, FB_TK_UNLOCK
-		if( tk = FB_TK_LOCK ) then
-			islock = TRUE
-		else
-			islock = FALSE
-		end if
+		islock = (tk = FB_TK_LOCK)
 
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
 
@@ -1316,29 +1273,20 @@ function cFileStmt _
 			expr2 = astNewCONSTi( 0 )
 		end if
 
-		semantic_result = rtlFileLock( islock, filenum, expr1, expr2 )
+		if( rtlFileLock( islock, filenum, expr1, expr2 ) = FALSE ) then exit function
+		fbSemanticModelStatementOperation( iif( islock, "file-lock", "file-unlock" ) )
 
 	'' NAME oldfilespec$ AS newfilespec$
 	case FB_TK_NAME
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
 
-		semantic_result = (hFileRename( FALSE ) <> NULL)
+		if( hFileRename( FALSE ) = NULL ) then exit function
+		fbSemanticModelStatementOperation( "file-rename" )
 
+	case else
+		exit function
 	end select
-	function = semantic_result
-	if( semantic_result ) then
-		select case tk
-		case FB_TK_OPEN: fbSemanticModelStatementOperation("file-open")
-		case FB_TK_CLOSE: fbSemanticModelStatementOperation("file-close")
-		case FB_TK_SEEK: fbSemanticModelStatementOperation("file-seek")
-		case FB_TK_GET: fbSemanticModelStatementOperation("file-get")
-		case FB_TK_PUT: fbSemanticModelStatementOperation("file-put")
-		case FB_TK_LOCK: fbSemanticModelStatementOperation("file-lock")
-		case FB_TK_UNLOCK: fbSemanticModelStatementOperation("file-unlock")
-		case FB_TK_NAME: fbSemanticModelStatementOperation("file-rename")
-		end select
-	end if
-
+	function = TRUE
 end function
 
 '':::::
@@ -1348,22 +1296,22 @@ end function
 function cFileFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 	dim as ASTNODE ptr filenum, expr
 
-	function = NULL
-
 	'' SEEK '(' Expression ')'
 	select case as const tk
 	case FB_TK_SEEK
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
 		hMatchLPRNT( )
-		hMatchExpressionEx( filenum, FB_DATATYPE_INTEGER )
+		filenum = hMatchExpr( FB_DATATYPE_INTEGER )
+		if( filenum = NULL ) then return NULL
 		hMatchRPRNT( )
-		function = rtlFileTell( filenum )
+		return rtlFileTell( filenum )
 
 	'' INPUT|WINPUT '(' Expr (',' '#'? Expr)? ')'
 	case FB_TK_INPUT, FB_TK_WINPUT
 		lexSkipToken( iif( tk = FB_TK_INPUT, LEXCHECK_POST_STRING_SUFFIX, LEXCHECK_POST_SUFFIX ) )
 		hMatchLPRNT( )
-		hMatchExpressionEx( expr, FB_DATATYPE_INTEGER )
+		expr = hMatchExpr( FB_DATATYPE_INTEGER )
+		if( expr = NULL ) then return NULL
 		if( hMatch( CHAR_COMMA ) ) then
 			hMatch( CHAR_SHARP )
 			filenum = hFileNumberExpression( )
@@ -1371,47 +1319,51 @@ function cFileFunct(byval tk as FB_TOKEN) as ASTNODE ptr
 			filenum = astNewCONSTi( 0 )
 		end if
 		hMatchRPRNT( )
-		function = rtlFileStrInput( expr, filenum, tk )
+		return rtlFileStrInput( expr, filenum, tk )
 
 	'' OPEN '(' ... ')'
 	case FB_TK_OPEN
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
-		function = hFileOpen( TRUE )
+		return hFileOpen( TRUE )
 
 	'' CLOSE '(' '#'? Expr? ')'
 	case FB_TK_CLOSE
-		function = hFileClose( TRUE )
+		return hFileClose( TRUE )
 
 	'' PUT '(' '#'? Expr, Expr?, Expr ')'
 	case FB_TK_PUT
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
 		hMatchLPRNT( )
-		function = hFilePut( TRUE )
+		expr = hFilePut( TRUE )
 		hMatchRPRNT( )
+		return expr
 
 	'' GET '(' '#'? Expr, Expr?, Expr ')'
 	case FB_TK_GET
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
 		hMatchLPRNT( )
-		function = hFileGet( TRUE )
+		expr = hFileGet( TRUE )
 		hMatchRPRNT( )
+		return expr
 
 	'' NAME '(' oldfilespec$ ',' newfilespec$ ')'
 	case FB_TK_NAME
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
-		function = hFileRename( TRUE )
+		return hFileRename( TRUE )
 
 	case FB_TK_TCP
 		lexSkipToken( LEXCHECK_POST_SUFFIX )
 		if( hMatchIdOrKw( "ACCEPT", LEXCHECK_POST_SUFFIX ) = FALSE ) then
-			exit function
+			return NULL
 		end if
 		hMatchLPRNT( )
 		hMatch( CHAR_SHARP )
 		filenum = hFileNumberExpression( )
 		hMatchRPRNT( )
-		function = rtlTcpAccept( filenum )
+		return rtlTcpAccept( filenum )
 
+	case else
+		return NULL
 	end select
 end function
 

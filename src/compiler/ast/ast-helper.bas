@@ -756,7 +756,7 @@ function astBuildVtableLookup _
 
 	if( symbIsVirtual( proc ) ) then
 		vtableindex = symbProcGetVtableIndex( proc )
-		assert( vtableindex > 0 )
+		assert( vtableindex >= VTABLE_HEADER_SLOTS )
 
 		'' calling virtual method
 		''    method( this )
@@ -794,7 +794,7 @@ function astBuildVtableLookup _
 		p = astNewDEREF( p )
 
 		'' Apply the index
-		p = astNewBOP( AST_OP_ADD, p, astNewCONSTi( vtableindex - 2 ), _
+		p = astNewBOP( AST_OP_ADD, p, astNewCONSTi( vtableindex - VTABLE_HEADER_SLOTS ), _
 		               NULL, AST_OPOPT_DEFAULT or AST_OPOPT_DOPTRARITH )
 
 		'' Deref to get the procptr stored in that vtable slot

@@ -1285,6 +1285,10 @@ type FB_RTL_PARAMDEF
 	optval      as integer
 end type
 
+'' Inline callback signatures consume slots in the same table as
+'' ordinary parameters, including a trailing return type slot.
+const FB_RTL_MAX_PARAM_SLOTS = 16
+
 type FB_RTL_PROCDEF
 	name        as const zstring ptr
 	alias       as const zstring ptr
@@ -1293,7 +1297,7 @@ type FB_RTL_PROCDEF
 	callback    as FBRTLCALLBACK
 	options     as FB_RTL_OPT
 	params      as integer
-	paramTb(0 to 15) as FB_RTL_PARAMDEF
+	paramTb(0 to FB_RTL_MAX_PARAM_SLOTS - 1) as FB_RTL_PARAMDEF
 end type
 
 '' Runtime AST construction API

@@ -30,7 +30,18 @@ def check_guards(test):
     source = test.working / "consumed-token-guards.bas"
     source.write_bytes((test.root / "tests/semantic-sidecar/consumed-token-guards.bas").read_bytes())
     collector = test.working / "semantic-tokens.bas"
-    collector.write_bytes((test.root / "src/compiler/tooling/semantic-tokens.bas").read_bytes())
+    # Link the same wide-unit encoder that serves literal symbols. Pull in
+    # only its constants and two routines so this guard stays independent
+    # of symbol lookup, module initialization and file emission.
+    tooling = test.root / "src/compiler/tooling"
+    symbols = (tooling / "semantic-symbols.bas").read_text()
+    helpers = [line for line in symbols.splitlines() if line.startswith("const HEX_")]
+    for signature, end in (("private sub hWriteHex(", "end sub"),
+                           ("function fbSemanticModelWideText _", "end function")):
+        start = symbols.index(signature)
+        stop = symbols.index("\n" + end, start) + len(end) + 1
+        helpers.append(symbols[start:stop])
+    collector.write_text((tooling / "semantic-tokens.bas").read_text() + "\n" + "\n".join(helpers) + "\n")
     executable = test.working / ("consumed-token-guards.exe" if test.native_windows else "consumed-token-guards")
     result = subprocess.run([str(test.compiler), "-prefix", str(test.toolchain_prefix), "-e",
                              "-i", str(test.root / "inc"), "-i", str(test.root / "src/compiler"),

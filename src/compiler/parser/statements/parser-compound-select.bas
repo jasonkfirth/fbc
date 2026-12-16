@@ -59,9 +59,6 @@ sub parserSelectStmtInit( )
 	ctx.base = 0
 end sub
 
-sub parserSelectStmtEnd( )
-end sub
-
 '' SelectStatement  =  SELECT CASE (AS CONST)? Expression .
 sub cSelectStmtBegin( )
 	dim as ASTNODE ptr expr = any

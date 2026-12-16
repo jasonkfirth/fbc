@@ -251,6 +251,8 @@ const EM_RISCV = &hf3
 const EM_LOONGARCH = &h102
 
 '' ELF section headers
+const SHT_STRTAB = 3
+const SHT_NOBITS = 8
 type ELF32_SH field = 1
 	sh_name         as ulong
 	sh_type         as ulong
@@ -294,16 +296,15 @@ private function hCheck##ELF_SH( byref sh as const ELF_SH ) as integer
 end function
 
 private sub hLoadFbctinfFrom##ELF_H( byval ELF_MACHINE as integer )
-	dim as ELF_H ptr h = cptr( ELF_H ptr, objdata.p )
-
 	fbctinf.p = NULL
 	fbctinf.size = 0
 
-	if( (h = NULL) orelse (objdata.size < sizeof( ELF_H )) ) then
+	if( (objdata.p = NULL) orelse (objdata.size < sizeof( ELF_H )) ) then
 		INFO( "elf: no room for main header" )
 		exit sub
 	end if
 
+	dim byref h as const ELF_H = *cptr( const ELF_H ptr, objdata.p )
 	'' set 32 or 64 bits
 	elfmagic(EI_CLASS) = ELF_CLASS
 
@@ -326,55 +327,55 @@ private sub hLoadFbctinfFrom##ELF_H( byval ELF_MACHINE as integer )
 		'' LLVM's Linux object writer marks e_ident[EI_OSABI] as GNU (3).
 		'' Both GNU and System V objects are valid inputs for a Linux link.
 		if( (i = EI_OSABI) andalso (fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_LINUX) andalso _
-		    (h->e_ident(i) = ELF_OSABI_GNU) ) then
+		    (h.e_ident(i) = ELF_OSABI_GNU) ) then
 			continue for
 		end if
-		if( h->e_ident(i) <> elfmagic(i) ) then
+		if( h.e_ident(i) <> elfmagic(i) ) then
 			INFO( "elf: magic mismatch" )
 			exit sub
 		end if
 	next
 
 	'' matching header size?
-	if( h->e_ehsize <> sizeof( ELF_H ) ) then
+	if( h.e_ehsize <> sizeof( ELF_H ) ) then
 		INFO( "elf: header size mismatch" )
 		exit sub
 	end if
 
 	'' relocatable .o?
-	if( h->e_type <> ET_REL ) then
+	if( h.e_type <> ET_REL ) then
 		INFO( "elf: not a relocatable .o" )
 		exit sub
 	end if
 
 	'' x86/x86_64/arm/aarch64?
-	if( h->e_machine <> ELF_MACHINE ) then
+	if( h.e_machine <> ELF_MACHINE ) then
 		INFO( "elf: machine mismatch" )
 		exit sub
 	end if
 
 	'' section header tb entry size
-	if( h->e_shentsize <> sizeof( ELF_SH ) ) then
+	if( h.e_shentsize <> sizeof( ELF_SH ) ) then
 		INFO( "elf: invalid e_shentsize" )
 		exit sub
 	end if
 
 	'' index of .shstrtab's section header
-	'' The ELF field is unsigned; its upper bound is the validity check.
-	if( h->e_shstrndx >= h->e_shnum ) then
+	'' Index zero means the object has no section name table.
+	if( (h.e_shstrndx = 0) orelse (h.e_shstrndx >= h.e_shnum) ) then
 		INFO( "elf: invalid e_shstrndx" )
 		exit sub
 	end if
 
 	'' e_shnum is a ushort. Widen it before multiplying on 32-bit hosts.
-	if( hFitsObject( h->e_shoff, culngint( h->e_shnum ) * sizeof( ELF_SH ) ) = FALSE ) then
+	if( hFitsObject( h.e_shoff, culngint( h.e_shnum ) * sizeof( ELF_SH ) ) = FALSE ) then
 		INFO( "elf: invalid section header table" )
 		exit sub
 	end if
 
-	dim as ELF_SH ptr sections = cptr( ELF_SH ptr, objdata.p + cint( h->e_shoff ) )
-	dim byref nametb as ELF_SH = sections[h->e_shstrndx]
-	if( hCheck##ELF_SH( nametb ) = FALSE ) then
+	dim as ELF_SH ptr sections = cptr( ELF_SH ptr, objdata.p + cint( h.e_shoff ) )
+	dim byref nametb as ELF_SH = sections[h.e_shstrndx]
+	if( (nametb.sh_type <> SHT_STRTAB) orelse (hCheck##ELF_SH( nametb ) = FALSE) ) then
 		INFO( "elf: can't read string table" )
 		exit sub
 	end if
@@ -384,8 +385,10 @@ private sub hLoadFbctinfFrom##ELF_H( byval ELF_MACHINE as integer )
 	dim as integer namesize = cint( nametb.sh_size )
 	if( namesize < sizeof( fbctinfname ) ) then exit sub
 	dim as ubyte ptr names = objdata.p + cint( nametb.sh_offset )
-	for i as integer = 1 to h->e_shnum - 1
+	for i as integer = 1 to h.e_shnum - 1
 		dim byref sh as ELF_SH = sections[i]
+		'' SHT_NOBITS occupies no space in the object file.
+		if( sh.sh_type = SHT_NOBITS ) then continue for
 		if( sh.sh_name > cuint( namesize - sizeof( fbctinfname ) ) ) then continue for
 		for j as integer = 0 to sizeof( fbctinfname ) - 1
 			if( names[cint( sh.sh_name ) + j] <> fbctinfname[j] ) then continue for, for
@@ -670,7 +673,7 @@ private sub hLoadFbctinfFromMachO( )
 	'' The 64-bit header ends with one reserved 32-bit word.
 	dim as integer posn = sizeof( MACH_H )
 	if( header.magic = MH_MAGIC_64 ) then posn += sizeof( ulong )
-	if( hFitsObject( posn, header.sizeofcmds ) = FALSE ) then exit sub
+	if( hFitsObject( culngint( posn ), header.sizeofcmds ) = FALSE ) then exit sub
 	dim as integer remaining = cint( header.sizeofcmds )
 	if( header.ncmds > cuint( remaining \ sizeof( LOAD_COMMAND_H ) ) ) then exit sub
 
@@ -722,38 +725,53 @@ dim shared as ubyte armagic(0 to AR_MAGIC_BYTE_COUNT-1) = _
 	asc( "c" ), asc( "h") , asc( ">" ), asc( !"\n" ) _
 }
 
-private sub hLoadObjFromAr( )
-	dim as integer i = any
+private function hIsArchive( ) as integer
+	if( (ardata.p = NULL) orelse (ardata.size < AR_MAGIC_BYTE_COUNT) ) then return FALSE
+	for i as integer = 0 to AR_MAGIC_BYTE_COUNT - 1
+		if( ardata.p[i] <> armagic(i) ) then return FALSE
+	next
+	return TRUE
+end function
 
+private function hArMemberSize( byref h as const AR_H ) as longint
+	'' Every ar member header ends with a backtick and a line feed.
+	const as integer END_MARK = asc( "`" ), LINE_FEED = asc( !"\n" )
+	if( (h.magic(0) <> END_MARK) orelse (h.magic(1) <> LINE_FEED) ) then return -1
+
+	'' The ten-byte decimal size excludes the header and alignment byte.
+	'' All ten digits fit in a LONGINT even on a 32-bit host. Only spaces
+	'' may follow the digits, since a bad size misplaces the next header.
+	const as integer PAD_CHAR = asc( " " ), ZERO_CHAR = asc( "0" ), NINE_CHAR = asc( "9" )
+	const DECIMAL_BASE = 10
+	dim as longint memberbytes = 0
+	dim as integer j = 0
+	while( j < AR_SIZE_FIELD_LENGTH )
+		dim as integer ch = h.size[j]
+		if( ch = PAD_CHAR ) then exit while
+		if( (ch < ZERO_CHAR) orelse (ch > NINE_CHAR) ) then return -1
+		memberbytes = memberbytes * DECIMAL_BASE + (ch - ZERO_CHAR)
+		j += 1
+	wend
+	if( j = 0 ) then return -1
+	while( j < AR_SIZE_FIELD_LENGTH )
+		if( h.size[j] <> PAD_CHAR ) then return -1
+		j += 1
+	wend
+	return memberbytes
+end function
+
+private sub hLoadObjFromAr( )
 	objdata.p = NULL
 	objdata.size = 0
 
-	if( (ardata.p = NULL) orelse (ardata.size < AR_MAGIC_BYTE_COUNT) ) then
-		exit sub
-	end if
-
-	for i = 0 to AR_MAGIC_BYTE_COUNT - 1
-		if( ardata.p[i] <> armagic(i) ) then
-			exit sub
-		end if
-	next
-
-	i = AR_MAGIC_BYTE_COUNT
+	dim as integer i = AR_MAGIC_BYTE_COUNT
 	do
 		if( ardata.size - i < sizeof( AR_H ) ) then exit sub
 		dim byref h as AR_H = *cptr( AR_H ptr, ardata.p + i )
 		i += sizeof( AR_H )
 
-		'' The decimal size excludes the header and the alignment byte.
-		'' All ten digits fit in a LONGINT even on a 32-bit host.
-		dim as longint memberbytes = 0
-		for j as integer = 0 to AR_SIZE_FIELD_LENGTH - 1
-			dim as integer ch = h.size[j]
-			if( ch = asc( " " ) ) then exit for
-			if( (ch < asc( "0" )) orelse (ch > asc( "9" )) ) then exit sub
-			memberbytes = memberbytes * 10 + (ch - asc( "0" ))
-		next
-		if( memberbytes > ardata.size - i ) then exit sub
+		dim as longint memberbytes = hArMemberSize( h )
+		if( (memberbytes < 0) orelse (memberbytes > ardata.size - i) ) then exit sub
 		dim as integer filesize = cint( memberbytes )
 		dim as string filename = rtrim( h.name )
 		INFO( "ar: found " + filename + ", " + str( filesize ) + " bytes" )
@@ -803,9 +821,15 @@ private sub hLoadFile _
 	end if
 
 	'' LOF is 64-bit. Both xallocate and the parser use signed host sizes.
-	const MAX_BUFFER_SIZE = cint( (not cuint( 0 )) shr 1 )
 	dim as longint filesize = lof( f )
-	if( (filesize > 0) andalso (filesize <= MAX_BUFFER_SIZE) ) then
+	#if sizeof( integer ) < sizeof( longint )
+		const MAX_BUFFER_SIZE = cint( (not cuint( 0 )) shr 1 )
+		if( filesize > MAX_BUFFER_SIZE ) then
+			close #f
+			exit sub
+		end if
+	#endif
+	if( filesize > 0 ) then
 		dim as integer size = cint( filesize )
 		dim as ubyte ptr p = xallocate( size )
 		dim as uinteger bytesread = 0
@@ -955,16 +979,12 @@ sub objinfoReadLibfile( byref libfile as string )
 		exit sub
 	end if
 
-	'' The native Amiga librarian concatenates HUNK_UNIT objects instead of
-	'' wrapping them in ar headers. FBC still places its metadata unit first.
-	if( (fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_AMIGA) andalso _
-	    (ardata.size >= 8) andalso (ardata.p[0] = 0) andalso _
-	    (ardata.p[1] = 0) andalso (ardata.p[2] = 3) andalso _
-	    (ardata.p[3] = &he7) ) then
-		objdata.p = ardata.p
-		objdata.size = ardata.size
-	else
+	if( hIsArchive( ) ) then
 		hLoadObjFromAr( )
+	elseif( fbGetOption( FB_COMPOPT_TARGET ) = FB_COMPTARGET_AMIGA ) then
+		'' The native librarian concatenates Hunk units with FBC metadata
+		'' first. Let objinfoLoadHunk validate the big-endian unit header.
+		objdata = ardata
 	end if
 	if( objdata.size = 0 ) then
 		exit sub
@@ -1000,22 +1020,19 @@ sub objinfoReadLib( byref libname as string, byval libpaths as TLIST ptr )
 	objinfoReadLibfile( libfile )
 end sub
 
-private function hGetNextString( ) as const zstring ptr
-	dim as integer begin = any
-
-	function = @""
-
-	begin = parser.i
-
-	'' Skip over the next null-terminated string, if any
+private function hGetNextString( byref dat as string ) as integer
+	dim as integer begin = parser.i
+	'' Only hand a terminated string to the runtime. A truncated argument
+	'' must not publish an empty dependency to the linker.
 	while( parser.i < fbctinf.size )
 		parser.i += 1
-
-		'' Was it a null terminator?
 		if( fbctinf.p[parser.i-1] = 0 ) then
-			return fbctinf.p + begin
+			dat = *cptr( const zstring ptr, fbctinf.p + begin )
+			return TRUE
 		end if
 	wend
+	dat = ""
+	return FALSE
 end function
 
 function objinfoReadNext( byref dat as string ) as integer
@@ -1056,7 +1073,7 @@ function objinfoReadNext( byref dat as string ) as integer
 
 			'' Otherwise it's an entry. Parse the null-terminated
 			'' string following behind the length byte, if any.
-			dat = *hGetNextString( )
+			if( hGetNextString( dat ) = FALSE ) then return -1
 
 			select case( parser.old_section )
 			case FB_INFOSEC_LIB
@@ -1069,7 +1086,7 @@ function objinfoReadNext( byref dat as string ) as integer
 				select case( dat )
 				case "-lang"
 					'' Read another string, the dialect id
-					dat = *hGetNextString( )
+					if( hGetNextString( dat ) = FALSE ) then return -1
 					if( len( dat ) > 0 ) then
 						INFO( "-lang " + dat )
 						return OBJINFO_LANG
@@ -1082,15 +1099,14 @@ function objinfoReadNext( byref dat as string ) as integer
 		wend
 	else
 		'' Parse the objinfo data (multiple null-terminated strings)
-		dat = *hGetNextString( )
+		if( hGetNextString( dat ) = FALSE ) then return -1
 
 		for i as integer = 0 to (OBJINFO__COUNT - 1)
 			if( dat = *entries(i).text ) then
+				INFO( dat )
 				if( entries(i).has_param ) then
-					dat = *hGetNextString( )
-					INFO( *entries(i).text + " " + dat )
-				else
-					INFO( dat )
+					if( hGetNextString( dat ) = FALSE ) then return -1
+					INFO( "argument: " + dat )
 				end if
 				return i
 			end if

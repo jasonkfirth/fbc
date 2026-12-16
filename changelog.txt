@@ -2,13 +2,31 @@ Version 1.20.7
 
 [changed]
 - compiler parser: reject string literals as GET destinations in both forms of file input. Release partial GET and PUT expressions on error. Avoid indexing past the CASE table when a nested SELECT CASE AS CONST has no values.
+- Diagnose an OPEN ACCESS or LOCK clause without READ or WRITE. Validate whole-array GET and PUT operands before reading the element type, and release the PRINT file number on error.
+- Treat quoted device names in OPEN as filenames. For example, OPEN "ERR" now opens a file instead of selecting standard error. Report invalid or quoted modes at FOR before the remaining text can be parsed as an assignment.
+- Fold CVSHORT, CVL, CVLONGINT and integer CVI conversions using the decoded literal length. Embedded and trailing zero bytes now work in constants as they do in runtime byte reads.
+- Fold LEN and ASC on wide literals with the target character width. Count supplementary characters as two UTF-16 units or one UTF-32 unit and retain separate explicit surrogate escapes.
+- Keep the original text, pattern and optional start expressions together when parsing INSTR and INSTRREV. Share argument capture for MID, TRIM and string formatting and release partially parsed character lists on error.
 - Keep the 64th target in full ON GOTO and ON GOSUB tables. Check SELECT CASE AS CONST ranges before the inclusive slot count can overflow.
 - Avoid warning 45 on ascending LONGINT FOR loops with negative end values. Retain the overflow warning at the signed limits.
 - Reject array dimensions spanning the full LONGINT range before the element count wraps to zero. Check UDT field sizes, padding and initializer offsets before adding them.
+- Release partial initializer trees and rejected array bounds with their temporary scopes. Keep temporary symbols alive while deleting expressions that refer to them.
+- Check recovered TYPE and UNION symbols before parsing members. Keep the scope counter unsigned when returning from a nested declaration and decide whether END names a field before opening its statement.
 - Distinguish an omitted optional argument from an incomplete argument list during overload resolution. Check both parameters of overloaded arithmetic and comparison operators, even when the first is a UDT.
+- Keep the correct trailing parameter symbols and types in overload diagnostics after an earlier argument fails to match. Return each candidate score with its match status and check operator table indices before lookup.
+- Share the name collision checks for constants, procedures and variables. Keep QB suffix rules, contextual keywords and the identity of a rejected variable in one lookup pass.
+- Use the parameter table to identify the owner of an optional argument. Check descriptor ranks before inserting parameters and reset symbol status flags when beginning a new module.
+- Compile the shared argument, jump table and default fill helpers once in their owning modules. Query destructor list emptiness without computing a payload address.
+- Share receiver binding and argument conversion for direct and overloaded calls. Release unconsumed expressions and their source locations on failure, and avoid allocating an argument for empty parentheses.
+- Reject parameter lists that exceed the signed 16-bit symbol count, including the implicit instance parameter and variadic marker. Keep the separate stack-size warning for valid lists.
+- Check archive member sizes and terminators before reading object metadata. Ignore truncated library names and ELF sections without file data. Let the Amiga Hunk reader validate native libraries.
+- Share register assignment for instance, BYREF and integer parameters in i386 THISCALL and FASTCALL procedures. Make the result-passing rules explicit for BYREF and 128-bit integer returns.
 - Share file-number parsing between file and console statements. Record the replacement zero in the semantic model when a file number is missing.
 - Share numeric branch handling between THEN and ELSE in single-line IF statements. Use one QB name search for calls and assignments while preserving suffix and DEFtype rules.
+- Index DEFtype ranges by their character codes, including underscore. Use the dialect default for unnamed and temporary symbols outside the table.
 - Handle incomplete symbols and unresolved type aliases when looking up members and reporting ambiguous imports.
+- Share duplicate-name checks for labels and forward references while keeping their keyword rules separate. Diagnose non-string symbols passed to the string length query.
+- Use the same Windows calling-convention rules for procedure prefixes, LLVM escapes and argument byte counts. Check namespace ownership and function pointer types before constructing C++ names.
 - Use one typed routine to update parser flags and one to initialize symbol hash tables. Evaluate the arguments once, including when an enum needs no hash table.
 - Check at build time that implicit CASTs carry the same overload penalty for partial and exact matches. Test the full range of conversion scores.
 - Use the target pointer size for INTEGER, UINTEGER, enums and string descriptors. Evaluate the type expression once per datatype table lookup and keep the WSTRING name when selecting its target representation.
@@ -20,12 +38,31 @@ Version 1.20.7
 - Avoid decrementing an import count below zero when deleting USING records after leaving a namespace.
 - Classify small record returns by their full unpadded size and follow nested single-field wrappers without assuming the field exists.
 - Check symbol table ownership before allocating a name. Let each lookup traverse the active hash tables independently and use the same enclosing type throughout a member lookup.
+- Share namespace and inherited enum lookup across the active hash list and enclosing scopes. Retain all matching imports in order and avoid consuming lookup entries for rejected imports or following an empty export list.
+- Resolve symbol scope and hash ownership before allocating a name. Check the stored scope width and handle missing subtype information when formatting diagnostics.
+- Require matching procedure parameter lists as well as counts for function pointer assignments. Stop access checks at a missing owner and keep private and protected members inaccessible outside their permitted scopes.
+- Remove empty shutdown routines in the runtime declarations, SELECT CASE parser, preprocessor and symbol table. Keep procedure and macro cleanup with the symbol table and reset the runtime lookup cache in rtlEnd().
+- Return explicit failure results from intrinsic argument parsers and release earlier arguments on a failed match. Keep ASC constant folding within the decoded narrow or wide literal length, including embedded NULs.
+- Share typed callbacks for unused IR operations across the C, LLVM, GAS64 and x86 backends. Each backend still selects its callbacks explicitly.
+- Fix x86 SSE vectorization of adjacent SINGLE and DOUBLE operations using opposite signs of zero. Compare floating constants by their bits when matching trees and optional argument defaults, so each lane retains its zero sign.
+- Check GAS64 procedure, label and register inputs before emission. Share System V COMMON address loads and use the validated aggregate size when copying a variadic argument from the stack.
+- Split partial System V argument registers into exact byte, word and doubleword transfers. Use the original register name length when rewriting indirect-call operands.
+- Use the x86 scale encodings for both GAS64 address calculation and multiplication by small constants. Check the full 64-bit multiplier on 32-bit hosts.
+- Validate jump table offsets, labels and allocation sizes before copying parser data into the AST. Preserve unsigned selector arithmetic and handle empty SELECT CASE AS CONST tables without reading missing arrays.
+- Validate the C error-frame callback signature before emitting semantic call records. Advance cloned statement lists consistently during handler emission and cleanup, and check object types before selecting destructors.
+- Stop forward-reference removal at the end of the user list. Diagnose a missing link in release builds before dereferencing or freeing it.
+- Reject incomplete procedure signatures before comparing their parameters. Release a partially copied parameter list on failure and keep unknown array ranks ambiguous during overload selection.
+- Make recovery results explicit for invalid types and unrecognized numeric prefixes. Check for missing literal text and anonymous LLVM symbols before copying their names or values.
+- Return an empty expression for unrecognized math, string and file intrinsics. Preserve the closing parenthesis check after GET and PUT. Make the C backend's fallback decisions explicit for unfamiliar expressions and indirect calls.
+- Share the six relational operators across the parser, semantic exporter, optimizer and code generators. Check their opcode order at compile time and keep the IS type test separate.
 - Match C++ linker names when repeated parameter types need more than one base-36 digit in a substitution.
 - Report excessive nesting in implicit scopes, including SWAP. Allow all 128 levels in the main program when generating C.
 - Apply the QB identifier length limit to the entire dotted name, even when the part before the period already fills the buffer.
 - Clear the VIRTUAL and ABSTRACT flags after rejecting an invalid constructor declaration. Preserve the other procedure attributes during error recovery.
 - Validate the active procedure before teardown. Check the array descriptor before initializing a BYVAL copy and use the checked owner and procedure when generating field and base constructor and destructor calls.
 - Preserve both UTF-16 code units when a supplementary character falls at a lexer buffer boundary in UTF-8 or UTF-32 source.
+- Validate BOM-marked UTF-8 source with the same decoder used for WSTR() literals. Replace malformed source bytes without consuming a following quote or newline, and reject overlong encodings, surrogate halves and values above U+10FFFF.
+- Decode UTF-16 and UTF-32 source in either byte order using the same scalar checks as semantic source coordinates. Replace unpaired surrogates and out-of-range values without swallowing delimiters. Keep split characters intact across refills and restore lookahead by byte position.
 - Keep the underlying storage expression before recycling a bitfield assignment node.
 - Check for empty narrow and wide macro arguments before trimming whitespace. Save each active macro with the position at which its caller resumes expansion.
 - Preserve the token after long runs of whitespace in macro arguments. Check the parsed argument count in __FB_ARG_EXTRACT__ and handle a group size of -2147483648 in __FB_ARG_LISTEXPAND__ without overflow.
@@ -47,6 +84,7 @@ Version 1.20.7
 - Check required x86 and SSE operands before emitting instructions or changing the register and stack state.
 - Handle missing scope labels and incomplete record and enum types in the x86 and GAS64 STABS debug emitters.
 - Pass the target byte count to the x86 register allocator without changing its signedness. Reject invalid widths before choosing a register to spill.
+- Use the x86 prologue decision to restore EBP in the epilogue. Check the procedure frame and register argument storage before using their offsets.
 - Select x86 load and store conversions from explicit source and destination tables. Share opcode selection for arithmetic and comparisons and check jump table sizes before copying them.
 - compiler GAS64: handle indirect operands without indexing the register table with a missing register. Align both caller and callee copies of indirect Win64 arguments to 16 bytes.
 - Use the checked symbol size for GAS64 array storage and the target pointer size for BYREF locals.
@@ -62,6 +100,12 @@ Version 1.20.7
 - GAS64: reset the assembly section for each module, reserve argument registers during memory fills and release registers consumed by indirect jumps and floating-point comparisons. Keep System V CVA_LIST parameters indirect and store two-register results in the temporary's own slot. Adapted e562652a3, f6f196d07 and 018af07b9 from #538. Retain the existing jump-table bounds check and 16-byte Win64 copy alignment.
 - GAS64: use the full integer constant when optimizing multiplication, avoid temporary strings in the optimizer and reuse procedure buffers without modifying STRING descriptors. Adapted f77f3c475, ebc901770, 1620ad6ba and a143a12a6 from #538. Data alignment and GOSUB frame sizing were already handled locally.
 - GAS64 Win64: pass a returned record containing a single floating-point field in the integer argument slot when forwarding it directly to a BYVAL parameter. Found while testing #538.
+- GAS64: fix stores through displaced pointers to shared data and release both base and index registers after use. Keep labels distinct from indirect calls, jumps and pushes. Adapted from upstream freebasic/fbc #540 (d22a9d976, a301f054a, 73afac483, e626510bc, 02b33e590, merged as 3cb9ceb8a).
+- GAS64: convert SINGLE and DOUBLE directly to BOOLEAN. Nonzero fractions such as 0.3 are true and both signed zeros are false (#540, d3f7c4fd4, 798663d9c).
+- GAS64 System V: return small records in the correct register and store exactly their declared width, preserving neighboring array elements. Test one through eight bytes in FreeBASIC and across the C interface in both directions (#540, 5b5a7ca17, aa2d70298, 956ddd37a, 53fe6a267).
+- GAS64: keep addresses live across multi-part copies and fills. Use unaligned SSE2 transfers for 16 to 128 bytes and REP for larger fixed blocks, preserving arguments already in registers. Keep memset for variable sizes (#540, c97519a04, c5044c62d, baf455c36, 82ef7518c, 3acf60739, e712c8b05, 50d5cebc8, 8c21fb705, 0fbf0c13c).
+- GAS64: align locals and stack arguments, use AL for the System V variadic vector count and avoid allocating the CVA_START register twice (#540, 51113aaab, 5b7a431e8, bc300e94e, 74f5d13d0). Account for named records before variadic stack arguments and keep partial stack loads within the record.
+- GAS64: reuse assembly operands, simplify call padding and clear XMM arguments directly for positive zero. Preserve negative zero and both copies of Win64 variadic floating-point arguments. Restrict assembly annotations and register diagnostics to debug builds (#540, 864603ba9, e9ab8d5ac, dc0c97cd1, fd973cd4d, a7b78183f, e845574f5).
 - compiler semantic model: report a read of the pointer in p[i] when the indexed element is written, including through a ByRef pointer parameter.
 - GAS64: emit .note.GNU-stack without the execute flag on ELF targets so linkers need not assume an executable stack. Check the main stack permissions on Linux and verify the assembly directive on Linux and FreeBSD and its absence on Win64 and Darwin. Adapted from upstream freebasic/fbc #537 (9e20620fc, merged as eff8f6c6e).
 - Check hidden result parameters before emitting C prototypes. Limit recursive address analysis and retain procedures when the C backend cannot finish its reachability checks.
@@ -69,6 +113,34 @@ Version 1.20.7
 - Check aggregate sizes before assigning LLVM CVA_ARG register slots. Consume the full argument list of an invalid built-in call so no operands carry over to the enclosing call.
 - Distinguish NaNs from infinity using all 52 fraction bits in the C backend. Use the shared floating-point formatter for hexadecimal LLVM constants.
 - Write LLVM 128-bit integer initializers into a fixed decimal buffer, avoiding a string allocation for each digit.
+- Preserve literal dollar signs in LLVM inline assembly, including AT&T immediates such as $42. Resolve bracketed memory operands from ASM tokens and build templates and register lists in growable buffers.
+- Keep both halves of LONGINT and ULONGINT intact when copying overlapping x86 register pairs. Exchange crossed pairs and read the high dword before overwriting an address register.
+- Use the same anonymous member traversal for ordinary and explicitly padded C records. Check parent links and field extents, and compare padding lengths without rounding a large offset past the signed limit.
+- Record procedure source lines through shared C, LLVM and GAS64 callbacks. Check the procedure extension before writing debug information.
+- Split C string literals at trigraphs formed by decoded escape sequences, and count both halves of a supplementary UTF-16 character against the target length.
+- Preserve literal ESC characters in C target semantic prefixes. Decode the internal wide string once, just as the C emitter does.
+- Keep existing resource objects intact when windres or GoRC fails. Install completed objects before adding them to temporary cleanup, and restore INCLUDE after GoRC even on failure.
+- Validate bitfield storage before lowering reads and writes. Transfer the storage node once, and clamp tree dump indentation when a long label extends past the left margin.
+- Check array argument insertion directly in REDIM and bounds checks. Both paths now use the same failure result to release any remaining expressions.
+- Fix overlapping record assignments through pointers on the C, GAS and GAS64 backends. Preserve the original bytes for either copy direction, including partial words and vector tails.
+- Preserve wide shift counts and signedness when optimizing 64-bit arithmetic. Avoid 32-bit IDIV overflow on a widened LONG minimum divided by -1, including MOD.
+- Validate the owning procedure before reporting unused source variables. Share normal and error-path cleanup and stop tracing null stores at unknown statements or missing procedure state.
+- Expand nested initializers directly through their tree slots, including root expressions. Check vtable copy ranges and static initializer shapes, release expressions discarded by upcasts and clear stale expression IDs when parsing an initializer fails early.
+- Stop optional-parentheses macros from appending a NUL or recording a nonexistent delimiter at end of file. Restore real delimiters as one code unit in both narrow and wide source files.
+- FBLint checks the position and value of restored macro delimiters in narrow and wide models. Compare sorted assertion binding records directly to avoid building two additional strings for the whole module.
+- Validate generated member ownership and copy operands, share constructor and assignment setup, and stop vtable generation after a failed RTTI declaration. Resolve the enclosing scope once when mangling nested names.
+- Let active compiler lint workers finish when available RAM or commit falls below the launch threshold. Keep the live memory and disk limits in force and retry interrupted units on resume.
+- Check scaled index and pointer displacements before folding them into an address. Keep arithmetic in the tree when the displacement would overflow. Fold NEG and ABS at the signed minimum without overflowing the host.
+- Share the arithmetic tree walks for regrouping and constant collection. Check both operands before rewriting, preserve precise floating-point grouping and apply a subtracted term's sign once.
+- In GAS64 division and MOD, read an indirect divisor once before changing RDX and preserve live registers on both width paths. This fixes crashes and incorrect results in nested integer expressions.
+- Keep malformed #define and #macro parameter lists out of the symbol table and consume rejected multiline bodies. Diagnose redefinitions that add or remove required call parentheses even when the text is unchanged.
+- Share macro argument scanning and invocation state across source encodings. Bound parameter access by the declared slots, keep the variadic argument count separate and release every initialized slot after expansion.
+- Use one checked replacement-token walk for both macro encodings. Preserve unread outer text across empty expansions and discard nested callback text on errors.
+- Keep constructor placement and the base initializer tied to the same procedure node. Check both the runtime vptr field and the class table before generating a virtual dispatch pointer.
+- Resolve field initialization through the declaring type, including anonymous members. Share destructor lookup between access checking and semantic call records, and release unclaimed array bounds on recovery.
+- Derive C declaration and initializer dimensions from the same array metadata. Build repeated fixed-string initializers once per dimension and check the resulting text size before allocation.
+- Resolve C argument storage once for native long double and inline assembly parameters. Validate missing declaration, export and call operands before C emission.
+- Share operand classification, paired register allocation and spill offsets across 32-bit x86 operations. Check both result registers before skipping a move, and diagnose missing arguments and incomplete ASM tokens before queuing instructions.
 - Check LLVM operands before generating calls, jump tables, initializers and return values. Diagnose unexpected float-to-integer conversions even when compiler assertions are disabled.
 - Reuse compiler list nodes, stack blocks and string buffers across resets. Check allocation sizes and add regression tests for pool reuse, hash collisions and growth with live entries.
 - Validate .fbctinf section names, offsets and sizes in COFF, ELF and Mach-O files. Reject truncated objects and oversized archive members. Test Amiga Hunk short relocations with and without padding.
@@ -92,8 +164,44 @@ Version 1.20.7
 - Add regression tests for full-width and adjacent bitfields, dotted QB names, Unicode characters at lexer buffer boundaries, implicit scope limits and C++ type substitutions. Check GAS64 stores to absolute addresses in Win64 and Linux assembly without executing them.
 - Match string intrinsics in __FB_EVAL__ to the active evaluation when a macro expands before the first token of a statement. Reject arguments from another evaluation. Check macro literal locations against the include file that defined the macro.
 - FBLint checks the ranges of both operands before warning about a narrowing AND, OR or XOR result. A nonnegative AND mask that fits the destination also bounds the result.
+- FBLint reports unary minus on a known signed minimum (FBL-NUM-001), distinguishing it from the sign in a decimal literal such as -9223372036854775808LL. It checks the promoted result width for negation and ABS (FBL431), excluding unevaluated operands of SizeOf and other type queries.
+- FBLint now reports reachable function exits without a result even when a different branch uses RETURN. A path that ends the program needs no function result.
+- FBLint checks the first malformed sequence in BOM-marked UTF-8 source even without semantic analysis. Use UTF-16 columns for the diagnostic.
+- FBLint checks macro parameters used directly before -> or [] in getters and setters. Keep field names, namespace qualifiers and already grouped operands distinct.
+- FBLint warns when two procedure definitions in a module emit the same object name. This catches overloads distinguished only by a callback calling convention before the backend rejects them (FBL-ABI-005).
+- Use compiler-recorded #assert boundaries in the FBLint bit-mask comparison check. Keep diagnostics for the same expressions in executable statements (FBL-NUM-019).
+- FBLint flags a bare call returned on other branches of the same function and discarded private status results that another caller checks against zero (FBL-RET-015 and FBL-RET-016).
+- Check private SUBs for repeated straight-line implementations in the same source file. FBLint compares compiler-selected calls, assignments and types before reporting FBL-DESIGN-028.
+- Parse SOURCE_DATE_EPOCH as bounded decimal seconds after trimming spaces. Reject dates beyond 9999-12-31 before integer conversion can wrap an oversized timestamp into the past.
+- Keep rejected #define and #macro parameter lists out of the symbol table. Link each parameter after checking its name, release the partial definition on error and retain any earlier definition.
+- Count nested parentheses as macro argument text in both byte and wide input. __FB_ARG_COUNT__(()) now returns one, while an empty argument list still returns zero.
+- Bound semantic symbol lookups to one pass over the index. Check each insertion and retain the previous table if rebuilding fails, before publishing IDs for recursive types.
+- Validate text and binary semantic record lengths before staging or writing them. Check declaration and traversal storage sizes and report the operation that failed when emitting dependencies.
+- Separate the final semantic observations from module cleanup. Abandoned modules discard delayed expressions without appending records. Keep the five preprocessor event counts in their documented wire order.
+- Share the default fill byte for local storage, fields, ERASE and REDIM. Preserve zero initialization for scalar storage and use spaces for fixed strings and records made entirely of space-filled fields.
+- Release jump-table arrays, source comments and inline ASM tokens when their AST node is deleted, including unreachable statements skipped by the C backend. Give cloned nodes independent storage.
+- Release unfinished array runtime calls on argument errors. Transfer each REDIM bound once in lower and upper order and discard any remaining expressions if conversion fails.
+- Resolve the hidden instance parameter before building base, field and virtual table operations for constructors and destructors. Use the declared array stride for reverse destruction of static elements.
+- Keep static destructor wrappers tied to their owning procedure. Register only successfully declared wrappers and release their list once when the procedure is emitted or discarded.
+- Parenthesize pointer expressions inside symbol and parser macros so member access applies to the whole argument. Use the same vtable header size for layout, virtual dispatch and receiver initialization.
+- Exercise the native DEFtype range and wide token encoder in the semantic guard tests. Preallocate the independent diagnostic encoder for large escaped fields.
+- Derive each narrow and wide macro replacement length from its text. Store an explicit empty string for built-in defines that have no replacement until expansion.
+- Recover a malformed ellipsis as one parameter so the next matching declaration avoids a spurious argument count mismatch. Keep nested parameter names separate and release disallowed array bounds.
+- Release the temporary scope as well as the initializer tree when a default argument illegally references a local. Share pointer recovery for invalid string and ANY parameters.
+- Share bit and byte conversions across symbol layout and the C and LLVM backends. Tie va_list packing to its field position and document the runtime parameter table capacity.
+- Derive each forward reference list from the symbol being patched. Keep explicit typedef alignment with the alias declaration and use natural alignment for built-in aliases.
+- Pause compiler lint when a tool or scratch volume crosses the free-space limit, including during analysis. Keep completed results usable on retry.
+- Stop the driver on failed C or LLVM compilation of archive metadata or XPM icons. Preserve the existing library on a metadata failure and include icons in the -rr stage.
+- Build static archives and cleaned import definitions beside the destination and replace it only after the producer succeeds. An archiver failure no longer leaves a partial library in place of a working one.
+- Honor -rr and -RR with Win64 x86-64 Clang and LLVM. Keep the requested assembly and assemble it with Clang when an object is also needed. Use the target bit width for C unwind options and pass the x86 word size once.
+- Count wide literal units from their original escapes. Preserve explicit surrogate values, combine raw UTF-16 source pairs and split supplementary scalars only for UTF-16. Keep fixed initializers within their declared size and reserve the LLVM terminator.
+- Reject invalid inline assembly token kinds while cloning a syntax tree and release a partial copy. Validate addressable expressions before building references in release builds.
+- Track direct calls to single-return pointer predicates. Refine the successful branch when the original expression tests the by-value parameter against null, even if a second condition also rejects a sentinel.
+- Use the compiler's declaration spelling when checking public procedure prefixes, so names such as astInit and astEnd retain their shared prefix.
+- Retry compiler lint scratch cleanup briefly when Windows still holds a model file open after a worker stops. Keep the memory pause and completed results available for a resumed run.
 - Compiler cleanup and FBLint corrections reduced distinct strict lint warnings from 7,449 to 4,878 across all 224 Win64 compiler modules. The count includes fixes in FBLint for IF conditions containing constant array indices and for EXTERN declarations followed by DIM SHARED.
-- Both Win64 bootstrap builds produced identical object files for all 224 modules. All 2,485 fbctests and 659 self-contained examples passed.
+- A further pass reduced distinct strict lint warnings from 4,878 to 3,525 across the same 224 Win64 compiler modules. The largest reductions were in possible null dereferences, unnamed numeric literals and narrowing conversions.
+- Both Win64 bootstrap builds produced identical object files for all 224 modules. All 2,489 fbctests and 659 self-contained examples passed.
 - rtlib console input: print inline INPUT prompts before reading redirected stdin, including when the destination is a WSTRING. Erase complete UTF-8 characters in the Unix terminal editor. Use canonical IUTF8 editing on Linux, restore the previous terminal settings after the read, and update SCREEN() from the echoed input. Add pipe and pseudo-terminal checks to fbctests.
 - fbc-android: add `--universal` for ARMv7, ARM64, and x86_64 APKs, and repeatable `--java-library` options for Java class libraries. Prefer a configured D8 JAR over dx. Check for all three native libraries in Debian and MSYS2 package smoke tests.
 - Android NativeActivity: add helpers to run a compiled BASIC shared library within the activity and return its exit status. Provide a console dialog for line input and output, and set up private paths for a bundled compiler toolchain. Let Android recreate the activity on density changes.

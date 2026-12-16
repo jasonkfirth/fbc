@@ -258,8 +258,9 @@ function cGotoStmt _
 		rtlErrorResume( hMatch( FB_TK_NEXT, LEXCHECK_POST_SUFFIX ) )
 
 		return TRUE
+	case else
+		return FALSE
 	end select
-	return FALSE
 
 end function
 

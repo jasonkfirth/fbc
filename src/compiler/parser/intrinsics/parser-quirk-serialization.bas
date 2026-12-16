@@ -197,7 +197,8 @@ function cSerializationFunct( byval tk as FB_TOKEN ) as ASTNODE ptr
 	lexSkipToken( LEXCHECK_POST_SUFFIX )
 	hMatchLPRNT( )
 	if( tk = FB_TK_DESERIALIZE ) then
-		hMatchExpressionEx( payload, FB_DATATYPE_STRING )
+		payload = hMatchExpr( FB_DATATYPE_STRING )
+		if( payload = NULL ) then return NULL
 		hMatchCOMMA( )
 	end if
 	var value = cVarOrDeref( FB_VAREXPROPT_NOARRAYCHECK )

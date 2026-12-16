@@ -131,7 +131,7 @@ def check_i386_clongdouble_abi(root: Path, fbc: Path, working: Path,
 
 
 def check_x86_vectorize(root: Path, compiler_args: list[str], working: Path) -> int:
-    """A skipped assignment or a different opcode cannot be a second lane."""
+    """Only combine lanes with compatible flow, operations and constants."""
     source = root / "tests/compiler-support/x86-vectorize.bas"
     for level in (1, 2):
         assembly = working / "vectorize.asm"
@@ -146,17 +146,20 @@ def check_x86_vectorize(root: Path, compiler_args: list[str], working: Path) -> 
         for name, expected in (("mixed", ["addss", "subss"]),
                                ("crossing", ["addss", "addss"]),
                                ("pair", ["addps"]), ("four", ["addps"]),
-                               ("doubles", ["addpd"])):
+                               ("doubles", ["addpd"]),
+                               ("zero_sign_s", ["mulss", "mulss"]),
+                               ("zero_sign_d", ["mulsd", "mulsd"]),
+                               ("same_sign", ["mulps"])):
             procedure = re.search(rf"^_{name}@\d+:\s*(.*?)^ret\b", text, re.M | re.S)
             if not procedure:
                 print(f"Missing Win32 procedure {name}")
                 return 1
             body = procedure.group(1)
-            actual = re.findall(r"^\s*((?:add|sub)[ps][sd])\b", body, re.M)
+            actual = re.findall(r"^\s*((?:add|sub|mul)[ps][sd])\b", body, re.M)
             if actual != expected or (name == "four" and "movups" not in body):
                 print(f"Unexpected -vec {level} output for {name}\n{body}")
                 return 1
-    print("X86_VECTORIZE_PASS levels=2 cases=10")
+    print("X86_VECTORIZE_PASS levels=2 cases=16")
     return 0
 
 
@@ -229,11 +232,12 @@ def check_gas64_absolute_store(root: Path, compiler_args: list[str], working: Pa
                 return 1
             source_reg, dest_reg = pair.groups()
             if size == 4:
-                moves = [f"mov eax, dword ptr [{source_reg}]", f"mov dword ptr [{dest_reg}], eax"]
+                moves = [f"mov eax, 0[{source_reg}]", f"mov 0[{dest_reg}], eax"]
             else:
-                moves = []
-                for offset in (0, 8):
-                    moves.extend((f"mov rax, {offset}[{source_reg}]", f"mov {offset}[{dest_reg}], rax"))
+                # The unaligned vector must use a volatile register outside
+                # the argument slots, even during a BYVAL copy.
+                xmm = "xmm4" if target == "win64" else "xmm8"
+                moves = [f"movdqu {xmm}, 0[{source_reg}]", f"movdqu 0[{dest_reg}], {xmm}"]
             if not code[pair.end():].startswith("\n" + "\n".join(moves) + "\n"):
                 print(f"GAS64/{target} changed a {size}-byte absolute copy\n{code}")
                 return 1
@@ -283,6 +287,22 @@ def check_gas64_stack_copy(root: Path, compiler_args: list[str], working: Path) 
 
 def check_gas64_varargs(root: Path, compiler_args: list[str], working: Path) -> int:
     """Check Win64 register arguments with the existing C and BASIC callers."""
+    # snprintf reads the integer copy, so its output alone cannot show
+    # whether folding consecutive moves discarded the floating argument.
+    assembly = working / "varargs.asm"
+    emitted = subprocess.run(
+        [*compiler_args, "-target", "win64", "-gen", "gas64", "-mt", "-r",
+         "-m", "fbc-tests", "-i", str(root / "tests/fbcunit/inc"),
+         str(root / "tests/crt/varargs.bas"), "-o", str(assembly)],
+        cwd=working, text=True, capture_output=True, timeout=60)
+    if emitted.returncode:
+        print(emitted.stdout + emitted.stderr)
+        return 1
+    code = assembly.read_text(encoding="utf-8").lower()
+    if not re.search(r"^mov rax, 0x3ff8000000000000\nmovq xmm3, rax\nmovq r9, xmm3$", code, re.M):
+        print("Win64 snprintf must receive 1.5 in both XMM3 and R9")
+        return 1
+
     target = subprocess.check_output([*compiler_args, "-print", "target"],
                                      cwd=working, text=True, timeout=30).strip()
     if target != "win64":

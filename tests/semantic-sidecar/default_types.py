@@ -185,8 +185,9 @@ def check_runtime(test):
 def check_guards(test):
     native = (test.root / "src/compiler/symbols/symb.bas").read_text()
     bodies = []
-    for kind, name in (("function", "symbGetDefType"), ("sub", "symbSetDefType")):
-        start = native.index(kind + " " + name + " _")
+    for kind, name in (("function", "hDefaultType"), ("function", "hDefTypeBound"),
+                       ("function", "symbGetDefType"), ("sub", "symbSetDefType")):
+        start = native.index(kind + " " + name)
         end = native.index("\nend " + kind, start) + len("\nend " + kind)
         bodies.append(native[start:end])
     guard = (test.root / "tests/semantic-sidecar/default-type-guards.bas").read_text()

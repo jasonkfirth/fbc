@@ -153,10 +153,6 @@ sub rtlProfileModInit( )
 	rtlAddIntrinsicProcs( @funcdata(0), FALSE, FALSE, FB_RTL_DOMAIN_PROFILE )
 end sub
 
-sub rtlProfileModEnd( )
-	'' procs will be deleted when symbEnd is called
-end sub
-
 '':::::
 private function hGetProcName _
 	( _

@@ -12,7 +12,7 @@
 dim shared as LEX_CTX lex
 dim shared as PARSERCTX parser
 dim shared as FBENV env
-dim shared as integer deftypeTB(0 to 30)
+dim shared as integer deftypeTB(CHAR_AUPP to CHAR_UNDER)
 dim shared as integer observing = TRUE, full_mode = TRUE, failures, writes, fail_closed
 dim shared as longint context_id = 10
 dim shared as string captured
@@ -75,7 +75,7 @@ lex.ctx->last_source.end_line = 1
 lex.ctx->last_source.end_column = 1
 lex.ctx->last_source.is_physical = TRUE
 env.clopt.lang = FB_LANG_FB_FBLITE
-for index as integer = 0 to 30
+for index as integer = lbound(deftypeTB) to ubound(deftypeTB)
 	deftypeTB(index) = FB_DATATYPE_INTEGER
 next
 if( symbGetDefType(@"@outside") <> FB_DATATYPE_INTEGER ) then end 1
@@ -83,15 +83,16 @@ env.clopt.lang = FB_LANG_QB
 if( symbGetDefType(@"@outside") <> FB_DATATYPE_SINGLE ) then end 2
 env.clopt.lang = FB_LANG_FB_FBLITE
 fbSemanticModelBeginDefaultTypes()
+'' Negative endpoints clamp to A before normalizing a reversed range.
+symbSetDefType(-1, -1000000, FB_DATATYPE_LONG)
+if( deftypeTB(CHAR_AUPP) <> FB_DATATYPE_LONG or deftypeTB(CHAR_UNDER) <> FB_DATATYPE_INTEGER ) then end 3
 symbSetDefType(1000000, -1000000, FB_DATATYPE_STRING)
-'' ASC constants are unsigned in the native helper. A negative direct API
-'' argument therefore clamps to underscore, not to A.
-if( deftypeTB(0) <> FB_DATATYPE_INTEGER or deftypeTB(30) <> FB_DATATYPE_STRING ) then end 3
-symbSetDefType(0, 1000000, FB_DATATYPE_STRING)
-for index as integer = 0 to 30
+for index as integer = lbound(deftypeTB) to ubound(deftypeTB)
 	if( deftypeTB(index) <> FB_DATATYPE_STRING ) then end 3
 next
 if( symbGetDefType(@"aValue") <> FB_DATATYPE_STRING or symbGetDefType(@"_Value") <> FB_DATATYPE_STRING ) then end 4
+if( symbGetDefType(NULL) <> FB_DATATYPE_INTEGER ) then end 14
+if( symbGetDefType(@"") <> FB_DATATYPE_INTEGER ) then end 15
 if( context_id <> 12 ) then end 5
 symbSetDefType(asc("Z"), asc("A"), FB_DATATYPE_STRING)
 if( context_id <> 12 ) then end 6
@@ -105,7 +106,7 @@ observing = FALSE
 full_mode = FALSE
 fbSemanticModelBeginDefaultTypes()
 symbSetDefType(65, 65, FB_DATATYPE_LONG)
-if( writes or deftypeTB(0) <> FB_DATATYPE_LONG ) then end 9
+if( writes or deftypeTB(CHAR_AUPP) <> FB_DATATYPE_LONG ) then end 9
 observing = TRUE
 full_mode = TRUE
 fbSemanticModelBeginDefaultTypes()

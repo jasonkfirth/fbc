@@ -105,9 +105,6 @@ sub ppPragmaInit( )
 	next
 end sub
 
-sub ppPragmaEnd( )
-end sub
-
 private sub pragmaPush( byval pragmaIdx as LEXPP_PRAGMAOPT_ENUM, byval value as longint )
 	with pragmaStk(pragmaIdx)
 		if( .tos >= FB_MAXPRAGMARECLEVEL ) then

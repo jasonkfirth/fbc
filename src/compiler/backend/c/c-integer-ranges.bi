@@ -140,10 +140,11 @@ private function hCRangeValue(byval n as ASTNODE ptr, byref interval as CINTEGER
 		'' if an enclosing comparison can also be resolved.
 		if( retain_operands = FALSE or n->link.ret <> AST_LINK_RETURN_RIGHT ) then return FALSE
 		return hCRangeValue(n->r, interval, TRUE)
+	case else
+		'' Calls, opaque text, dereferences, and other address computations retain
+		'' their evaluation even if their apparent result type has a limited range.
+		return FALSE
 	end select
-	'' Calls, opaque text, dereferences, and other address computations retain
-	'' their evaluation even if their apparent result type has a limited range.
-	return FALSE
 end function
 
 private function hCRangeCommonType(byval ldtype as integer, byval rdtype as integer) as integer

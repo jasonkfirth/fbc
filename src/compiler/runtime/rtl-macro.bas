@@ -709,8 +709,4 @@ sub rtlMacroModInit( )
 	end if
 end sub
 
-sub rtlMacroModEnd( )
-	'' macros will be deleted when symbEnd is called
-end sub
-
 '' end of runtime/rtl-macro.bas

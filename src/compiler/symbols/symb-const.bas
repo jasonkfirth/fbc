@@ -47,8 +47,6 @@ function symbAddConst _
 
 	dim as FBSYMBOL ptr sym = any
 
-	function = NULL
-
 	sym = symbNewSymbol( FB_SYMBOPT_DOHASH, _
 	                     NULL, _
 	                     NULL, NULL, _
@@ -57,13 +55,13 @@ function symbAddConst _
 	                     dtype, subtype, _
 	                     attrib, FB_PROCATTRIB_NONE )
 	if( sym = NULL ) then
-		exit function
+		return NULL
 	end if
 
 	sym->val.value = *value
 	sym->val.hassuffix = FALSE
 
-	function = sym
+	return sym
 end function
 
 '' Add new constant unless it already exists
@@ -80,8 +78,6 @@ function symbReuseOrAddConst _
 		return NULL
 	end if
 
-	function = NULL
-
 	var sym = symbAddConst( id, dtype, subtype, value, attrib )
 
 	if( sym = NULL ) then
@@ -93,7 +89,7 @@ function symbReuseOrAddConst _
 		sym = symbLookupByNameAndClass( symbGetCurrentNamespc( ), id, FB_SYMBCLASS_CONST, FALSE, FALSE )
 		if( sym = NULL ) then
 			'' There is an existing symbol with that name but it's not a constant, duplicate definition.
-			exit function
+			return NULL
 		end if
 
 		dim is_same as integer = FALSE
@@ -114,8 +110,10 @@ function symbReuseOrAddConst _
 				is_same = (memcmp( @value->f, @sym->val.f, sizeof( FBVALUE.f ) ) = 0)
 
 			case else
-				assert( typeGetClass( dtype ) = FB_DATACLASS_INTEGER )
-				is_same = (value->i = sym->val.i)
+				'' Only inspect the integer member for integer storage.
+				if( typeGetClass( dtype ) = FB_DATACLASS_INTEGER ) then
+					is_same = (value->i = sym->val.i)
+				end if
 			end select
 		end if
 
@@ -138,7 +136,7 @@ function symbReuseOrAddConst _
 		end if
 	end if
 
-	function = sym
+	return sym
 end function
 
 ''
@@ -194,14 +192,16 @@ function symbAllocFloatConst( byval value as double, byval dtype as integer ) as
 	function = hAllocIntOrFloatConst( hFloatToHex( value, dtype ), dtype )
 end function
 
+const CONST_HEX_DIGITS_PER_BYTE = 2
+
 function symbAllocIntConst( byval value as longint, byval dtype as integer ) as FBSYMBOL ptr
 	dim as string svalue = "0x"
-	if( typeGetSize( dtype ) = 8 ) then
-		svalue += hex( value, 16 )
+	if( typeGetSize( dtype ) = sizeof( ulongint ) ) then
+		svalue += hex( culngint( value ), sizeof( ulongint ) * CONST_HEX_DIGITS_PER_BYTE )
 	else
 		'' Using an intermediate uinteger to allow compiling with FB
 		'' versions before the overload resolution overhaul
-		svalue += hex( cuint( culng( value ) ), 8 )
+		svalue += hex( cuint( culng( value ) ), sizeof( ulong ) * CONST_HEX_DIGITS_PER_BYTE )
 	end if
 	function = hAllocIntOrFloatConst( svalue, dtype )
 end function
@@ -225,9 +225,9 @@ function symbAllocStrConst _
 	end if
 
 	'' Keep room for the {fbsc} prefix used to reserve compiler string constants.
-	const STRING_CONSTANT_PREFIX_LENGTH = 6
-	if( internalstrlen <= FB_MAXNAMELEN-STRING_CONSTANT_PREFIX_LENGTH ) then
-		id = "{fbsc}"
+	const STRING_CONSTANT_PREFIX = "{fbsc}"
+	if( internalstrlen <= FB_MAXNAMELEN - len( STRING_CONSTANT_PREFIX ) ) then
+		id = STRING_CONSTANT_PREFIX
 		id += *sname
 	else
 		id = *symbUniqueId( )
@@ -264,29 +264,35 @@ function symbAllocWStrConst _
 	static as FBARRAYDIM dTB(0)
 	dim as FBSYMBOL ptr s = any
 
-	'' the strlength passed isn't the real one because it doesn't
-	'' take into acount the escape characters
-	dim as integer internalstrlen = len( *sname )
-	if( strlength < 0 ) then
-		strlength = internalstrlen
-	end if
-
-	'' Literal symbols store target wchar code units in their byte length.
-	'' Recount escaped scalars even on native UTF-16 hosts: one WCHR argument
-	'' can emit a surrogate pair, and the symbol must reserve both code units.
-	select case as const fbGetTargetWcharSize( )
-	case 2, 4
+	'' WSTR("") and empty conversion buffers can supply a null pointer.
+	'' Use a real terminator for length queries and the owned symbol copy.
+	static as wstring * 1 empty_text
+	if( sname = NULL ) then sname = @empty_text
+	var internalstrlen = len( *sname )
+	var wcharlen = fbGetTargetWcharSize( )
+	select case wcharlen
+	case sizeof( ushort ), sizeof( ulong )
 		strlength = hGetTargetWstrLength( sname )
+	case sizeof( ubyte )
+		if( strlength < 0 ) then strlength = internalstrlen
+	case else
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
 	end select
 
-	'' hEscapeW() writes bytes in the target wchar layout, not the host
-	'' compiler's WSTRING layout.  Cross-compilers to 32-bit wchar targets
-	'' must use the target width here, otherwise long ASCII literals can be
-	'' given truncated lookup keys and different literals may be re-used as
-	'' the same symbol.
-	if( internalstrlen * ((1+3) * fbGetTargetWcharSize( )) <= FB_MAXNAMELEN-6 ) then
-		id = "{fbwc}"
-		id += *hEscapeW( sname )
+	'' The key encodes each target byte as a backslash and up to three
+	'' octal digits. Bound both the encoded input and the output units.
+	'' A single UTF-32 host character can expand to two UTF-16 units.
+	const WSTRING_CONSTANT_PREFIX = "{fbwc}"
+	const ESCAPED_BYTE_LENGTH = len( $"\377" )
+	var key_units = (FB_MAXNAMELEN - len( WSTRING_CONSTANT_PREFIX )) \ (ESCAPED_BYTE_LENGTH * wcharlen)
+	if( (internalstrlen <= key_units) andalso (strlength <= key_units) ) then
+		id = WSTRING_CONSTANT_PREFIX
+		if( internalstrlen > 0 ) then
+			var escaped = hEscapeW( sname )
+			if( escaped = NULL ) then return NULL
+			id += *escaped
+		end if
 	else
 		id = *symbUniqueId( )
 	end if
@@ -299,7 +305,7 @@ function symbAllocWStrConst _
 	id_alias = *symbUniqueId( )
 
 	'' it must be declare as SHARED, see symbAllocFloatConst()
-	var strsize = (strlength + 1) * typeGetSize( env.target.wchar )
+	var strsize = (clngint( strlength ) + 1) * wcharlen
 	s = symbAddVar( @id, @id_alias, FB_DATATYPE_WCHAR, NULL, strsize, 0, dTB(), _
 	                FB_SYMBATTRIB_SHARED or FB_SYMBATTRIB_CONST or FB_SYMBATTRIB_LITERAL, _
 	                FB_SYMBOPT_MOVETOGLOB or FB_SYMBOPT_PRESERVECASE or FB_SYMBOPT_NODUPCHECK )
@@ -327,20 +333,20 @@ function symbGetConstValueAsStr( byval s as FBSYMBOL ptr ) as string
 	select case( symbGetType( s ) )
 	case FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_FIXSTR, FB_DATATYPE_CHAR
 		var lit = symbGetConstStr( s )
-		if( lit = NULL ) then return ""
-		function = *symbGetVarLitText( lit )
+		if( (lit = NULL) orelse (symbGetVarLitText( lit ) = NULL) ) then return ""
+		return *symbGetVarLitText( lit )
 
 	case FB_DATATYPE_DOUBLE
-		function = str( symbGetConstFloat( s ) )
+		return str( symbGetConstFloat( s ) )
 
 	case FB_DATATYPE_SINGLE
-		function = str( csng( symbGetConstFloat( s ) ) )
+		return str( csng( symbGetConstFloat( s ) ) )
 
 	case else
 		if( typeIsSigned( s->typ ) ) then
-			function = str( symbGetConstInt( s ) )
+			return str( symbGetConstInt( s ) )
 		else
-			function = str( cunsg( symbGetConstInt( s ) ) )
+			return str( cunsg( symbGetConstInt( s ) ) )
 		end if
 	end select
 end function
@@ -352,16 +358,15 @@ function symbCloneConst( byval sym as FBSYMBOL ptr ) as FBSYMBOL ptr
 	end if
 	'' no need to make a copy of fbvalue.str, if it's a literal,
 	'' it will be a non-local var
-	function = symbAddConst( NULL, symbGetType( sym ), symbGetSubtype( sym ), _
-	                         symbGetConstVal( sym ), symbGetAttrib( sym ) )
+	return symbAddConst( NULL, symbGetType( sym ), symbGetSubtype( sym ), _
+	                     symbGetConstVal( sym ), symbGetAttrib( sym ) )
 end function
-
-const CONST_HEX_DIGITS_PER_BYTE = 2
 
 private function hUnicodeEscape( byval ch as ulong ) as string
 	'' The lexer accepts four hexadecimal digits for a UTF-16 unit or
 	'' eight for a complete supplementary code point on a UTF-32 host.
-	if( ch > &hFFFFul ) then return $"\U" + hex( ch, sizeof( ulong ) * CONST_HEX_DIGITS_PER_BYTE )
+	const MAX_UTF16_UNIT = &hFFFFul
+	if( ch > MAX_UTF16_UNIT ) then return $"\U" + hex( ch, sizeof( ulong ) * CONST_HEX_DIGITS_PER_BYTE )
 	return $"\u" + hex( ch, sizeof( ushort ) * CONST_HEX_DIGITS_PER_BYTE )
 end function
 

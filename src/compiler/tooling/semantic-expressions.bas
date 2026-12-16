@@ -900,7 +900,7 @@ function fbSemanticModelCaptureOperands _
 		end if
 		if( fbSemanticModelFullEnabled( ) and (kind = "binary") ) then
 			select case op
-			case AST_OP_EQ, AST_OP_NE, AST_OP_LT, AST_OP_LE, AST_OP_GT, AST_OP_GE
+			case AST_OP_FIRST_RELATIONAL to AST_OP_LAST_RELATIONAL
 				.comparison_storage = fbSemanticModelCaptureLogicalStorage(left_expr, right_expr)
 			end select
 		end if

@@ -1466,7 +1466,7 @@ private sub fbParsePreDefines()
 		'' the name and report a duplicate before continuing with compilation.
 		if( hIsValidSymbolName( defid ) = FALSE ) then
 			errReportEx( FB_ERRMSG_EXPECTEDIDENTIFIER, defid, -1 )
-		elseif( symbAddDefine( defid, deftext, len(deftext) ) = NULL ) then
+		elseif( symbAddDefine( defid, deftext ) = NULL ) then
 			dim as FB_TOKEN tk = any
 			dim as FB_TKCLASS tk_class = any
 			dim as FBSYMCHAIN ptr chain_ = symbLookup( strptr( defid ), tk, tk_class )

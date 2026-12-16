@@ -5,6 +5,7 @@
 '' The test does not invoke a linker or require a cross compiler.
 
 #include "driver/objinfo.bas"
+#include "driver/objinfo-hunk.bas"
 
 '' Use the real object reader with just the target queries it needs.
 function fbGetCpuFamily( ) as integer
@@ -13,6 +14,7 @@ function fbGetCpuFamily( ) as integer
 end function
 
 function fbGetOption( byval opt as integer ) as integer
+	if( command( 1 ) = "hunk" ) then return FB_COMPTARGET_AMIGA
 	return FB_COMPTARGET_LINUX
 end function
 
@@ -38,12 +40,7 @@ function xallocate( byval size as integer ) as any ptr
 	return p
 end function
 
-'' None of the selected formats require a Hunk reader or a library path search.
-function objinfoLoadHunk( byval buffer as const ubyte ptr, byval byte_count as integer, _
-                         byref section_data as const ubyte ptr, byref section_size as integer ) as integer
-	return 0
-end function
-
+'' No library path search is needed for the supplied files.
 function hFileExists( byval filename as zstring ptr ) as integer
 	return 0
 end function

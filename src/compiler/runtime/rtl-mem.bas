@@ -194,13 +194,6 @@ sub rtlMemModInit( )
 end sub
 
 '':::::
-sub rtlMemModEnd( )
-
-	'' procs will be deleted when symbEnd is called
-
-end sub
-
-'':::::
 function rtlNullPtrCheck _
 	( _
 		byval p as ASTNODE ptr, _

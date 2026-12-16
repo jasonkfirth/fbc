@@ -42,9 +42,6 @@ sub parserSelConstStmtInit( )
 	ctx.base = 0
 end sub
 
-sub parserSelConstStmtEnd( )
-end sub
-
 '':::::
 ''SelConstStmtBegin =   SELECT CASE AS CONST Expression{int} .
 ''
@@ -384,7 +381,7 @@ sub cSelConstStmtEnd( byval stk as FB_CMPSTMTSTK ptr )
 
 	'' re-bias case values and set max value
 	'' An empty inner SELECT can start one past the last slot when its
-	'' parent used the entire table.  astNewJMPTB copies only live slots.
+	'' parent used the entire table.  astBuildJMPTB copies only live slots.
 	dim as ulongint ptr values = NULL
 	dim as FBSYMBOL ptr ptr labels = NULL
 	var labelcount = ctx.base - stk->select.const_.base

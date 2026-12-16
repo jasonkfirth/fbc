@@ -5,7 +5,7 @@
 ''
 '' Purpose:
 ''
-''     Share call argument queues and high-level IR state between C and LLVM.
+''     Share backend callbacks and the call argument queues used by C and LLVM.
 ''
 '' Responsibilities:
 ''
@@ -16,6 +16,20 @@
 ''
 ''     - BASIC grammar or compiler driver tool execution
 ''
+
+declare function irIsLongInt( byval dtype as integer ) as integer
+
+'' These IR backends need only the procedure boundary line at parse time.
+declare sub irRecordProcStart( byval proc as FBSYMBOL ptr )
+declare sub irRecordProcEnd( byval proc as FBSYMBOL ptr )
+
+'' The frontend calls these slots unconditionally. Backends explicitly
+'' select the matching callback when an operation has no representation.
+declare sub irIgnoreSymbol( byval sym as FBSYMBOL ptr )
+declare sub irIgnoreEvent( )
+declare sub irIgnoreLoad( byval vreg as IRVREG ptr )
+declare sub irIgnoreIniScope( byval sym as FBSYMBOL ptr, byval is_array as integer )
+declare sub irIgnoreIniPad( byval bytes as longint, byval fillchar as integer )
 
 '' Code shared by C/LLVM backends (the two "high-level" IR backends)
 ''

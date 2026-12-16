@@ -681,13 +681,6 @@ sub rtlPrintModInit( )
 end sub
 
 '':::::
-sub rtlPrintModEnd( )
-
-	'' procs will be deleted when symbEnd is called
-
-end sub
-
-'':::::
 function rtlPrint _
 	( _
 		byval fileexpr as ASTNODE ptr, _

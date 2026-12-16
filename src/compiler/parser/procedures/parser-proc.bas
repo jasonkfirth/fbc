@@ -1046,7 +1046,7 @@ private function hCheckOpOvlParams _
 		'' FOR, STEP or NEXT?
 		case AST_NODECLASS_COMP
 			select case as const op
-			case AST_OP_EQ, AST_OP_NE, AST_OP_GT, AST_OP_LT, AST_OP_GE, AST_OP_LE
+			case AST_OP_FIRST_RELATIONAL to AST_OP_LAST_RELATIONAL
 				if( params > 1 ) then
 					if( hCheckBinaryOpParams( proc, *param ) = FALSE ) then exit function
 				end if
@@ -1141,7 +1141,7 @@ private function hCheckOpOvlParams _
 	case AST_NODECLASS_BOP
 		select case as const op
 		'' relational? it must return an integer
-		case AST_OP_EQ, AST_OP_NE, AST_OP_GT, AST_OP_LT, AST_OP_GE, AST_OP_LE
+		case AST_OP_FIRST_RELATIONAL to AST_OP_LAST_RELATIONAL
 			found_mismatch = (symbGetType( @proc ) <> FB_DATATYPE_INTEGER)
 		case AST_OP_PTRINDEX
 			'' Must be a function, not a sub

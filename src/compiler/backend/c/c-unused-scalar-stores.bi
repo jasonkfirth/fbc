@@ -63,11 +63,8 @@ private function hCScalarStoreType(byval dtype as integer) as integer
 	case FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR, FB_DATATYPE_XMMWORD
 		return FALSE
 	end select
-	select case as const typeGetClass(dtype)
-	case FB_DATACLASS_INTEGER, FB_DATACLASS_FPOINT
-		return TRUE
-	end select
-	return FALSE
+	var dclass = typeGetClass(dtype)
+	return (dclass = FB_DATACLASS_INTEGER) orelse (dclass = FB_DATACLASS_FPOINT)
 end function
 
 '' Only these unary memory instructions have a complete storage contract in
@@ -261,8 +258,9 @@ private function hCScalarStoreDiscardable(byval n as ASTNODE ptr, byval address_
 			if( n->l->sym = NULL orelse symbIsConstructor(n->l->sym) = FALSE ) then return FALSE
 			if( n->r = NULL orelse n->r->class <> AST_NODECLASS_VAR ) then return FALSE
 			return (n->r->var_.ofs = 0) andalso (typeGetDtAndPtrOnly(n->r->dtype) = FB_DATATYPE_STRUCT)
+		case else
+			return FALSE
 		end select
-		return FALSE
 	end if
 	if( hCScalarStoreType(n->dtype) = FALSE ) then return FALSE
 	select case as const n->class
@@ -320,9 +318,12 @@ private function hCScalarStoreDiscardable(byval n as ASTNODE ptr, byval address_
 		case AST_OP_ADD, AST_OP_SUB, AST_OP_MUL, AST_OP_AND, AST_OP_OR, AST_OP_XOR, _
 		     AST_OP_SHL, AST_OP_SHR, AST_OP_EQ, AST_OP_NE, AST_OP_GT, AST_OP_LT, AST_OP_GE, AST_OP_LE
 			return hCScalarStoreDiscardable(n->l) andalso hCScalarStoreDiscardable(n->r)
+		case else
+			return FALSE
 		end select
+	case else
+		return FALSE
 	end select
-	return FALSE
 end function
 
 '' -------------------------------------------------------------------------

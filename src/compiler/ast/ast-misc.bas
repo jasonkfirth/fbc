@@ -81,6 +81,20 @@ end sub
 '' tree scanning
 '':::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
+'' Tree matching asks whether a constant can replace another one. A
+'' numeric comparison loses the sign of zero, which a store or a later
+'' division can observe. The callers check types and subtypes first.
+private function hConstantValuesMatch( byref lhs as const ASTNODE, byref rhs as const ASTNODE ) as integer
+	select case as const typeGetClass( lhs.dtype )
+	case FB_DATACLASS_FPOINT
+		return fbHostFloatBits( lhs.val.f ) = fbHostFloatBits( rhs.val.f )
+	case FB_DATACLASS_INTEGER
+		return lhs.val.i = rhs.val.i
+	case else
+		return FALSE
+	end select
+end function
+
 ''::::
 function astIsTreeEqual _
 	( _
@@ -127,22 +141,7 @@ function astIsTreeEqual _
 		end if
 
 	case AST_NODECLASS_CONST
-		select case( typeGetClass( l->dtype ) )
-		case FB_DATACLASS_FPOINT
-			'' AST constants compare by exact value; a tolerance would merge distinct literals.
-			if( l->val.f <> r->val.f ) then
-				exit function
-			end if
-
-		case FB_DATACLASS_INTEGER
-			if( l->val.i <> r->val.i ) then
-				exit function
-			end if
-
-		case else
-			exit function
-
-		end select
+		if( hConstantValuesMatch( *l, *r ) = FALSE ) then exit function
 
 	case AST_NODECLASS_DEREF
 		if( l->ptr.ofs <> r->ptr.ofs ) then
@@ -335,19 +334,7 @@ function astIsEqualParamInit _
 		end if
 
 	case AST_NODECLASS_CONST
-		if( typeGetClass( l->dtype ) = FB_DATACLASS_FPOINT ) then
-			'' Initializer constants require exact equality; tolerances could merge distinct values.
-			if( l->val.f <> r->val.f ) then
-				exit function
-			end if
-		else
-			if( typeGetClass( l->dtype ) <> FB_DATACLASS_INTEGER ) then
-				exit function
-			end if
-			if( l->val.i <> r->val.i ) then
-				exit function
-			end if
-		end if
+		if( hConstantValuesMatch( *l, *r ) = FALSE ) then exit function
 
 	case AST_NODECLASS_DEREF
 		if( l->ptr.ofs <> r->ptr.ofs ) then

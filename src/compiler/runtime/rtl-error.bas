@@ -404,13 +404,6 @@ sub rtlErrorModInit( )
 
 end sub
 
-'':::::
-sub rtlErrorModEnd( )
-
-	'' procs will be deleted when symbEnd is called
-
-end sub
-
 private function hErrorThrow _
 	( _
 		byval reslabel as FBSYMBOL ptr, _

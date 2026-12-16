@@ -345,9 +345,20 @@ sub rtlArrayModInit( )
 	rtlAddIntrinsicProcs( @funcdata(0), FALSE, FALSE, FB_RTL_DOMAIN_ARRAY )
 end sub
 
-sub rtlArrayModEnd( )
-	'' procs will be deleted when symbEnd is called
-end sub
+'' A failed runtime call has no consumer. Delete all the arguments
+'' already linked to it. Callers must return or clear their own handle
+'' on FALSE before disposing of any remaining arguments.
+private function hAddArrayArg _
+	( _
+		byval proc as ASTNODE ptr, _
+		byval expr as ASTNODE ptr, _
+		byval dtype as integer = FB_DATATYPE_INVALID _
+	) as boolean
+
+	if( astAddOwnedArg( proc, expr, dtype ) ) then return TRUE
+	astDelTree( proc )
+	return FALSE
+end function
 
 private function hBuildProcPtr(byval proc as FBSYMBOL ptr) as ASTNODE ptr
 	if( proc = NULL ) then
@@ -356,10 +367,33 @@ private function hBuildProcPtr(byval proc as FBSYMBOL ptr) as ASTNODE ptr
 	return astBuildProcAddrof( proc )
 end function
 
+'' CLEAR, ERASE and REDIM all pass the element's default constructor
+'' and destructor to the runtime. A missing default constructor must
+'' already have a diagnostic or be reported before building the call.
+private sub hGetArrayMethods _
+	( _
+		byval dtype as integer, _
+		byval subtype as FBSYMBOL ptr, _
+		byref ctor as FBSYMBOL ptr, _
+		byref dtor as FBSYMBOL ptr _
+	)
+
+	ctor = NULL
+	dtor = NULL
+	if( typeGetDtAndPtrOnly( dtype ) <> FB_DATATYPE_STRUCT ) then exit sub
+	if( subtype = NULL ) then exit sub
+
+	ctor = symbGetCompDefCtor( subtype )
+	dtor = symbGetCompDtor1( subtype )
+	if( (ctor = NULL) andalso (symbGetCompCtorHead( subtype ) <> NULL) ) then
+		if( errGetCount( ) = 0 ) then errReport( FB_ERRMSG_NODEFAULTCTORDEFINED )
+	end if
+end sub
+
 private sub hCheckDefCtor _
 	( _
 		byval ctor as FBSYMBOL ptr, _
-		byval check_access as integer, _
+		byval check_access as boolean, _
 		byval is_erase as integer _
 	)
 
@@ -391,7 +425,7 @@ end sub
 private sub hCheckDtor _
 	( _
 		byval dtor as FBSYMBOL ptr, _
-		byval check_access as integer, _
+		byval check_access as boolean, _
 		byval is_erase as integer _
 	)
 
@@ -426,93 +460,38 @@ end sub
 '' descriptor flags to determine if it is static or dynamic.
 ''
 function rtlArrayClear( byval arrayexpr as ASTNODE ptr ) as ASTNODE ptr
-	dim as ASTNODE ptr proc = any
-	dim as integer dtype = any
-	dim as FBSYMBOL ptr ctor = NULL, dtor = NULL, subtype = any
-	dim as integer fillchar = 0
+	if( arrayexpr = NULL ) then return NULL
+	var dtype = astGetDataType( arrayexpr )
+	var subtype = astGetSubtype( arrayexpr )
+	dim as FBSYMBOL ptr ctor, dtor, rtlproc
+	hGetArrayMethods( dtype, subtype, ctor, dtor )
 
-	function = NULL
-
-	dtype = astGetDataType( arrayexpr )
-
-	if( dtype = FB_DATATYPE_STRUCT ) then
-		subtype = astGetSubtype( arrayexpr )
-		ctor = symbGetCompDefCtor( subtype )
-		dtor = symbGetCompDtor1( subtype )
-
-		'' No default ctor, but others? Then the rtlib cannot just clear
-		'' that array of objects.
-		if( (ctor = NULL) and (symbGetCompCtorHead( subtype ) <> NULL) ) then
-			errReport( FB_ERRMSG_NODEFAULTCTORDEFINED )
-		end if
-
-		if( symbGetUDTHasFilledField( subtype ) ) then
-			fillchar = 32
-		end if
-
-	elseif( dtype = FB_DATATYPE_FIXSTR ) then
-		fillchar = 32
-
-	end if
-
+	dim as long fillchar = 0
 	if( (ctor <> NULL) orelse (dtor <> NULL) ) then
 		hCheckDefCtor( ctor, TRUE, TRUE )
 		hCheckDtor( dtor, TRUE, TRUE )
-
-		'' fb_ArrayClearObj()
-		proc = astNewCALL( PROCLOOKUP( ARRAYCLEAROBJ ) )
-
-		'' array() as any
-		if( astNewARG( proc, arrayexpr, dtype ) = NULL ) then
-			exit function
-		end if
-
-		'' byval ctor as sub cdecl( )
-		if( astNewARG( proc, hBuildProcPtr( ctor ) ) = NULL ) then
-			exit function
-		end if
-
-		'' byval dtor as sub cdecl( )
-		if( astNewARG( proc, hBuildProcPtr( dtor ) ) = NULL ) then
-			exit function
-		end if
-
+		rtlproc = PROCLOOKUP( ARRAYCLEAROBJ )
 	elseif( typeIsDynamicString( dtype ) ) then
-		'' fb_ArrayDestructStr() to clear the string array
-		'' - there is no fb_ArrayClearStr() in rtlib
-		proc = astNewCALL( PROCLOOKUP( ARRAYDESTRUCTSTR ) )
-
-		'' array() as any
-		if( astNewARG( proc, arrayexpr, dtype ) = NULL ) then
-			exit function
-		end if
-
-	elseif( fillchar <> 0 ) then
-		'' fb_ArrayFill()
-		proc = astNewCALL( PROCLOOKUP( ARRAYFILL ) )
-
-		'' array() as any
-		if( astNewARG( proc, arrayexpr, dtype ) = NULL ) then
-			exit function
-		end if
-
-		'' byval fillchar as long
-		if( astNewARG( proc, astNewCONSTi( fillchar ) ) = NULL ) then
-			exit function
-		end if
-
+		'' Destructing each string also resets its descriptor.
+		rtlproc = PROCLOOKUP( ARRAYDESTRUCTSTR )
 	else
-		'' fb_ArrayClear()
-		proc = astNewCALL( PROCLOOKUP( ARRAYCLEAR ) )
-
-		'' array() as any
-		if( astNewARG( proc, arrayexpr, dtype ) = NULL ) then
-			exit function
+		fillchar = symbDefaultFillByte( dtype, subtype )
+		if( fillchar <> 0 ) then
+			rtlproc = PROCLOOKUP( ARRAYFILL )
+		else
+			rtlproc = PROCLOOKUP( ARRAYCLEAR )
 		end if
-
 	end if
 
-	function = proc
+	var proc = astNewCALL( rtlproc )
+	if( hAddArrayArg( proc, arrayexpr, dtype ) = FALSE ) then return NULL
+	if( (ctor <> NULL) orelse (dtor <> NULL) ) then
+		if( hAddArrayArg( proc, hBuildProcPtr( ctor ) ) = FALSE ) then return NULL
+		if( hAddArrayArg( proc, hBuildProcPtr( dtor ) ) = FALSE ) then return NULL
+	elseif( fillchar <> 0 ) then
+		if( hAddArrayArg( proc, astNewCONSTi( fillchar ) ) = FALSE ) then return NULL
+	end if
+	return proc
 end function
 
 '' fb_ArrayErase* or fb_ArrayDestruct*
@@ -530,138 +509,66 @@ function rtlArrayErase _
 		byval check_access as integer _
 	) as ASTNODE ptr
 
-	dim as ASTNODE ptr proc = any
-	dim as integer dtype = any
-	dim as FBSYMBOL ptr ctor = any, dtor = any, subtype = any
-
-	function = NULL
-
-	dtype = astGetDataType( arrayexpr )
-
-	if( dtype = FB_DATATYPE_STRUCT ) then
-		subtype = astGetSubtype( arrayexpr )
-		ctor = symbGetCompDefCtor( subtype )
-		dtor = symbGetCompDtor1( subtype )
-
-		'' No default ctor, but others? Then the rtlib cannot just clear
-		'' that array of objects.
-		if( (ctor = NULL) and (symbGetCompCtorHead( subtype ) <> NULL) ) then
-			errReport( FB_ERRMSG_NODEFAULTCTORDEFINED )
-		end if
-	else
-		ctor = NULL
-		dtor = NULL
-	end if
-
+	if( arrayexpr = NULL ) then return NULL
+	var dtype = astGetDataType( arrayexpr )
+	dim as FBSYMBOL ptr ctor, dtor, rtlproc
+	hGetArrayMethods( dtype, astGetSubtype( arrayexpr ), ctor, dtor )
 	if( (ctor <> NULL) orelse (dtor <> NULL) ) then
 		hCheckDtor( dtor, check_access, TRUE )
-
 		if( is_dynamic ) then
-			'' fb_ArrayEraseObj()
-			proc = astNewCALL( PROCLOOKUP( ARRAYERASEOBJ ) )
+			rtlproc = PROCLOOKUP( ARRAYERASEOBJ )
 		else
-			'' fb_ArrayDestructObj()
-			proc = astNewCALL( PROCLOOKUP( ARRAYDESTRUCTOBJ ) )
-		end if
-
-		'' array() as any
-		if( astNewARG( proc, arrayexpr, dtype ) = NULL ) then
-			exit function
-		end if
-
-		if( is_dynamic ) then
-			'' byval ctor as sub cdecl( )
-			if( astNewARG( proc, hBuildProcPtr( ctor ) ) = NULL ) then
-				exit function
-			end if
-		end if
-
-		'' byval dtor as sub cdecl( )
-		if( astNewARG( proc, hBuildProcPtr( dtor ) ) = NULL ) then
-			exit function
+			rtlproc = PROCLOOKUP( ARRAYDESTRUCTOBJ )
 		end if
 	elseif( typeIsDynamicString( dtype ) ) then
 		if( is_dynamic ) then
-			'' fb_ArrayStrErase()
-			proc = astNewCALL( PROCLOOKUP( ARRAYERASESTR ) )
+			rtlproc = PROCLOOKUP( ARRAYERASESTR )
 		else
-			'' fb_ArrayDestructStr()
-			proc = astNewCALL( PROCLOOKUP( ARRAYDESTRUCTSTR ) )
+			rtlproc = PROCLOOKUP( ARRAYDESTRUCTSTR )
 		end if
-
-		'' array() as any
-		if( astNewARG( proc, arrayexpr, dtype ) = NULL ) then
-			exit function
-		end if
+	elseif( is_dynamic ) then
+		rtlproc = PROCLOOKUP( ARRAYERASE )
 	else
-		if( is_dynamic = FALSE ) then
-			'' No dtor, not dynamic = nothing to do
-			exit function
-		end if
-
-		'' fb_ArrayErase()
-		proc = astNewCALL( PROCLOOKUP( ARRAYERASE ) )
-
-		'' array() as any
-		if( astNewARG( proc, arrayexpr, dtype ) = NULL ) then
-			exit function
-		end if
-
+		'' No storage to release for a fixed array of plain elements.
+		astDelTree( arrayexpr )
+		return NULL
 	end if
 
-	function = proc
+	var proc = astNewCALL( rtlproc )
+	if( hAddArrayArg( proc, arrayexpr, dtype ) = FALSE ) then return NULL
+	if( (ctor <> NULL) orelse (dtor <> NULL) ) then
+		'' Erasing a dynamic array may clear static storage when a
+		'' descriptor is passed by reference. Only this form needs a ctor.
+		if( is_dynamic ) then
+			if( hAddArrayArg( proc, hBuildProcPtr( ctor ) ) = FALSE ) then return NULL
+		end if
+		if( hAddArrayArg( proc, hBuildProcPtr( dtor ) ) = FALSE ) then return NULL
+	end if
+	return proc
 end function
 
-private sub hGetCtorDtorForRedim _
-	( _
-		byval dtype as integer, _
-		byval subtype as FBSYMBOL ptr, _
-		byref ctor as FBSYMBOL ptr, _
-		byref dtor as FBSYMBOL ptr _
-	)
-
-	if( typeGetDtAndPtrOnly( dtype ) = FB_DATATYPE_STRUCT ) then
-		ctor = symbGetCompDefCtor( subtype )
-		dtor = symbGetCompDtor1( subtype )
-
-		'' Assuming there aren't any other ctors if there is no default one,
-		'' because if it were possible to declare such a dynamic array,
-		'' the rtlib couldn't REDIM it.
-		assert( iif( ctor = NULL, (symbGetCompCtorHead( subtype ) = NULL) or (errGetCount( ) > 0), TRUE ) )
-	else
-		ctor = NULL
-		dtor = NULL
-	end if
-
-end sub
-
-function rtlArrayRedim _
+'' Build the fixed arguments before transferring the variable-length
+'' bounds list. The object form receives callbacks in place of flags.
+private function hNewRedimCall _
 	( _
 		byval arrayexpr as ASTNODE ptr, _
 		byval dimensions as integer, _
-		exprTB() as ASTNODE ptr, _
-		byval dopreserve as integer, _
+		byval dopreserve as boolean, _
 		byval doclear as integer, _
-		byval selected_ctor as FBSYMBOL ptr ptr _
+		byref ctor as FBSYMBOL ptr _
 	) as ASTNODE ptr
 
-	'' no const filtering needed... dynamic arrays can't be const
+	dim as FBSYMBOL ptr f = any, dtor = any
+	if( arrayexpr = NULL ) then return NULL
+	var sym = astGetSymbol( arrayexpr )
+	if( sym = NULL ) then
+		astDelTree( arrayexpr )
+		return NULL
+	end if
+	var dtype = symbGetFullType( sym )
+	var elementlen = symbGetSizeOf( sym )
 
-	dim as ASTNODE ptr proc = any, expr = any
-	dim as FBSYMBOL ptr f = any, sym = any
-	dim as FBSYMBOL ptr ctor = any, dtor = any
-	dim as integer dtype = any
-	dim as longint elementlen = any
-
-	'' Only the source parser requests this selection. Generated field setup
-	'' uses the default NULL output and must not invent another source REDIM.
-	if( selected_ctor <> NULL ) then *selected_ctor = NULL
-
-	sym = astGetSymbol( arrayexpr )
-	dtype = symbGetFullType( sym )
-	elementlen = symbGetSizeOf( sym )
-
-	hGetCtorDtorForRedim( dtype, symbGetSubtype( sym ), ctor, dtor )
+	hGetArrayMethods( dtype, symbGetSubtype( sym ), ctor, dtor )
 
 	if( (ctor = NULL) andalso (dtor = NULL) ) then
 		if( dopreserve = FALSE ) then
@@ -677,99 +584,105 @@ function rtlArrayRedim _
 		end if
 	end if
 
-	proc = astNewCALL( f )
+	var proc = astNewCALL( f )
 
 	'' array() as ANY
-	if( astNewARG( proc, arrayexpr ) = NULL ) then
-		exit function
-	end if
+	if( hAddArrayArg( proc, arrayexpr ) = FALSE ) then return NULL
 
 	'' byval element_len as integer
-	if( astNewARG( proc, astNewCONSTi( elementlen ) ) = NULL ) then
-		exit function
-	end if
+	if( hAddArrayArg( proc, astNewCONSTi( elementlen ) ) = FALSE ) then return NULL
 
 	if( (ctor = NULL) andalso (dtor = NULL) ) then
 		'' byval doclear as integer
 
 		if( doclear ) then
-			if( (dtype = FB_DATATYPE_FIXSTR) orelse _
-			    ((dtype = FB_DATATYPE_STRUCT) andalso _
-			    (symbGetUDTHasFilledField( symbGetSubtype( sym ) ))) ) then
-				doclear = 32
-			end if
+			'' Preserve the runtime's zero-initialization flag unless
+			'' the entire element requires a nonzero fill.
+			var fillchar = symbDefaultFillByte( dtype, symbGetSubtype( sym ) )
+			if( fillchar <> 0 ) then doclear = fillchar
 		end if
 
-		if( astNewARG( proc, astNewCONSTi( doclear ) ) = NULL ) then
-			exit function
-		end if
+		if( hAddArrayArg( proc, astNewCONSTi( doclear ) ) = FALSE ) then return NULL
 
 		'' byval isvarlen as integer
-		if( astNewARG( proc, astNewCONSTi( (typeIsDynamicString( dtype )) ) ) = NULL ) then
-			exit function
-		end if
+		if( hAddArrayArg( proc, astNewCONSTi( typeIsDynamicString( dtype ) ) ) = FALSE ) then return NULL
 	else
 		hCheckDefCtor( ctor, TRUE, FALSE )
 		hCheckDtor( dtor, TRUE, FALSE )
 
 		'' byval ctor as sub cdecl( )
-		if( astNewARG( proc, hBuildProcPtr( ctor ) ) = NULL ) then
-			exit function
-		end if
+		if( hAddArrayArg( proc, hBuildProcPtr( ctor ) ) = FALSE ) then return NULL
 
 		'' byval dtor as sub cdecl( )
-		if( astNewARG( proc, hBuildProcPtr( dtor ) ) = NULL ) then
-			exit function
-		end if
+		if( hAddArrayArg( proc, hBuildProcPtr( dtor ) ) = FALSE ) then return NULL
 	end if
 
 	'' byval dimensions as integer
-	if( astNewARG( proc, astNewCONSTi( dimensions ) ) = NULL ) then
-		exit function
+	if( hAddArrayArg( proc, astNewCONSTi( dimensions ) ) = FALSE ) then return NULL
+
+	return proc
+end function
+
+function rtlArrayRedim _
+	( _
+		byval arrayexpr as ASTNODE ptr, _
+		byval dimensions as integer, _
+		exprTB() as ASTNODE ptr, _
+		byval dopreserve as integer, _
+		byval doclear as integer, _
+		byval selected_ctor as FBSYMBOL ptr ptr _
+	) as ASTNODE ptr
+
+	'' no const filtering needed... dynamic arrays can't be const
+
+	'' Only the source parser requests this selection. Generated field setup
+	'' uses the default NULL output and must not invent another source REDIM.
+	if( selected_ctor <> NULL ) then *selected_ctor = NULL
+
+	if( (dimensions < 1) orelse (dimensions > FB_MAXARRAYDIMS) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, "invalid number of REDIM dimensions" )
+		astDelTree( arrayexpr )
+		return NULL
 	end if
 
-	'' ...
-	for i as integer = 0 to dimensions-1
-		'' lbound
-		expr = exprTB(i, 0)
+	dim as FBSYMBOL ptr ctor = NULL
+	var proc = hNewRedimCall( arrayexpr, dimensions, dopreserve, doclear, ctor )
 
-		'' convert to int
-		if( astGetDataType( expr ) <> FB_DATATYPE_INTEGER ) then
-			expr = astNewCONV( FB_DATATYPE_INTEGER, NULL, expr )
-
-			if( expr = NULL ) then
-				exit function
+	'' The runtime consumes each lower bound immediately before its
+	'' upper bound. Clear the caller's slots as ownership passes to the
+	'' call. If a bound fails, discard the rest without evaluating them.
+	for i as integer = 0 to dimensions - 1
+		for side as integer = 0 to 1
+			var expr = exprTB(i, side)
+			exprTB(i, side) = NULL
+			if( proc = NULL ) then
+				astDelTree( expr )
+			elseif( expr = NULL ) then
+				errReportEx( FB_ERRMSG_INTERNAL, "missing REDIM bound" )
+				astDelTree( proc )
+				proc = NULL
+			else
+				if( astGetDataType( expr ) <> FB_DATATYPE_INTEGER ) then
+					var converted = astNewCONV( FB_DATATYPE_INTEGER, NULL, expr )
+					if( converted = NULL ) then
+						astDelTree( expr )
+						astDelTree( proc )
+						proc = NULL
+						continue for
+					end if
+					expr = converted
+				end if
+				if( hAddArrayArg( proc, expr ) = FALSE ) then proc = NULL
 			end if
-
-		end if
-
-		if( astNewARG( proc, expr ) = NULL ) then
-			exit function
-		end if
-
-		'' ubound
-		expr = exprTB(i, 1)
-
-		'' convert to int
-		if( astGetDataType( expr ) <> FB_DATATYPE_INTEGER ) then
-			expr = astNewCONV( FB_DATATYPE_INTEGER, NULL, expr )
-
-			if( expr = NULL ) then
-				exit function
-			end if
-
-		end if
-
-		if( astNewARG( proc, expr ) = NULL ) then
-			exit function
-		end if
+		next
 	next
+	if( proc = NULL ) then return NULL
 
 	dim as ASTNODE ptr result = rtlErrorCheck( proc )
 	if( (result <> NULL) andalso (selected_ctor <> NULL) ) then
 		*selected_ctor = ctor
 	end if
-	function = result
+	return result
 end function
 
 function rtlArrayRedimTo _
@@ -783,38 +696,31 @@ function rtlArrayRedimTo _
 	dim as ASTNODE ptr proc = any
 	dim as FBSYMBOL ptr ctor = any, dtor = any
 
-	hGetCtorDtorForRedim( dtype, subtype, ctor, dtor )
+	hGetArrayMethods( dtype, subtype, ctor, dtor )
 
 	proc = astNewCALL( PROCLOOKUP( ARRAYREDIMTO ) )
 
 	'' dest() as any
-	if( astNewARG( proc, dstexpr ) = NULL ) then
+	if( hAddArrayArg( proc, dstexpr ) = FALSE ) then
+		astDelTree( srcexpr )
 		return NULL
 	end if
 
 	'' source() as any
-	if( astNewARG( proc, srcexpr ) = NULL ) then
-		return NULL
-	end if
+	if( hAddArrayArg( proc, srcexpr ) = FALSE ) then return NULL
 
 	'' byval isvarlen as long
-	if( astNewARG( proc, astNewCONSTi( _
-	    (typeIsDynamicString( typeGetDtAndPtrOnly( dtype ) )) ) ) = NULL ) then
-		return NULL
-	end if
+	if( hAddArrayArg( proc, astNewCONSTi( _
+	    (typeIsDynamicString( typeGetDtAndPtrOnly( dtype ) )) ) ) = FALSE ) then return NULL
 
 	hCheckDefCtor( ctor, FALSE, FALSE )
 	hCheckDtor( dtor, FALSE, FALSE )
 
 	'' byval ctor as sub cdecl( )
-	if( astNewARG( proc, hBuildProcPtr( ctor ) ) = NULL ) then
-		return NULL
-	end if
+	if( hAddArrayArg( proc, hBuildProcPtr( ctor ) ) = FALSE ) then return NULL
 
 	'' byval dtor as sub cdecl( )
-	if( astNewARG( proc, hBuildProcPtr( dtor ) ) = NULL ) then
-		return NULL
-	end if
+	if( hAddArrayArg( proc, hBuildProcPtr( dtor ) ) = FALSE ) then return NULL
 
 	return rtlErrorCheck( proc )
 end function
@@ -838,23 +744,20 @@ function rtlArrayBound _
 
 	dim as ASTNODE ptr proc = any
 
-	function = NULL
-
 	proc = astNewCALL( iif( islbound, _
 	                   PROCLOOKUP( ARRAYLBOUND ), _
 	                   PROCLOOKUP( ARRAYUBOUND ) ) )
 
 	'' array() as ANY
-	if( astNewARG( proc, arrayexpr ) = NULL ) then
-		exit function
+	if( hAddArrayArg( proc, arrayexpr ) = FALSE ) then
+		astDelTree( dimexpr )
+		return NULL
 	end if
 
 	'' byval dimension as integer
-	if( astNewARG( proc, dimexpr ) = NULL ) then
-		exit function
-	end if
+	if( hAddArrayArg( proc, dimexpr ) = FALSE ) then return NULL
 
-	function = proc
+	return proc
 end function
 
 '':::::
@@ -869,10 +772,8 @@ function rtlArrayBoundsCheck _
 		byval variablename as zstring ptr _
 	) as ASTNODE ptr
 
-	dim as ASTNODE ptr proc = any
+	dim as ASTNODE ptr proc = NULL
 	dim as FBSYMBOL ptr f = any
-
-	function = NULL
 
 	'' array expression? use descriptor
 	if( arrayexpr ) then
@@ -885,49 +786,36 @@ function rtlArrayBoundsCheck _
 		f = PROCLOOKUP( ARRAYBOUNDCHK )
 	end if
 
-	proc = astNewCALL( f )
-
-	'' idx | dimensions
-	if( astNewARG( proc, astNewCONV( FB_DATATYPE_INTEGER, NULL, idx, AST_CONVOPT_DONTWARNCONST ) ) = NULL ) then
-		exit function
+	var converted = astNewCONV( FB_DATATYPE_INTEGER, NULL, idx, AST_CONVOPT_DONTWARNCONST )
+	if( converted = NULL ) then
+		astDelTree( idx )
+	else
+		proc = astNewCALL( f )
+		if( hAddArrayArg( proc, converted ) = FALSE ) then proc = NULL
+	end if
+	if( proc = NULL ) then
+		astDelTree( arrayexpr )
+		astDelTree( lb )
+		astDelTree( ub )
+		return NULL
 	end if
 
-	if( arrayexpr ) then
-		'' array() as ANY
-		if( astNewARG( proc, arrayexpr ) = NULL ) then
-			exit function
-		end if
+	if( arrayexpr <> NULL ) then
+		if( hAddArrayArg( proc, arrayexpr ) = FALSE ) then return NULL
 	else
-		'' lbound
 		if( lb <> NULL ) then
-			if( astNewARG( proc, lb, FB_DATATYPE_INTEGER ) = NULL ) then
-				exit function
+			if( hAddArrayArg( proc, lb, FB_DATATYPE_INTEGER ) = FALSE ) then
+				astDelTree( ub )
+				return NULL
 			end if
 		end if
-
-		'' ubound
-		if( astNewARG( proc, ub, FB_DATATYPE_INTEGER ) = NULL ) then
-			exit function
-		end if
+		if( hAddArrayArg( proc, ub, FB_DATATYPE_INTEGER ) = FALSE ) then return NULL
 	end if
 
-	'' linenum
-	if( astNewARG( proc, astNewCONSTi( linenum ) ) = NULL ) then
-		exit function
-	end if
-
-	'' module
-	if( astNewARG( proc, astNewCONSTstr( module ) ) = NULL ) then
-		exit function
-	end if
-
-	'' variable name
-	if( astNewARG( proc, astNewCONSTstr( variablename ) ) = NULL ) then
-		exit function
-	end if
-
-	function = proc
-
+	if( hAddArrayArg( proc, astNewCONSTi( linenum ) ) = FALSE ) then return NULL
+	if( hAddArrayArg( proc, astNewCONSTstr( module ) ) = FALSE ) then return NULL
+	if( hAddArrayArg( proc, astNewCONSTstr( variablename ) ) = FALSE ) then return NULL
+	return proc
 end function
 
 '' end of runtime/rtl-array.bas

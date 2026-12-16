@@ -32,7 +32,6 @@
 
 declare sub parserCompoundStmtInit ( )
 
-declare sub parserCompoundStmtEnd ( )
 
 declare sub parserCompoundStmtSetCtx ( )
 
@@ -105,8 +104,6 @@ sub parserEnd( )
 	parserLetEnd( )
 
 	parserProcCallEnd( )
-
-	parserCompoundStmtEnd( )
 
 end sub
 

@@ -22,6 +22,12 @@ if fixed_text[3] <> 0 then end 3
 
 /' Use an expression separately so the compiler must materialize a literal. '/
 if copy_text <> wchr(LATIN_CHARACTER, CJK_CHARACTER, SYMBOL_CHARACTER) then end 4
+'' C recognizes trigraphs before it parses the string. Neither question
+'' mark nor the last character need appear literally in the BASIC input.
+dim as wstring * TEXT_CAPACITY escaped = wstr(!"?\u003F/\u003F?\u003D")
+if( len(escaped) <> 6 ) then end 5
+if( (escaped[0] <> asc("?")) orelse (escaped[1] <> asc("?")) orelse (escaped[2] <> asc("/")) ) then end 6
+if( (escaped[3] <> asc("?")) orelse (escaped[4] <> asc("?")) orelse (escaped[5] <> asc("=")) ) then end 7
 print "C_WIDE_LITERAL_TARGET_PASS"
 
 /' end of c-wide-literal-target.bas '/

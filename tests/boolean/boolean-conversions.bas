@@ -1,3 +1,9 @@
+'' Project: FreeBASIC compiler tests
+'' File: boolean-conversions.bas
+'' Purpose: Check conversions between BOOLEAN and numeric types.
+'' Responsibilities: Compare implicit assignments with explicit casts and test fractional values.
+'' This file intentionally does NOT contain compiler conversion helpers.
+
 # include "fbcunit.bi"
 
 '' - don't mix false/true intrinsic constants 
@@ -388,4 +394,31 @@ SUITE( fbc_tests.boolean_.boolean_conversions )
 
 	END_TEST
 
+	TEST( smallFloatToBool )
+
+		'' Rounding to an integer before testing for zero loses
+		'' every nonzero value between -0.5 and 0.5.
+
+		dim f as single
+		dim d as double
+		dim bool as boolean
+
+		f = 0.3!    : bool = f : CU_ASSERT( bool = cbool(TRUE) )
+		f = -0.3!   : bool = f : CU_ASSERT( bool = cbool(TRUE) )
+		f = 1e-30!  : bool = f : CU_ASSERT( bool = cbool(TRUE) )
+		f = 0       : bool = f : CU_ASSERT( bool = cbool(FALSE) )
+		f = -0.0    : bool = f : CU_ASSERT( bool = cbool(FALSE) )
+		CU_ASSERT( cbool( f + 0.25 ) = cbool(TRUE) )
+
+		d = 0.3     : bool = d : CU_ASSERT( bool = cbool(TRUE) )
+		d = -0.3    : bool = d : CU_ASSERT( bool = cbool(TRUE) )
+		d = 1e-300  : bool = d : CU_ASSERT( bool = cbool(TRUE) )
+		d = 0       : bool = d : CU_ASSERT( bool = cbool(FALSE) )
+		d = -0.0    : bool = d : CU_ASSERT( bool = cbool(FALSE) )
+		CU_ASSERT( cbool( d + 0.25 ) = cbool(TRUE) )
+
+	END_TEST
+
 END_SUITE
+
+'' end of boolean-conversions.bas

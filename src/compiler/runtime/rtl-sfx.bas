@@ -862,12 +862,6 @@ sub rtlSfxModInit( )
 
 end sub
 
-sub rtlSfxModEnd( )
-
-	'' procs will be deleted when symbEnd is called
-
-end sub
-
 private function hSfxlib_cb( byval sym as FBSYMBOL ptr ) as integer
 	env.clopt.fbsfx = TRUE
 	function = TRUE

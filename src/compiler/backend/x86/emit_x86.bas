@@ -12,6 +12,9 @@
 ''     - lower three-address IR and allocate x86 register classes
 ''     - emit x86 or SSE instructions through the assembly interface
 ''
+'' Ownership of the assembly output stays here from _open() to _close().
+'' The driver supplies the path and handles temporary file removal.
+''
 '' This file intentionally does NOT contain:
 ''
 ''     - BASIC grammar or external assembler execution
@@ -1054,7 +1057,7 @@ end sub
 '' Amount to decrement esp
 private function hFrameBytesToAlloc _
 	( _
-		byval proc as FBSYMBOL ptr _
+		byref stk as const FB_PROCSTK _
 	) as integer static
 
 	dim as integer bytestoalloc, bytespushed = any
@@ -1062,7 +1065,7 @@ private function hFrameBytesToAlloc _
 	const STACK_ALIGNMENT_BYTES = 16
 	const STACK_ALIGNMENT_MASK = STACK_ALIGNMENT_BYTES - 1
 
-	bytestoalloc = ((proc->proc.ext->stk.localmax - EMIT_LOCSTART) + STACK_DWORD_ALIGN_MASK) and _
+	bytestoalloc = ((stk.localmax - EMIT_LOCSTART) + STACK_DWORD_ALIGN_MASK) and _
 	               (not STACK_DWORD_ALIGN_MASK)
 
 	if( (env.target.options and FB_TARGETOPT_STACKALIGN16) <> 0 ) then
@@ -1071,13 +1074,13 @@ private function hFrameBytesToAlloc _
 		'EMIT_ARGSTART includes eip and ebp pushed to stack
 		bytespushed = EMIT_ARGSTART
 		if( EMIT_REGISUSED( FB_DATACLASS_INTEGER, EMIT_REG_EDI ) ) then
-		bytespushed += X86_DWORD_BYTES
+			bytespushed += X86_DWORD_BYTES
 		end if
 		if( EMIT_REGISUSED( FB_DATACLASS_INTEGER, EMIT_REG_ESI ) ) then
-		bytespushed += X86_DWORD_BYTES
+			bytespushed += X86_DWORD_BYTES
 		end if
 		if( EMIT_REGISUSED( FB_DATACLASS_INTEGER, EMIT_REG_EBX ) ) then
-		bytespushed += X86_DWORD_BYTES
+			bytespushed += X86_DWORD_BYTES
 		end if
 
 		'' Ensure total size of locals + preserved registers (inc. eip) + padding is aligned.
@@ -1091,14 +1094,17 @@ end function
 
 private sub hStoreRegisterArgument _
 	( _
-		byval param as FBSYMBOL ptr, _
+		byref param as const FBSYMBOL, _
 		byref src as string _
 	)
 
-	var operand = ""
-	var ofs = param->param.var->ofs
+	if( param.param.var = NULL ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
 
-	operand = "dword ptr [ebp"
+	var ofs = param.param.var->ofs
+	var operand = "dword ptr [ebp"
 	if( ofs > 0 ) then
 		operand += "+"
 	end if
@@ -1114,7 +1120,7 @@ end sub
 '':::::
 private sub hStoreRegisterArguments _
 	(  _
-		byval proc as FBSYMBOL ptr _
+		byref proc as const FBSYMBOL _
 	)
 
 	'' hCreateFrame() will be called after all
@@ -1123,13 +1129,13 @@ private sub hStoreRegisterArguments _
 	'' has been set-up and ready to be stored
 	'' with the register containing the argument
 
-	var param = symbGetProcHeadParam( proc )
+	dim as const FBSYMBOL ptr param = symbGetProcHeadParam( @proc )
 	while( param )
 		select case param->param.regnum
 		case 1 '' ECX
-			hStoreRegisterArgument( param, "ecx" )
+			hStoreRegisterArgument( *param, "ecx" )
 		case 2 '' EDX
-			hStoreRegisterArgument( param, "edx" )
+			hStoreRegisterArgument( *param, "edx" )
 		end select
 		param = symbGetParamNext( param )
 	wend
@@ -1151,28 +1157,27 @@ end sub
 ''                               <-- aligned (on 4/16 byte boundary)
 '' (esp-addressed) function arguments and temps
 ''
-private sub hCreateFrame _
+private function hCreateFrame _
 	( _
-		byval proc as FBSYMBOL ptr _
-	) static
+		byref proc as const FBSYMBOL, _
+		byref stk as const FB_PROCSTK, _
+		byval hasunwind as integer _
+	) as integer
 
-	dim as integer bytestoalloc, bytestoclear, bytespushed
 	dim as zstring ptr lprof
-	dim as integer hasunwind = any
-	hasunwind = ( env.clopt.target = FB_COMPTARGET_LINUX ) andalso _
-		fbGetOption( FB_COMPOPT_UNWINDINFO )
+	dim as integer savedebp = FALSE
 
-	' No frame for naked functions
-	if( symbIsNaked( proc ) = FALSE ) then
+	if( symbIsNaked( @proc ) = FALSE ) then
+		dim as integer bytestoalloc = hFrameBytesToAlloc( stk )
 
-		bytestoalloc = hFrameBytesToAlloc( proc )
-
-		'' No locals/temps/padding or arguments?
-		if( (bytestoalloc <> 0) or _
-			(proc->proc.ext->stk.argofs <> EMIT_ARGSTART) or _
-			symbGetIsMainProc( proc ) or _
-			env.clopt.debuginfo or _
-			(fbGetOption( FB_COMPOPT_PROFILE ) <> FB_PROFILE_OPT_NONE) ) then
+		'' Report the actual prologue decision to the epilogue. The
+		'' emitter flushes the procedure body between these two calls.
+		savedebp = (bytestoalloc <> 0) or _
+		           (stk.argofs <> EMIT_ARGSTART) or _
+		           symbGetIsMainProc( @proc ) or _
+		           (env.clopt.debuginfo <> 0) or _
+		           (fbGetOption( FB_COMPOPT_PROFILE ) <> FB_PROFILE_OPT_NONE)
+		if( savedebp ) then
 
 			hPUSH( "ebp" )
 			if( hasunwind ) then
@@ -1188,7 +1193,7 @@ private sub hCreateFrame _
 
 			'' esp is now at -EMIT_ARGSTART modulo alignment if the caller correctly
 			'' aligned the stack; but don't make that assumption for main()
-			if( symbGetIsMainProc( proc ) ) then
+			if( symbGetIsMainProc( @proc ) ) then
 				outp( "and esp, 0xFFFFFFF0" )
 				bytestoalloc += EMIT_ARGSTART
 			end if
@@ -1238,33 +1243,20 @@ private sub hCreateFrame _
 
 	end if
 
-	''
-#if 0
-	bytestoclear = ((proc->proc.ext->stk.localofs - EMIT_LOCSTART) + 3) and (not 3)
-
-	hClearLocals( bytestoclear, 0 )
-#endif
-
-end sub
+	return savedebp
+end function
 
 ''::::
 private sub hDestroyFrame _
 	( _
-		byval proc as FBSYMBOL ptr, _
-		byval bytestopop as integer _
-	) static
+		byref proc as FBSYMBOL, _
+		byval bytestopop as integer, _
+		byval savedebp as integer, _
+		byval hasunwind as integer _
+	)
 
-	dim as integer islinux = any
-	islinux = ( env.clopt.target = FB_COMPTARGET_LINUX )
-	' don't do anything for naked functions, except the .size at the end
-	if( symbIsNaked( proc ) = FALSE ) then
-
-		dim as integer bytestoalloc
-		dim as integer hasunwind = any
-
-		hasunwind = islinux andalso fbGetOption( FB_COMPOPT_UNWINDINFO )
-
-		bytestoalloc = hFrameBytesToAlloc( proc )
+	'' Naked procedures still need the ELF function size.
+	if( symbIsNaked( @proc ) = FALSE ) then
 
 		if( EMIT_REGISUSED( FB_DATACLASS_INTEGER, EMIT_REG_EDI ) ) then
 			hPOP( "edi" )
@@ -1276,11 +1268,7 @@ private sub hDestroyFrame _
 			hPOP( "ebx" )
 		end if
 
-		if( (bytestoalloc <> 0) or _
-			(proc->proc.ext->stk.argofs <> EMIT_ARGSTART) or _
-			symbGetIsMainProc( proc ) or _
-			env.clopt.debuginfo or _
-			(fbGetOption( FB_COMPOPT_PROFILE ) <> FB_PROFILE_OPT_NONE) ) then
+		if( savedebp ) then
 			outp( "mov esp, ebp" )
 			hPOP( "ebp" )
 			if hasunwind then
@@ -1299,8 +1287,8 @@ private sub hDestroyFrame _
 
 	end if
 
-	if( islinux ) then
-		outEx( ".size " + *symbGetMangledName( proc ) + ", .-" + *symbGetMangledName( proc ) + NEWLINE )
+	if( env.clopt.target = FB_COMPTARGET_LINUX ) then
+		outEx( ".size " + *symbGetMangledName( @proc ) + ", .-" + *symbGetMangledName( @proc ) + NEWLINE )
 	end if
 
 end sub
@@ -2256,18 +2244,41 @@ private sub _emitLOADL2L _
 
 	ASSERT_PROC_DECL( EMIT_BOPCB )
 
-	dim as string dst1, dst2, src1, src2
-	dim as string ostr
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
+	dim as string dst1, dst2, src1, src2
+	if( irIsREG( dvreg ) ) then
+		EMIT_REQUIRE_OPERAND( dvreg->vaux )
+	end if
+	if( irIsREG( svreg ) orelse irIsIMM( svreg ) ) then
+		EMIT_REQUIRE_OPERAND( svreg->vaux )
+	end if
 	hPrepOperand64( dvreg, dst1, dst2 )
 	hPrepOperand64( svreg, src1, src2 )
 
-	ostr = "mov " + dst1 + COMMA + src1
-	outp ostr
+	'' LOAD and MOV both copy two dwords. If the low destination is
+	'' still needed for the high half, copy that half first. A crossed
+	'' pair needs an exchange because neither move can go first.
+	if( irIsREG( dvreg ) ) then
+		dim as integer highfirst
+		if( irIsREG( svreg ) ) then
+			highfirst = (dvreg->reg = svreg->vaux->reg)
+			if( highfirst andalso (dvreg->vaux->reg = svreg->reg) ) then
+				outp( "xchg " + dst1 + COMMA + dst2 )
+				exit sub
+			end if
+		else
+			'' The second load still needs the original address register.
+			highfirst = (svreg->vidx <> NULL) andalso (dvreg->reg = svreg->vidx->reg)
+		end if
+		if( highfirst ) then
+			swap dst1, dst2
+			swap src1, src2
+		end if
+	end if
 
-	ostr = "mov " + dst2 + COMMA + src2
-	outp ostr
-
+	outp( "mov " + dst1 + COMMA + src1 )
+	outp( "mov " + dst2 + COMMA + src2 )
 end sub
 
 '':::::
@@ -2666,28 +2677,6 @@ end sub
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 '' binary ops
 ''::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-
-'':::::
-private sub _emitMOVL _
-	( _
-		byval dvreg as IRVREG ptr, _
-		byval svreg as IRVREG ptr _
-	) static
-
-	ASSERT_PROC_DECL( EMIT_BOPCB )
-
-	dim as string dst1, dst2, src1, src2, ostr
-
-	hPrepOperand64( dvreg, dst1, dst2 )
-	hPrepOperand64( svreg, src1, src2 )
-
-	ostr = "mov " + dst1 + COMMA + src1
-	outp ostr
-
-	ostr = "mov " + dst2 + COMMA + src2
-	outp ostr
-
-end sub
 
 '':::::
 private sub _emitMOVI _
@@ -6282,10 +6271,8 @@ private sub hMemMoveRep _
 
 	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 	dim as string dst, src
-	dim as string ostr
 	dim as integer ecxfree, edifree, esifree
 	dim as integer ediinsrc, ecxinsrc
-	const DWORD_REMAINDER_MASK = X86_DWORD_BYTES - 1
 
 	hPrepOperand( dvreg, dst )
 	hPrepOperand( svreg, src )
@@ -6346,36 +6333,32 @@ private sub hMemMoveRep _
 		end if
 	end if
 
-	if( bytes > X86_DWORD_BYTES ) then
-		ostr = "mov ecx, " + str( cunsg(bytes) \ X86_DWORD_BYTES )
-		outp ostr
-		outp "rep movsd"
+	'' Unsigned distance selects a backward copy only when the write
+	'' begins inside the input range. Keep DF clear even on this path.
+	dim as string forwardcopy, repeatcopy, done
+	forwardcopy = *symbUniqueLabel( )
+	repeatcopy = *symbUniqueLabel( )
+	done = *symbUniqueLabel( )
+	outp "mov ecx, edi"
+	outp "sub ecx, esi"
+	outp "cmp ecx, " + str( cunsg(bytes) )
+	hBRANCH( "jae", forwardcopy )
+	hPUSH( "eax" )
+	outp "mov ecx, " + str( cunsg(bytes) )
+	hLABEL( repeatcopy )
+	outp "mov al, [esi+ecx-1]"
+	outp "mov [edi+ecx-1], al"
+	outp "dec ecx"
+	hBRANCH( "jnz", repeatcopy )
+	hPOP( "eax" )
+	hBRANCH( "jmp", done )
 
-	elseif( bytes = X86_DWORD_BYTES ) then
-		outp "mov ecx, [esi]"
-		outp "mov [edi], ecx"
-		if( (bytes and DWORD_REMAINDER_MASK) > 0 ) then
-			outp "add esi, " + str( X86_DWORD_BYTES )
-			outp "add edi, " + str( X86_DWORD_BYTES )
-		end if
-	end if
-
-	bytes and= DWORD_REMAINDER_MASK
-	if( bytes > 0 ) then
-		if( bytes >= X86_WORD_BYTES ) then
-			outp "mov cx, [esi]"
-			outp "mov [edi], cx"
-			if( bytes = DWORD_REMAINDER_MASK ) then
-				outp "add esi, " + str( X86_WORD_BYTES )
-				outp "add edi, " + str( X86_WORD_BYTES )
-			end if
-		end if
-
-		if( (bytes and 1) <> 0 ) then
-			outp "mov cl, [esi]"
-			outp "mov [edi], cl"
-		end if
-	end if
+	hLABEL( forwardcopy )
+	outp "mov ecx, " + str( cunsg(bytes) \ X86_DWORD_BYTES )
+	outp "rep movsd"
+	if( bytes and X86_WORD_BYTES ) then outp "movsw"
+	if( bytes and 1 ) then outp "movsb"
+	hLABEL( done )
 
 	if( esifree = FALSE ) then
 		hPOP( "esi" )
@@ -6395,59 +6378,54 @@ private sub hMemMoveBlk _
 		byval dvreg as IRVREG ptr, _
 		byval svreg as IRVREG ptr, _
 		byval bytes as integer _
-	) static
+	)
 
-	dim as string dst, src, aux
-	dim as integer i, ofs, reg, isfree
-
-	reg = hFindRegNotInVreg( dvreg )
-
-	'' no free regs left?
-	if( hIsRegInVreg( svreg, reg ) ) then
-		hMemMoveRep( dvreg, svreg, bytes )
+	dim as string dst, src
+	select case bytes
+	case 1, X86_WORD_BYTES, X86_DWORD_BYTES
+		'' A single register can hold the complete value. Its old
+		'' contents must be saved at full width even for a byte copy.
+		var reg = hFindRegNotInVreg( dvreg, bytes = 1 )
+		if( reg = INVALID ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			exit sub
+		end if
+		dim as integer dtype = FB_DATATYPE_INTEGER
+		if( bytes = X86_WORD_BYTES ) then dtype = FB_DATATYPE_SHORT
+		if( bytes = 1 ) then dtype = FB_DATATYPE_BYTE
+		var isfree = hIsRegFree( FB_DATACLASS_INTEGER, reg )
+		if( isfree = FALSE ) then hPUSH( hGetRegName( FB_DATATYPE_INTEGER, reg ) )
+		var aux = *hGetRegName( dtype, reg )
+		hPrepOperand( svreg, src, dtype )
+		hPrepOperand( dvreg, dst, dtype )
+		hMOV( aux, src )
+		hMOV( dst, aux )
+		if( isfree = FALSE ) then hPOP( hGetRegName( FB_DATATYPE_INTEGER, reg ) )
 		exit sub
+	end select
+
+	'' Short operands are lvalues, not addresses as in hMemMoveRep.
+	'' Save every source word before writing the first destination word.
+	'' The last word can overlap the preceding one so both loads stay
+	'' inside the record. The two stores agree on all overlapping bytes.
+	'' ESP is reserved by the emitter. Frame references are EBP-relative.
+	dim as integer part = X86_DWORD_BYTES
+	dim as integer dtype = FB_DATATYPE_INTEGER
+	if( bytes < part ) then
+		part = X86_WORD_BYTES
+		dtype = FB_DATATYPE_SHORT
 	end if
-
-	aux = *hGetRegName( FB_DATATYPE_INTEGER, reg )
-
-	isfree = hIsRegFree( FB_DATACLASS_INTEGER, reg )
-	if( isfree = FALSE ) then
-		hPUSH( aux )
-	end if
-
-	ofs = 0
-	'' move dwords
-	for i = 1 to bytes \ X86_DWORD_BYTES
-		hPrepOperand( svreg, src, FB_DATATYPE_INTEGER, ofs )
-		hMOV( aux, src )
-		hPrepOperand( dvreg, dst, FB_DATATYPE_INTEGER, ofs )
-		hMOV( dst, aux )
-		ofs += X86_DWORD_BYTES
+	var last = (bytes - 1) \ part
+	for i as integer = 0 to last
+		var ofs = iif( i = last, bytes - part, i * part )
+		hPrepOperand( svreg, src, dtype, ofs )
+		hPUSH( src )
 	next
-
-	'' a word left?
-	if( (bytes and X86_WORD_BYTES) <> 0 ) then
-		aux = *hGetRegName( FB_DATATYPE_SHORT, reg )
-		hPrepOperand( svreg, src, FB_DATATYPE_SHORT, ofs )
-		hMOV( aux, src )
-		hPrepOperand( dvreg, dst, FB_DATATYPE_SHORT, ofs )
-		hMOV( dst, aux )
-		ofs += X86_WORD_BYTES
-	end if
-
-	'' a byte left?
-	if( (bytes and 1) <> 0 ) then
-		aux = *hGetRegName( FB_DATATYPE_BYTE, reg )
-		hPrepOperand( svreg, src, FB_DATATYPE_BYTE, ofs )
-		hMOV( aux, src )
-		hPrepOperand( dvreg, dst, FB_DATATYPE_BYTE, ofs )
-		hMOV( dst, aux )
-	end if
-
-	if( isfree = FALSE ) then
-		hPOP( aux )
-	end if
-
+	for i as integer = last to 0 step -1
+		var ofs = iif( i = last, bytes - part, i * part )
+		hPrepOperand( dvreg, dst, dtype, ofs )
+		hPOP( dst )
+	next
 end sub
 
 '':::::
@@ -6460,6 +6438,8 @@ private sub _emitMEMMOVE _
 	) static
 
 	ASSERT_PROC_DECL( EMIT_MEMCB )
+	if( bytes = 0 ) then exit sub
+	EMIT_REQUIRE_OPERANDS( dvreg, svreg )
 
 	'' handle the assumption done at ast-node-mem::newMEM()
 	if( culng( bytes ) > EMIT_MEMBLOCK_MAXLEN ) then
@@ -7310,7 +7290,7 @@ sub emitVARINIi( byval dtype as integer, byval value as longint )
 		value = 1
 	end if
 
-	if( ISLONGINT( dtype ) ) then
+	if( irIsLongInt( dtype ) ) then
 		s += "0x" + hex( value )
 	else
 		s += str( value )
@@ -7454,7 +7434,7 @@ private sub hInitOpFnTB( )
 	_opFnTB(EMIT_OP_STORB2B).bop = @_emitSTORB2B
 	_opFnTB(EMIT_OP_MOVI).bop = @_emitMOVI
 	_opFnTB(EMIT_OP_MOVF).bop = @_emitMOVF
-	_opFnTB(EMIT_OP_MOVL).bop = @_emitMOVL
+	_opFnTB(EMIT_OP_MOVL).bop = @_emitLOADL2L
 	_opFnTB(EMIT_OP_ADDI).bop = @_emitADDI
 	_opFnTB(EMIT_OP_ADDF).bop = @_emitADDF
 	_opFnTB(EMIT_OP_ADDL).bop = @_emitADDL
@@ -7766,7 +7746,7 @@ private sub _getResultReg _
 
 	if( dclass = FB_DATACLASS_INTEGER ) then
 		r1 = EMIT_REG_EAX
-		if( ISLONGINT( typeGet( dtype ) ) ) then
+		if( irIsLongInt( typeGet( dtype ) ) ) then
 			r2 = EMIT_REG_EDX
 		else
 			r2 = INVALID
@@ -7917,7 +7897,7 @@ private sub _procAllocArg _
 		byval sym as FBSYMBOL ptr _
 	)
 
-	if( (proc = NULL) orelse (sym = NULL) ) then
+	if( (proc = NULL) orelse (proc->proc.ext = NULL) orelse (sym = NULL) ) then
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 		exit sub
 	end if
@@ -7965,7 +7945,7 @@ private sub _procAllocArg _
 		'' local variable.
 
 		'' Is param linked to local variable for argument?
-		var param = symbGetProcHeadParam( proc )
+		param = symbGetProcHeadParam( proc )
 		while( param )
 			if( param->param.regnum <> 0 ) then
 				if( param->param.var = sym ) then
@@ -8009,10 +7989,10 @@ private sub _procAllocArg _
 
 end sub
 
-private sub hCopyStackInteger128Params( byval proc as FBSYMBOL ptr )
+private sub hCopyStackInteger128Params( byref proc as FBSYMBOL )
 	if( (env.target.options and FB_TARGETOPT_STACKALIGN16) = 0 ) then exit sub
 
-	var param = symbGetProcHeadParam( proc )
+	var param = symbGetProcHeadParam( @proc )
 	while( param )
 		if( (param->param.mode = FB_PARAMMODE_BYVAL) andalso _
 		    typeIsInteger128Scalar( symbGetFullType( param ) ) andalso _
@@ -8021,7 +8001,9 @@ private sub hCopyStackInteger128Params( byval proc as FBSYMBOL ptr )
 		    (symbGetParamVar( param )->ofs < 0) ) then
 			var source_offset = param->ofs
 			var destination_offset = symbGetParamVar( param )->ofs
-			for word_offset as integer = 0 to 12 step 4
+			'' Copy four target words even when the compiler host is 64-bit.
+			const LAST_WORD = 3 * X86_DWORD_BYTES
+			for word_offset as integer = 0 to LAST_WORD step X86_DWORD_BYTES
 				outp( "mov eax, dword ptr [ebp+" + str( source_offset + word_offset ) + "]" )
 				var destination = "dword ptr [ebp"
 				if( (destination_offset + word_offset) > 0 ) then destination += "+"
@@ -8058,13 +8040,13 @@ private sub _procFooter _
 		byval exitlabel as FBSYMBOL ptr _
 	)
 
-	if( proc = NULL ) then
+	if( (proc = NULL) orelse (proc->proc.ext = NULL) ) then
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 		exit sub
 	end if
 	dim as integer ispublic = any
 	dim as zstring ptr mangledname = symbGetMangledName( proc )
-	dim as FB_PROCEXT ptr procext = proc->proc.ext
+	dim byref procext as FB_PROCEXT = *proc->proc.ext
 	dim as integer islinux = any
 	dim as integer hasunwind = any
 	islinux = ( env.clopt.target = FB_COMPTARGET_LINUX )
@@ -8096,22 +8078,22 @@ private sub _procFooter _
 	end if
 
 	'' frame
-	hCreateFrame( proc )
-	hCopyStackInteger128Params( proc )
+	var savedebp = hCreateFrame( *proc, procext.stk, hasunwind )
+	hCopyStackInteger128Params( *proc )
 
-	edbgEmitLineFlush( proc, procext->dbg.iniline, proc )
+	edbgEmitLineFlush( proc, procext.dbg.iniline, proc )
 
 	''
 	emitFlush( )
 
 	''
-	hDestroyFrame( proc, bytestopop )
+	hDestroyFrame( *proc, bytestopop, savedebp, hasunwind )
 
 	if islinux andalso hasunwind then
 		outEx( ".cfi_endproc" + NEWLINE )
 	end if
 
-	edbgEmitLineFlush( proc, proc->proc.ext->dbg.endline, exitlabel )
+	edbgEmitLineFlush( proc, procext.dbg.endline, exitlabel )
 
 	edbgEmitProcFooter( proc, initlabel, exitlabel )
 

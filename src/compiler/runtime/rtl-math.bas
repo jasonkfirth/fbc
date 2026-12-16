@@ -353,13 +353,6 @@ sub rtlMathModInit( )
 end sub
 
 '':::::
-sub rtlMathModEnd( )
-
-	'' procs will be deleted when symbEnd is called
-
-end sub
-
-'':::::
 function rtlMathPow _
 	( _
 		byval xexpr as ASTNODE ptr, _

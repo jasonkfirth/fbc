@@ -38,15 +38,7 @@
 #include once "tooling/semantic-tokens.bi"
 #include once "tooling/semantic-lookup.bi"
 
-declare sub         lexReadUTF8             ( )
-
-declare sub         lexReadUTF16LE          ( )
-
-declare sub         lexReadUTF16BE          ( )
-
-declare sub         lexReadUTF32LE          ( )
-
-declare sub         lexReadUTF32BE          ( )
+declare sub         lexReadUnicode          ( byval source_format as FBFILE_FORMAT )
 
 declare sub         hMultiLineComment       ( )
 
@@ -434,7 +426,11 @@ private function hReadChar _
 				'' uses a native INTEGER, including on 32-bit compiler hosts.
 				const MAX_POSITION = cint((not cuint(0)) shr 1)
 				dim as longint position = seek( env.inf.num )
+				#if sizeof(integer) < sizeof(longint)
 				if( (position < 1) orelse (position > MAX_POSITION) ) then
+				#else
+				if( position < 1 ) then
+				#endif
 					errReportEx( FB_ERRMSG_FILEACCESSERROR, env.inf.name, -1 )
 					return 0
 				end if
@@ -454,21 +450,9 @@ private function hReadChar _
 						lex.ctx->buffptr = @lex.ctx->buff
 					end if
 
-				case FBFILE_FORMAT_UTF8
-					lexReadUTF8( )
-
-				case FBFILE_FORMAT_UTF16LE
-					lexReadUTF16LE( )
-
-				case FBFILE_FORMAT_UTF16BE
-					lexReadUTF16BE( )
-
-				case FBFILE_FORMAT_UTF32LE
-					lexReadUTF32LE( )
-
-				case FBFILE_FORMAT_UTF32BE
-					lexReadUTF32BE( )
-
+				case FBFILE_FORMAT_UTF8, FBFILE_FORMAT_UTF16LE, FBFILE_FORMAT_UTF16BE, _
+				     FBFILE_FORMAT_UTF32LE, FBFILE_FORMAT_UTF32BE
+					lexReadUnicode( env.inf.format )
 				end select
 
 			end if
@@ -1160,9 +1144,9 @@ private function hReadNonDecNumber _
 		loop
 
 	case else
-		exit function
+		'' No radix prefix, so there is no numeric value to return.
+		return 0
 	end select
-
 
 	'' lgt havedigits
 	''  0     FALSE    no numbers, show a warning and recover
@@ -1185,10 +1169,9 @@ private function hReadNonDecNumber _
 	end if
 
 	if( typeGetSize( dtype ) < sizeof( longint ) ) then
-		function = value
-	else
-		function = value64
+		return value
 	end if
+	return value64
 
 end function
 

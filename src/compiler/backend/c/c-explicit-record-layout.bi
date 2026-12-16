@@ -2,30 +2,55 @@
 Project: FreeBASIC C backend record layout
 File: backend/c/c-explicit-record-layout.bi
 Private implementation include for ir-hlc.bas.
-Purpose: Preserve exact field offsets and container extents in explicit C layouts.
-Responsibilities: Walk promoted anonymous members and retain named field guards.
+Purpose: Emit regular and explicitly padded C records in the same field order.
+Responsibilities: Walk promoted anonymous members and preserve sizes and offsets.
 This file intentionally does NOT change BASIC layout, initialization or ownership.
 '/
 
-private function hCExplicitRecordLayout( byval udt as FBSYMBOL ptr ) as integer
-	if( symbGetUdtHasBitfield( udt ) ) then return FALSE
-	var packing = symbGetUDTAlign( udt )
+'' Promoted fields retain their parent links after the symbol tables
+'' have moved. A field outside the current anonymous member ends its body.
+'' The caller at the outermost level must consume every field.
+private function hCImmediateRecordMember _
+	( _
+		byref owner as FBSYMBOL, _
+		byref fld as FBSYMBOL, _
+		byref mixedpacking as integer = FALSE _
+	) as FBSYMBOL ptr
+	dim as FBSYMBOL ptr member = @fld, slow = @fld
+	dim as integer advance = FALSE
+	while( member->parent <> @owner )
+		member = member->parent
+		if( member = NULL ) then return NULL
+		if( symbIsStruct( member ) = FALSE ) then return NULL
+		if( symbGetUDTAlign( member ) <> symbGetUDTAlign( @owner ) ) then mixedpacking = TRUE
+		'' Check for a cycle without imposing a limit on valid nesting.
+		if( advance ) then slow = slow->parent
+		if( member = slow ) then return NULL
+		advance = not advance
+	wend
+	return member
+end function
+
+private function hCExplicitRecordLayout( byref udt as FBSYMBOL ) as integer
+	if( symbGetUdtHasBitfield( @udt ) ) then return FALSE
+	var packing = symbGetUDTAlign( @udt )
 	var managed = FALSE
-	var fld = symbUdtGetFirstField( udt )
+	var fld = symbUdtGetFirstField( @udt )
 	while( fld <> NULL )
-		managed or= hFieldNeedsRuntimeAlignment( fld )
-		var parent = fld->parent
-		while( parent <> udt )
-			'' Anonymous members retain their own FIELD=N. The old field
-			'' writer applies the outer packing to every promoted leaf.
-			if( symbGetUDTAlign( parent ) <> packing ) then return TRUE
-			parent = parent->parent
-			assert( parent <> NULL )
-		wend
+		if( hFieldNeedsRuntimeAlignment( *fld ) ) then managed = TRUE
+		if( fld->parent <> @udt ) then
+			'' The outer FIELD=N cannot describe a child with different packing.
+			var mixedpacking = FALSE
+			if( hCImmediateRecordMember( udt, *fld, mixedpacking ) = NULL ) then
+				errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+				return FALSE
+			end if
+			if( mixedpacking ) then return TRUE
+		end if
 		fld = symbUdtGetNextField( fld )
 	wend
 	return managed andalso (packing > 0) andalso _
-	       (packing < typeCalcNaturalAlign( FB_DATATYPE_STRUCT, udt ))
+	       (packing < typeCalcNaturalAlign( FB_DATATYPE_STRUCT, @udt ))
 end function
 
 private sub hEmitExplicitRecordEnd( byval alignment as integer, byval naturalcalignment as integer )
@@ -39,21 +64,13 @@ private sub hEmitExplicitRecordEnd( byval alignment as integer, byval naturalcal
 	hWriteLine( "} __attribute__((" + attributes + "));", TRUE )
 end sub
 
-private function hCImmediateRecordMember _
-	( byval owner as FBSYMBOL ptr, byval fld as FBSYMBOL ptr ) as FBSYMBOL ptr
-	'' Promoted leaves keep their original parent links after their symbol
-	'' tables have moved. Find the direct field or anonymous child of owner.
-	var member = fld
-	while( member <> NULL )
-		if( member->parent = owner ) then return member
-		member = member->parent
-	wend
-	return NULL
-end function
-
-private function hCEmittedFieldAlignment( byval fld as FBSYMBOL ptr ) as integer
-	var dtype = symbGetType( fld )
-	var subtype = symbGetSubtype( fld )
+private function hCEmittedFieldAlignment( byref fld as FBSYMBOL ) as integer
+	var dtype = symbGetType( @fld )
+	var subtype = symbGetSubtype( @fld )
+	if( (typeGetDtAndPtrOnly( dtype ) = FB_DATATYPE_STRUCT) andalso (subtype = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return 1
+	end if
 	var alignment = typeCalcNaturalAlign( dtype, subtype )
 	if( typeGetDtAndPtrOnly( dtype ) = FB_DATATYPE_STRUCT ) then
 		alignment = hCRecordAlignment( subtype )
@@ -64,12 +81,12 @@ private function hCEmittedFieldAlignment( byval fld as FBSYMBOL ptr ) as integer
 			alignment = 1
 		end if
 	end if
-	if( fld->var_.align > 0 ) then alignment = fld->var_.align
+	if( fld.var_.align > 0 ) then alignment = fld.var_.align
 	return alignment
 end function
 
 private function hCEmittedRecordAlignment _
-	( byval owner as FBSYMBOL ptr, byval fld as FBSYMBOL ptr ) as integer
+	( byref owner as FBSYMBOL, byval fld as FBSYMBOL ptr ) as integer
 	'' Anonymous tables have been flattened. Their emitted types receive
 	'' their own native alignment; ordinary fields retain their C type's
 	'' alignment. Determine whether this container actually needs packing
@@ -77,12 +94,12 @@ private function hCEmittedRecordAlignment _
 	var alignment = 1
 	var previouschild = cptr( FBSYMBOL ptr, NULL )
 	while( fld <> NULL )
-		var member = hCImmediateRecordMember( owner, fld )
+		var member = hCImmediateRecordMember( owner, *fld )
 		if( member = NULL ) then exit while
 		if( symbIsDynamic( fld ) = FALSE ) then
 			var memberalignment = 1
 			if( member = fld ) then
-				memberalignment = hCEmittedFieldAlignment( fld )
+				memberalignment = hCEmittedFieldAlignment( *fld )
 			elseif( member <> previouschild ) then
 				memberalignment = hCRecordAlignment( member )
 				previouschild = member
@@ -94,74 +111,92 @@ private function hCEmittedRecordAlignment _
 	return alignment
 end function
 
-private function hEmitExplicitRecordBody _
-	( byval root as FBSYMBOL ptr, byval owner as FBSYMBOL ptr, _
-	  byref fld as FBSYMBOL ptr, byval baseoffset as longint, byref paddingid as integer ) as integer
-	'' The flattened list records absolute leaf offsets. Every anonymous
-	'' container starts with a leaf at local offset zero, and its saved size
-	'' includes its own trailing padding. Count the whole child extent before
-	'' placing the next sibling, including inactive branches of a union.
+'' Each top-level record owns one cursor into its flattened list.
+'' A recursive call consumes just the leaves belonging to its child.
+type CRECORDLAYOUT
+	root           as FBSYMBOL ptr
+	fld            as FBSYMBOL ptr
+	explicitlayout as integer
+	paddingid      as integer
+end type
+
+private function hEmitCRecordBody _
+	( byref layout as CRECORDLAYOUT, byref owner as FBSYMBOL, byval baseoffset as longint ) as integer
 	dim as longint fieldend = 0
-	var naturalcalignment = hCEmittedRecordAlignment( owner, fld )
-	var packedbody = (env.clopt.target = FB_COMPTARGET_RISCOS) orelse _
-	                 (naturalcalignment > hCRecordAlignment( owner ))
-	while( fld <> NULL )
-		var member = hCImmediateRecordMember( owner, fld )
+	dim as integer naturalcalignment = 1, packedbody = FALSE
+	if( layout.explicitlayout ) then
+		naturalcalignment = hCEmittedRecordAlignment( owner, layout.fld )
+		packedbody = (env.clopt.target = FB_COMPTARGET_RISCOS) orelse _
+		             (naturalcalignment > hCRecordAlignment( @owner ))
+	end if
+
+	while( layout.fld <> NULL )
+		var fld = layout.fld
+		var member = hCImmediateRecordMember( owner, *fld )
 		if( member = NULL ) then exit while
+		'' The real descriptor has its own field. Omit the array placeholder.
 		if( symbIsDynamic( fld ) ) then
-			fld = symbUdtGetNextField( fld )
+			layout.fld = symbUdtGetNextField( fld )
 			continue while
 		end if
 
-		dim as integer memberalignment = any
-		if( member = fld ) then
-			memberalignment = hCEmittedFieldAlignment( fld )
-		else
-			memberalignment = hCRecordAlignment( member )
-		end if
-		var offset = symbGetOfs( fld ) - baseoffset
-		if( symbGetUDTIsUnion( owner ) = FALSE ) then
-			var gap = offset - fieldend
-			assert( gap >= 0 )
-			var calignment = iif( packedbody, 1, memberalignment )
-			var implicitoffset = (fieldend + calignment - 1) and -clngint( calignment )
-			assert( implicitoffset <= offset )
-			if( gap > 0 andalso implicitoffset <> offset ) then
-				'' Unnecessary named pads make otherwise compatible C record
-				'' declarations differ under LTO. Keep ordinary C padding when
-				'' it already places the next member at the required offset.
-				var identifier = "fb_c_descriptor_pad_" + str( fieldend )
-				if( owner <> root ) then
-					'' Anonymous names are promoted too. Separate pads from
-					'' different branches even when their local offsets match.
-					paddingid += 1
-					identifier += "_anon_" + str( paddingid )
-				end if
-				hWriteLine( "uint8 " + identifier + "[" + str( gap ) + "];", TRUE )
+		dim as integer memberalignment = 1
+		if( layout.explicitlayout ) then
+			'' Leaf offsets are absolute. Anonymous children start with a
+			'' leaf at local offset zero and own their trailing padding.
+			dim as longint extent = any
+			if( member = fld ) then
+				memberalignment = hCEmittedFieldAlignment( *fld )
+				extent = symbGetRealSize( fld )
+			else
+				memberalignment = hCRecordAlignment( member )
+				extent = symbGetSizeOf( member )
 			end if
+			if( symbGetOfs( fld ) < baseoffset ) then exit while
+			var offset = symbGetOfs( fld ) - baseoffset
+			if( (extent < 0) orelse (offset > owner.lgt) orelse (extent > owner.lgt - offset) ) then exit while
+			if( symbGetUDTIsUnion( @owner ) = FALSE ) then
+				var gap = offset - fieldend
+				var calignment = iif( packedbody, 1, memberalignment )
+				'' Compare padding lengths so rounding a large absolute
+				'' offset to the next power-of-two boundary cannot wrap.
+				var implicitgap = (-fieldend) and (clngint( calignment ) - 1)
+				if( gap < implicitgap ) then exit while
+				if( gap > implicitgap ) then
+					'' Named pads are needed only when C cannot supply the gap.
+					'' Anonymous member names share their parent's namespace.
+					var identifier = "fb_c_descriptor_pad_" + str( fieldend )
+					if( @owner <> layout.root ) then
+						layout.paddingid += 1
+						identifier += "_anon_" + str( layout.paddingid )
+					end if
+					hWriteLine( "uint8 " + identifier + "[" + str( gap ) + "];", TRUE )
+				end if
+			end if
+			var memberend = offset + extent
+			if( memberend > fieldend ) then fieldend = memberend
 		end if
 
-		dim as longint extent = any
 		if( member = fld ) then
-			extent = symbGetRealSize( fld )
-			hEmitCRecordField( fld, symbGetUDTAlign( owner ), TRUE )
-			fld = symbUdtGetNextField( fld )
+			hEmitCRecordField( fld, symbGetUDTAlign( @owner ), layout.explicitlayout )
+			layout.fld = symbUdtGetNextField( fld )
 		else
-			assert( symbIsStruct( member ) )
-			extent = symbGetSizeOf( member )
 			if( symbGetUDTIsUnion( member ) ) then
 				hWriteLine( "union {", TRUE )
 			else
 				hWriteLine( "struct {", TRUE )
 			end if
 			sectionIndent( )
-			var childcalignment = hEmitExplicitRecordBody( root, member, fld, baseoffset + offset, paddingid )
+			var childcalignment = hEmitCRecordBody( layout, *member, symbGetOfs( fld ) )
 			sectionUnindent( )
-			hEmitExplicitRecordEnd( memberalignment, childcalignment )
+			if( layout.explicitlayout ) then
+				hEmitExplicitRecordEnd( memberalignment, childcalignment )
+			else
+				hWriteLine( "};", TRUE )
+			end if
+			'' A broken parent chain or extent must not retry the same child.
+			if( layout.fld = fld ) then exit while
 		end if
-		var memberend = offset + extent
-		assert( memberend <= symbGetSizeOf( owner ) )
-		if( memberend > fieldend ) then fieldend = memberend
 	wend
 	return naturalcalignment
 end function

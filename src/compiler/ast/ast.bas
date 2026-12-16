@@ -2,6 +2,8 @@
 '' -----------------------------------------
 ''
 '' File: ast/ast.bas
+'' Ownership: Each node owns its literal text, inline assembly tokens and
+'' jump table storage. Symbols and label targets belong to symbol tables.
 ''
 '' Purpose:
 ''
@@ -239,7 +241,9 @@ sub astInit( )
 	astDataStmtInit( )
 	astMiscInit( )
 
-	listInit( @ast.asmtoklist, 16, sizeof( ASTASMTOK ), LIST_FLAGS_NOCLEAR )
+	'' Inline ASM uses a small pool which grows for longer statements.
+	const INITIAL_ASM_TOKENS = 16
+	listInit( @ast.asmtoklist, INITIAL_ASM_TOKENS, sizeof( ASTASMTOK ), LIST_FLAGS_NOCLEAR )
 end sub
 
 sub astEnd( )
@@ -252,14 +256,33 @@ sub astEnd( )
 	listEnd( @ast.astTB )
 end sub
 
+'' An ASM stream owns its text. A symbol token only borrows the symbol,
+'' so cloning it preserves the original binding and copies the list node.
+private function hCloneAsmTokens( byref dest as ASTNODE, byval token as ASTASMTOK ptr ) as integer
+	'' astCopy copied the source head. Detach it before the first append.
+	'' On failure astDelTree will see only the tokens already cloned.
+	dest.asm.tokhead = NULL
+	dim as ASTASMTOK ptr tail = NULL
+	while( token <> NULL )
+		select case token->type
+		case AST_ASMTOK_TEXT
+			tail = astAsmAppendText( tail, token->text )
+		case AST_ASMTOK_SYMB
+			tail = astAsmAppendSymb( tail, token->sym )
+		case else
+			return FALSE
+		end select
+		if( dest.asm.tokhead = NULL ) then dest.asm.tokhead = tail
+		token = token->next
+	wend
+	return TRUE
+end function
+
 function astCloneTree( byval n as ASTNODE ptr ) as ASTNODE ptr
 	dim as ASTNODE ptr c = any, t = any
 
 	''
-	if( n = NULL ) then
-		function = NULL
-		exit function
-	end if
+	if( n = NULL ) then return NULL
 
 	''
 	c = astNewNode( AST_NODECLASS_NOP, FB_DATATYPE_INVALID )
@@ -311,12 +334,25 @@ function astCloneTree( byval n as ASTNODE ptr ) as ASTNODE ptr
 			ast.bitfieldcount += 1
 		end if
 
-#if __FB_DEBUG__
-	case AST_NODECLASS_LIT, AST_NODECLASS_JMPTB
-		'' These nodes contain dynamically allocated memory,
-		'' which currently isn't handled here
-		assert( FALSE )
-#endif
+	case AST_NODECLASS_LIT
+		if( n->lit.text <> NULL ) then
+			c->lit.text = ZstrAllocate( len( *n->lit.text ) )
+			*c->lit.text = *n->lit.text
+		end if
+
+	case AST_NODECLASS_ASM
+		if( hCloneAsmTokens( *c, n->asm.tokhead ) = FALSE ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			astDelTree( c )
+			return NULL
+		end if
+
+	case AST_NODECLASS_JMPTB
+		if( astCopyJumpTable( c->jmptb, n->jmptb.values, n->jmptb.labels ) = FALSE ) then
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+			astDelTree( c )
+			return NULL
+		end if
 
 	case else
 		'' Keep the generic copy; add a case above if a node needs fixups.
@@ -324,7 +360,7 @@ function astCloneTree( byval n as ASTNODE ptr ) as ASTNODE ptr
 
 	end select
 
-	function = c
+	return c
 end function
 
 '' Determine the expression effectively returned by the given tree. Usually it's
@@ -472,13 +508,13 @@ function astMakeRef( byref expr as ASTNODE ptr ) as ASTNODE ptr
 	dim as FBSYMBOL ptr temp = any
 	dim as ASTNODE ptr container = any
 
+	if( expr = NULL ) then return NULL
 	if( expr->class = AST_NODECLASS_USTRINDEX ) then
 		var before = astMakeRef( expr->l )
 		if( astHasSideFx( expr->r ) ) then
 			before = astNewLINK( before, astRemSideFx( expr->r ), AST_LINK_RETURN_NONE )
 		end if
-		function = before
-		exit function
+		return before
 	end if
 
 	if( astIsBITFIELD( expr ) ) then
@@ -494,10 +530,9 @@ function astMakeRef( byref expr as ASTNODE ptr ) as ASTNODE ptr
 		temp = expr->sym  '' the (bit)field symbol
 		astDelNode( expr )
 
-		function = astMakeRef( container )
+		var setup = astMakeRef( container )
 		expr = astNewFIELD( container, temp )
-
-		exit function
+		return setup
 	end if
 
 	if( astIsCALL( expr ) ) then
@@ -507,23 +542,27 @@ function astMakeRef( byref expr as ASTNODE ptr ) as ASTNODE ptr
 		case FB_DATATYPE_STRING, FB_DATATYPE_USTRING, FB_DATATYPE_WCHAR
 			astSetType( expr, typeAddrOf( expr->dtype ), expr->subtype )
 
-			function = astRemSideFx( expr )
+			var setup = astRemSideFx( expr )
 			expr = astNewDEREF( expr )
-
-			exit function
+			return setup
 		end select
 	end if
 
-	assert( astCanTakeAddrOf( expr ) )
+	'' Never build an invalid address just because assertions are disabled.
+	if( astCanTakeAddrOf( expr ) = FALSE ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
 	'' dim temp as DATATYPE ptr
 	temp = symbAddTempVar( typeAddrOf( expr->dtype ), expr->subtype )
 
 	'' temp = @expr
-	function = astNewASSIGN( astNewVAR( temp ), astNewADDROF( expr ), AST_OPOPT_ISINI )
+	var setup = astNewASSIGN( astNewVAR( temp ), astNewADDROF( expr ), AST_OPOPT_ISINI )
 
 	'' Use *temp instead of the original expr
 	expr = astNewDEREF( astNewVAR( temp ) )
+	return setup
 
 end function
 
@@ -613,19 +652,39 @@ end function
 sub astDelNode _
 	( _
 		byval n as ASTNODE ptr _
-	) static
+	)
 
 	if( n = NULL ) then
 		exit sub
 	end if
 
-	if( astIsVAR( n ) ) then
+	'' Loaded statements and discarded subtrees share this final release.
+	'' The IR borrows the payload while loading the node, and a moved
+	'' inline ASM stream has already cleared the original head.
+	select case n->class
+	case AST_NODECLASS_VAR
 		if( n->sym ) then
 			if( symbIsVar( n->sym ) and symbIsTemp( n->sym ) ) then
 				astDtorListRemoveRef( n->sym )
 			end if
 		end if
-	end if
+	case AST_NODECLASS_LIT
+		ZstrFree( n->lit.text )
+	case AST_NODECLASS_ASM
+		var token = n->asm.tokhead
+		while( token <> NULL )
+			var following = token->next
+			if( token->type = AST_ASMTOK_TEXT ) then ZstrFree( token->text )
+			listDelNode( @ast.asmtoklist, token )
+			token = following
+		wend
+	case AST_NODECLASS_JMPTB
+		deallocate( n->jmptb.values )
+		deallocate( n->jmptb.labels )
+	case else
+		'' Other nodes have no additional storage owned by this node.
+		exit select
+	end select
 
 	listDelNode( @ast.astTB, n )
 

@@ -144,10 +144,6 @@ end sub
 sub ppEnd( )
 	dim as integer i
 
-	ppPragmaEnd( )
-
-	ppCondEnd( )
-
 	ppDefineEnd( )
 
 	''

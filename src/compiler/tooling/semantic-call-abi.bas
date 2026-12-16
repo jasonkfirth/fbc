@@ -28,7 +28,7 @@ private dim shared as longint builtin_count
 private dim shared as string active_stage
 private dim shared as integer active_hidden
 
-private function hEnabled( ) as integer
+function fbSemanticModelCallAbiEnabled( ) as integer
 	return fbSemanticModelFullEnabled( ) and ((env.clopt.backend = FB_BACKEND_GCC) or _
 		(env.clopt.backend = FB_BACKEND_CLANG) or (env.clopt.backend = FB_BACKEND_LLVM))
 end function
@@ -74,7 +74,7 @@ end function
 '' -------------------------------------------------------------------------
 
 sub fbSemanticModelCallAbiContext( byval node as ASTNODE ptr, byval caller as FBSYMBOL ptr )
-	if( hEnabled( ) = FALSE ) then exit sub
+	if( fbSemanticModelCallAbiEnabled( ) = FALSE ) then exit sub
 	if( active_call <> 0 ) then
 		fbSemanticModelFailAt("selected call ABI context changes during formatting")
 		exit sub
@@ -107,7 +107,7 @@ function fbSemanticModelCallAbiBegin( byval proc as FBSYMBOL ptr, byref stage as
 	byval indirect as integer, byval demanded as integer, byval dtype as integer, byval subtype as FBSYMBOL ptr, _
 	byref result_type as const string, byref convention as const string, byval level as integer, _
 	byval bytestopop as integer ) as longint
-	if( hEnabled( ) = FALSE ) then return 0
+	if( fbSemanticModelCallAbiEnabled( ) = FALSE ) then return 0
 	if( (proc = NULL) orElse (proc->class <> FB_SYMBCLASS_PROC) ) then
 		fbSemanticModelFailAt("selected call ABI has another target class")
 		return 0
@@ -165,7 +165,7 @@ sub fbSemanticModelCallAbiArgument( byval identity as longint, byval param as FB
 	byval input_dtype as integer, byval input_subtype as FBSYMBOL ptr, _
 	byval selected_dtype as integer, byval selected_subtype as FBSYMBOL ptr, _
 	byref spelling as const string, byref attributes as const string, byref value as const string )
-	if( (identity = 0) or (hEnabled( ) = FALSE) ) then exit sub
+	if( (identity = 0) or (fbSemanticModelCallAbiEnabled( ) = FALSE) ) then exit sub
 	if( (identity <> active_call) orelse (argument_count >= CALL_ABI_LIMIT) orelse _
 		(len(value) = 0) orelse (len(value) > CALL_ABI_BYTES) orelse (len(spelling) > CALL_ABI_BYTES) orelse _
 		(len(attributes) > CALL_ABI_BYTES) orelse (input_dtype = FB_DATATYPE_INVALID) ) then
@@ -243,7 +243,7 @@ sub fbSemanticModelCallAbiArgument( byval identity as longint, byval param as FB
 end sub
 
 sub fbSemanticModelCallAbiEnd( byval identity as longint, byref text as const string )
-	if( (identity = 0) or (hEnabled( ) = FALSE) ) then exit sub
+	if( (identity = 0) or (fbSemanticModelCallAbiEnabled( ) = FALSE) ) then exit sub
 	if( (active_call <> identity) or (len(text) = 0) or (len(text) > CALL_ABI_BYTES) ) then
 		fbSemanticModelFailAt("selected call ABI closure is invalid or exceeds its bound")
 		exit sub
@@ -259,7 +259,7 @@ end sub
 '' Keep a separate receipt for that selected route. It does not invent ordinary
 '' call arguments or claim the builtin became one machine call instruction.
 sub fbSemanticModelCallAbiBuiltin( byval proc as FBSYMBOL ptr, byval level as integer )
-	if( hEnabled( ) = FALSE ) then exit sub
+	if( fbSemanticModelCallAbiEnabled( ) = FALSE ) then exit sub
 	if( (proc = NULL) orElse (proc->class <> FB_SYMBCLASS_PROC) ) then
 		fbSemanticModelFailAt("LLVM builtin call observation has another target class")
 		exit sub
@@ -278,7 +278,7 @@ sub fbSemanticModelCallAbiBuiltin( byval proc as FBSYMBOL ptr, byval level as in
 end sub
 
 sub fbSemanticModelFinishCallAbi( byval commit as integer )
-	if( commit and hEnabled( ) ) then
+	if( commit and fbSemanticModelCallAbiEnabled( ) ) then
 		if( active_call <> 0 ) then fbSemanticModelFailAt("selected call ABI formatter remains open")
 		hProperty("emitted-abi-call-counts:" + fbSemanticModelNumber(fbSemanticModelModuleIdentity( )), _
 			fbSemanticModelNumber(call_count) + TABCHAR + fbSemanticModelNumber(argument_count))

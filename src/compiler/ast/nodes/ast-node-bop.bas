@@ -395,7 +395,7 @@ private function hConstBop _
 		'' INF instead, just like with (l / r) at runtime
 		case AST_OP_DIV : l->val.f = lf /  rf
 		case AST_OP_POW : l->val.f = fbHostFloatPow( lf, rf )
-		case AST_OP_NE, AST_OP_EQ, AST_OP_GT, AST_OP_LT, AST_OP_LE, AST_OP_GE
+		case AST_OP_FIRST_RELATIONAL to AST_OP_LAST_RELATIONAL
 			l->val.i = fbHostFloatCompare( op, lf, rf )
 		case AST_OP_ATAN2 : l->val.f = atan2( lf, rf )
 		case AST_OP_ANDALSO
@@ -1554,45 +1554,40 @@ private function hOptimizeConstBop _
 				return H_BOP_CONST_RETURN
 			end if
 
-		case AST_OP_ADD
-			select case( l->class )
+		case AST_OP_ADD, AST_OP_SUB
+			'' An OFFSET carries a displacement of its own. For ADDROF
+			'' the displacement belongs to its addressable operand.
+			dim as ASTNODE ptr address = NULL
+			select case l->class
 			case AST_NODECLASS_OFFSET
-				l->ofs.ofs += r->val.i
-				astDelNode( r )
-				result = l
-				return H_BOP_CONST_RETURN
-
-			'' BOP(ADDROF(VAR(x)), CONST(N)) => ADDROF(VAR(x, ofs=N))
+				address = l
 			case AST_NODECLASS_ADDROF
-				if( astIncOffset( l->l, r->val.i ) ) then
-					astDelNode( r )
-					result = l
-					return H_BOP_CONST_RETURN
-				end if
+				address = l->l
 			end select
 
-		case AST_OP_SUB
-			select case( l->class )
-			case AST_NODECLASS_OFFSET
-				l->ofs.ofs -= r->val.i
-				astDelNode( r )
-				result = l
-				return H_BOP_CONST_RETURN
-
-			'' BOP(ADDROF(VAR(x)), CONST(N)) => ADDROF(VAR(x, ofs=-N))
-			case AST_NODECLASS_ADDROF
-				if( astIncOffset( l->l, -r->val.i ) ) then
-					astDelNode( r )
-					result = l
-					return H_BOP_CONST_RETURN
+			if( address <> NULL ) then
+				const MIN_DISPLACEMENT = -&h7FFFFFFFFFFFFFFFLL - 1
+				var delta = r->val.i
+				'' +2^63 cannot be passed to astIncOffset(). Leave
+				'' subtraction of LONGINT_MIN in the expression tree.
+				if( (op = AST_OP_ADD) orelse (delta <> MIN_DISPLACEMENT) ) then
+					if( op = AST_OP_SUB ) then delta = -delta
+					if( astIncOffset( address, delta ) ) then
+						astDelNode( r )
+						result = l
+						return H_BOP_CONST_RETURN
+					end if
 				end if
-			end select
+			end if
 
-			'' x - c = x + -c
-			astBeginHideWarnings( )
-			r = astNewUOP( AST_OP_NEG, r )
-			astEndHideWarnings( )
-			op = AST_OP_ADD
+			if( op = AST_OP_SUB ) then
+				'' x - c = x + -c
+				astBeginHideWarnings( )
+				r = astNewUOP( AST_OP_NEG, r )
+				astEndHideWarnings( )
+				if( r = NULL ) then return H_BOP_CONST_ERROR
+				op = AST_OP_ADD
+			end if
 
 		'' report error for 'x \ 0', 'x mod 0'
 		'' Note: no error for 'x / 0', that should just return INF

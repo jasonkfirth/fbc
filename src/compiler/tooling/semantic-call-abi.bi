@@ -8,6 +8,7 @@
 #define __FB_SEMANTIC_CALL_ABI_BI__
 #include once "core/fbint.bi"
 
+declare function fbSemanticModelCallAbiEnabled( ) as integer
 declare sub fbSemanticModelResetCallAbi( )
 declare sub fbSemanticModelFinishCallAbi( byval commit as integer )
 declare sub fbSemanticModelCallAbiContext( byval node as ASTNODE ptr, byval caller as FBSYMBOL ptr )

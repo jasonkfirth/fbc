@@ -26,6 +26,7 @@
 #include once "backend/ir.bi"
 #include once "backend/x86/emit.bi"
 #include once "backend/ir-private.bi"
+#include once "lexer/lex.bi"
 
 '' Module state: irInit() selects and initializes the active backend context.
 dim shared ir as IRCTX
@@ -63,6 +64,49 @@ sub irEnd( )
 		ir.vtbl = null_vtbl
 	#endif
 
+end sub
+
+'' The 32-bit emitter represents a scalar LONGINT with two virtual
+'' registers. Keep pointer bits here. A pointer to LONGINT needs only one.
+function irIsLongInt( byval dtype as integer ) as integer
+	return (dtype = FB_DATATYPE_LONGINT) orelse (dtype = FB_DATATYPE_ULONGINT)
+end function
+
+'' C, LLVM and GAS64 defer code generation until the parser has moved
+'' on. Record the original lines here. TAC uses its own emitter events.
+sub irRecordProcStart( byval proc as FBSYMBOL ptr )
+	if( (proc = NULL) orelse (proc->proc.ext = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	proc->proc.ext->dbg.iniline = lexLineNum( )
+end sub
+
+sub irRecordProcEnd( byval proc as FBSYMBOL ptr )
+	if( (proc = NULL) orelse (proc->proc.ext = NULL) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	proc->proc.ext->dbg.endline = lexLineNum( )
+end sub
+
+'' An unused IR operation must still have the exact calling convention
+'' and arguments of its vtable slot. Keep the choice in each backend's
+'' table so new operations cannot silently inherit a default.
+sub irIgnoreSymbol( byval sym as FBSYMBOL ptr )
+end sub
+
+sub irIgnoreEvent( )
+end sub
+
+sub irIgnoreLoad( byval vreg as IRVREG ptr )
+end sub
+
+sub irIgnoreIniScope( byval sym as FBSYMBOL ptr, byval is_array as integer )
+end sub
+
+'' C and LLVM use typed aggregates. The target layout supplies padding.
+sub irIgnoreIniPad( byval bytes as longint, byval fillchar as integer )
 end sub
 
 '' Module state: irhlInit() and irhlEnd() own the HLC backend context.
@@ -339,7 +383,7 @@ function vregDumpToStr( byval v as IRVREG ptr ) as string
 	'' If it's a longint vreg, show vaux
 	'' ASM backend: uses vaux, so always show it
 	'' C/LLVM backends: don't use vaux, so only show it if it's set
-	if( ISLONGINT( v->dtype ) and _
+	if( irIsLongInt( v->dtype ) and _
 	    ((env.clopt.backend = FB_BACKEND_GAS) or (v->vaux <> NULL)) ) then
 		s += " vaux=<" + vregDumpToStr( v->vaux ) + ">"
 	end if

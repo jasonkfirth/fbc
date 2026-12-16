@@ -369,23 +369,21 @@ private function hAstIniTreeIsConstant _
 end function
 
 
-private sub hAstTypeIniTreeMergeUpcast _
-	( _
-		byref tree as ASTNODE, _
-		byref n as ASTNODE, _
-		byval expr as ASTNODE ptr, _
-		byval sym as FBSYMBOL ptr _
-	)
-
-	if( (sym = NULL) orelse (expr = NULL) ) then
+private sub hAstTypeIniTreeMergeUpcast( byref tree as ASTNODE )
+	'' hAddNode keeps the current assignment at the tail. Take both
+	'' sides from it so the size check uses the symbol being assigned.
+	var n = tree.r
+	if( (n = NULL) orelse (n->class <> AST_NODECLASS_TYPEINI_ASSIGN) ) then
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 		exit sub
 	end if
-	assert( astGetClass( @n ) = AST_NODECLASS_TYPEINI_ASSIGN )
-	assert( astGetClass( expr ) = AST_NODECLASS_TYPEINI )
-	assert( n.l = expr )
-	assert( typeGet( astGetDataType( @n ) ) = FB_DATATYPE_STRUCT )
-
+	var sym = n->sym
+	var expr = n->l
+	if( (sym = NULL) orelse (expr = NULL) orelse (astIsTYPEINI( expr ) = FALSE) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
+	end if
+	assert( typeGet( astGetDataType( n ) ) = FB_DATATYPE_STRUCT )
 	''
 	''              n (TYPEINI_ASSIGN)  base
 	''             /
@@ -428,7 +426,7 @@ private sub hAstTypeIniTreeMergeUpcast _
 			assert( l <> NULL )
 
 			if( l <> NULL ) then
-				n.l = l
+				n->l = l
 			end if
 
 		end if
@@ -499,7 +497,7 @@ function astTypeIniAddAssign _
 		end if
 
 		if( upcast ) then
-			hAstTypeIniTreeMergeUpcast( *tree, *n, expr, sym )
+			hAstTypeIniTreeMergeUpcast( *tree )
 		else
 			tree->typeini.ofs += expr->typeini.bytes
 			tree->typeini.bytes += expr->typeini.bytes
@@ -652,7 +650,7 @@ sub astTypeIniCopyElements _
 	'' A vtable initializer is one scope with an assignment per slot.
 	'' Validate its shape before copying so a truncated list cannot leave
 	'' the derived table with only some of its inherited slots.
-	if( (tree = NULL) orelse (source = NULL) orelse (beginindex < 0) orelse _
+	if( (tree = NULL) orelse (source = NULL) orelse (source = tree) orelse (beginindex < 0) orelse _
 	    (astIsTYPEINI( tree ) = FALSE) orelse (astIsTYPEINI( source ) = FALSE) ) then
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 		exit sub
@@ -664,24 +662,25 @@ sub astTypeIniCopyElements _
 		exit sub
 	end if
 
-	source = source->r
-	var last = source
-	while( (last <> NULL) andalso (last->class = AST_NODECLASS_TYPEINI_ASSIGN) )
-		if( last->l = NULL ) then exit while
-		last = last->r
+	'' Remember the first inherited slot during validation. The second
+	'' pass need only visit the suffix that is actually copied.
+	var slot = source->r
+	dim as ASTNODE ptr first = NULL
+	i = 0
+	while( (slot <> NULL) andalso (slot->class = AST_NODECLASS_TYPEINI_ASSIGN) )
+		if( slot->l = NULL ) then exit while
+		if( i = beginindex ) then first = slot
+		slot = slot->r
+		i += 1
 	wend
-	if( (last = NULL) orelse (last->class <> AST_NODECLASS_TYPEINI_SCOPEEND) ) then
+	if( (slot = NULL) orelse (slot->class <> AST_NODECLASS_TYPEINI_SCOPEEND) orelse (i < beginindex) ) then
 		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
 		exit sub
 	end if
 
-	i = 0
-	while( source <> last )
-		if( i >= beginindex ) then
-			astTypeIniAddAssign( tree, astCloneTree( source->l ), source->sym )
-		end if
-		source = source->r
-		i += 1
+	while( (first <> NULL) andalso (first <> slot) )
+		astTypeIniAddAssign( tree, astCloneTree( first->l ), first->sym )
+		first = first->r
 	wend
 end sub
 
@@ -803,15 +802,26 @@ function astTypeIniFlush overload _
 	dim as longint maxsize = any
 	dim as integer scoped = 0
 
-	assert( astIsTYPEINI( initree ) )
-	assert( astIsVAR( target ) or astIsDEREF( target ) or _
-			astIsFIELD( target ) or astIsIDX( target ) )
+	if( (initree = NULL) orelse (astIsTYPEINI( initree ) = FALSE) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		astDelTree( target )
+		return NULL
+	end if
 
 	if( update_typeinicount ) then
 		'' Unregister the TYPEINI - we're emitting it right now, no need
 		'' for astTypeIniUpdate() later. This only makes sense for TYPEINIs
 		'' that were previously registered via astTypeIniEnd(..., FALSE).
 		ast.typeinicount -= 1
+	end if
+
+	if( (target = NULL) orelse (astIsVAR( target ) or astIsDEREF( target ) or _
+	    astIsFIELD( target ) or astIsIDX( target )) = FALSE ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		astDelTree( target )
+		astForgetBitfields( initree )
+		astTypeIniDelete( initree )
+		return NULL
 	end if
 
 	'' maxsize of 0 indicates no checking for target size
@@ -862,6 +872,11 @@ function astTypeIniFlush overload _
 				l = astNewASSIGN( l, n->l, assignoptions or AST_OPOPT_DONTCHKPTR )
 				assert( l )
 				t = astNewLINK( t, l, AST_LINK_RETURN_NONE )
+			else
+				'' A field discarded by an upcast has no assignment to
+				'' take ownership of its expression.
+				astForgetBitfields( n->l )
+				astDelTree( n->l )
 			end if
 
 		'' Clear the given amount of bytes at the given offset in the target
@@ -880,6 +895,9 @@ function astTypeIniFlush overload _
 
 				l = astPatchCtorCall( n->l, l )
 				t = astNewLINK( t, l, AST_LINK_RETURN_NONE )
+			else
+				astForgetBitfields( n->l )
+				astDelTree( n->l )
 			end if
 
 		'' Build constructor calls for an array of elements
@@ -914,8 +932,10 @@ function astTypeIniFlush overload _
 		byval update_typeinicount as integer, _
 		byval assignoptions as integer _
 	) as ASTNODE ptr
-	assert( astIsTYPEINI( initree ) )
-	assert( symbIsVar( target ) )
+	if( (target = NULL) orelse (symbIsVar( target ) = FALSE) ) then
+		'' The node overload owns the initializer on failure too.
+		return astTypeIniFlush( cptr( ASTNODE ptr, NULL ), initree, update_typeinicount, assignoptions )
+	end if
 	function = astTypeIniFlush( astNewVAR( target ), initree, update_typeinicount, assignoptions )
 end function
 
@@ -1085,8 +1105,8 @@ sub astLoadStaticInitializer _
 	astDelNode( tree )
 end sub
 
-private function hExprIsConst( byval n as ASTNODE ptr ) as integer
-	var lsym = n->sym
+private function hExprIsConst( byref n as const ASTNODE ) as integer
+	var lsym = n.sym
 	if( lsym ) then
 		'' FB-LINTER: DISABLE-NEXT-LINE FBL006 REASON: global bitfields remain rejected until a valid initialization path exists
 		'' TODO: Implement constant initialization of global bitfields.
@@ -1097,7 +1117,7 @@ private function hExprIsConst( byval n as ASTNODE ptr ) as integer
 		end if
 	end if
 
-	var expr = n->l
+	dim as ASTNODE ptr expr = n.l
 	if( expr = NULL ) then return FALSE
 
 	'' Expression must be:
@@ -1118,30 +1138,32 @@ private function hExprIsConst( byval n as ASTNODE ptr ) as integer
 			if( expr = NULL ) then return FALSE
 		loop while( expr->class = AST_NODECLASS_CONV )
 		return (expr->class = AST_NODECLASS_OFFSET)
+	case AST_NODECLASS_VAR
+		'' A literal may initialize a global string.
+		select case( astGetDataType( expr ) )
+		case FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR
+			return (astGetStrLitSymbol( expr ) <> NULL)
+		case else
+			return FALSE
+		end select
+	case else
+		return FALSE
 	end select
-
-	'' Or a string literal, for a global string.
-	select case( astGetDataType( expr ) )
-	case FB_DATATYPE_CHAR, FB_DATATYPE_WCHAR
-		if( astGetStrLitSymbol( expr ) ) then
-			return TRUE
-		end if
-	end select
-
-	return FALSE
 end function
 
 function astTypeIniIsConst( byval tree as ASTNODE ptr ) as integer
-	assert( astIsTYPEINI( tree ) )
+	if( (tree = NULL) orelse (astIsTYPEINI( tree ) = FALSE) ) then return FALSE
 
 	var n = tree->l
-	while( n )
+	while( n <> NULL )
 		select case( n->class )
 		case AST_NODECLASS_TYPEINI_ASSIGN
-			if( hExprIsConst( n ) = FALSE ) then
-				return FALSE
-			end if
-		case AST_NODECLASS_TYPEINI_CTORCALL, AST_NODECLASS_TYPEINI_CTORLIST
+			if( hExprIsConst( *n ) = FALSE ) then return FALSE
+		case AST_NODECLASS_TYPEINI_PAD, AST_NODECLASS_TYPEINI_SCOPEINI, AST_NODECLASS_TYPEINI_SCOPEEND
+			'' Static layout markers cannot carry a run-time expression.
+			if( n->l <> NULL ) then return FALSE
+		case else
+			'' Constructors and unknown items cannot be emitted as static data.
 			return FALSE
 		end select
 		n = n->r
@@ -1224,13 +1246,8 @@ function astTypeIniUsesLocals _
 	function = FALSE
 end function
 
-private function hWalk _
-	( _
-		byval n as ASTNODE ptr, _
-		byval parent as ASTNODE ptr _
-	) as ASTNODE ptr
-
-	dim as ASTNODE ptr expr = any
+function hWalk( byref slot as ASTNODE ptr ) as ASTNODE ptr
+	var n = slot
 	dim as FBSYMBOL ptr sym = any
 
 	if( n = NULL ) then
@@ -1258,16 +1275,9 @@ private function hWalk _
 			end if
 		end if
 
-		'' Update the parent node in the original tree to access the
-		'' temporary variable, instead of the TYPEINI. (it could be an
-		'' ASSIGN, ADDROF, ARG, etc, or a fake temporary parent node in
-		'' case that TYPEINI was the root of the original tree)
-		expr = astNewVAR( sym )
-		if( parent->l = n ) then
-			parent->l = expr
-		else
-			parent->r = expr
-		end if
+		'' Replace just the reference we followed, including when the
+		'' original root is itself a TYPEINI. Keep n for the flush below.
+		slot = astNewVAR( sym )
 
 		'' Turn this TYPEINI into real code
 		n = astTypeIniFlush( sym, n, TRUE, AST_OPOPT_ISINI )
@@ -1279,7 +1289,7 @@ private function hWalk _
 	end if
 
 	'' walk
-	return astNewLINK( hWalk( n->l, n ), hWalk( n->r, n ), AST_LINK_RETURN_NONE )
+	return astNewLINK( hWalk( n->l ), hWalk( n->r ), AST_LINK_RETURN_NONE )
 end function
 
 '' -eassert can enable this tree-count check without debug code generation.
@@ -1305,7 +1315,6 @@ end function
 
 function astTypeIniUpdate( byval tree as ASTNODE ptr ) as ASTNODE ptr
 	dim as ASTNODE ptr tempvarinitcode = any
-	dim as ASTNODE treeparent = any
 
 	'' tree passed in here can be any kind of tree, not just TYPEINI
 
@@ -1319,24 +1328,17 @@ function astTypeIniUpdate( byval tree as ASTNODE ptr ) as ASTNODE ptr
 		return tree
 	end if
 
-	'' Wrap the tree in a fake temporary parent node, so hWalk() has a
-	'' parent node to update in case the tree's root already is a TYPEINI.
-	'' (Set it to NOP, to add some consistency with real ASTNODEs, better
-	'' than nothing. NOPs don't require any other ASTNODE fields to be set)
-	astInitNode( (@treeparent), AST_NODECLASS_NOP, FB_DATATYPE_INVALID, NULL )
-	treeparent.l = tree
-
 	'' Walk to expand any TYPEINIs. Note that the original tree will be
 	'' updated too, and both are needed. The new tree built up by hWalk()
 	'' initializes the temp var with the TYPEINI data; the original tree
 	'' must be updated to now access that temp var instead of the TYPEINI.
-	tempvarinitcode = hWalk( tree, @treeparent )
+	tempvarinitcode = hWalk( tree )
 
 	'' The temp var initialization must be first in the LINK because it must
 	'' be executed before the tree which accesses that temp var. The LINK
 	'' as a whole should still return the result of the tree though, so that
 	'' astTypeIniUpdate() can be used in the middle of an expression.
-	return astNewLINK( tempvarinitcode, treeparent.l, AST_LINK_RETURN_RIGHT )
+	return astNewLINK( tempvarinitcode, tree, AST_LINK_RETURN_RIGHT )
 end function
 
 '' Duplicates a TYPEINI initializer into the current context. The cloned TYPEINI
@@ -1345,7 +1347,10 @@ end function
 function astTypeIniClone( byval tree as ASTNODE ptr ) as ASTNODE ptr
 	dim as ASTNODE ptr clonetree = any
 
-	assert( astIsTYPEINI( tree ) )
+	if( (tree = NULL) orelse (astIsTYPEINI( tree ) = FALSE) ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		return NULL
+	end if
 
 	clonetree = astCloneTree( tree )
 
@@ -1379,14 +1384,18 @@ end function
 
 '' For deleting param/var/field initializer TYPEINIs and their temp scope
 sub astTypeIniDelete( byval tree as ASTNODE ptr )
-	assert( astIsTYPEINI( tree ) )
-
-	if( tree->typeini.scp ) then
-		astTempScopeDelete( tree->typeini.scp )
-		tree->typeini.scp = NULL
+	if( tree = NULL ) then exit sub
+	if( astIsTYPEINI( tree ) = FALSE ) then
+		errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		exit sub
 	end if
 
+	'' astDelNode() checks variable symbols when releasing temporary
+	'' references. Keep their detached scope alive through that walk.
+	var scp = tree->typeini.scp
+	tree->typeini.scp = NULL
 	astDelTree( tree )
+	if( scp <> NULL ) then astTempScopeDelete( scp )
 end sub
 
 '' end of ast/nodes/ast-node-typeini.bas

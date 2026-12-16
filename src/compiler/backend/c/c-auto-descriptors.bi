@@ -91,8 +91,9 @@ private function hCAutoDescPureValue(byval n as ASTNODE ptr, byval backing as FB
 	case AST_NODECLASS_BOP
 		if( n->op.op <> AST_OP_ADD and n->op.op <> AST_OP_SUB ) then return FALSE
 		return hCAutoDescPureValue(n->l, backing) andalso hCAutoDescPureValue(n->r, backing)
+	case else
+		return FALSE
 	end select
-	return FALSE
 end function
 
 private function hCAutoDescInitializer(byval n as ASTNODE ptr) as CAUTODESC ptr

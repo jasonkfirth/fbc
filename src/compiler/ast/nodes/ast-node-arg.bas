@@ -373,9 +373,12 @@ private function hByrefArgNeedsTemp( byval tree as ASTNODE ptr ) as integer
 			return hByrefArgNeedsTemp(tree->l)
 		case AST_LINK_RETURN_RIGHT
 			return hByrefArgNeedsTemp(tree->r)
+		case else
+			return FALSE
 		end select
+	case else
+		return FALSE
 	end select
-	return FALSE
 end function
 
 private sub hCheckByrefParam _
@@ -1318,6 +1321,30 @@ private function hCreateOptArg( byval param as FBSYMBOL ptr ) as ASTNODE ptr
 end function
 
 '':::::
+function astAddOwnedArg _
+	( _
+		byval callnode as ASTNODE ptr, _
+		byval expr as ASTNODE ptr, _
+		byval dtype as integer, _
+		byval mode as integer, _
+		byval source_range as AST_SEMANTIC_SOURCE_RANGE ptr _
+	) as boolean
+
+	if( callnode = NULL ) then
+		astDelTree( expr )
+		return FALSE
+	end if
+
+	'' A rejected qualifier can fail before astNewARG links the expression.
+	'' Once linked, the CALL owns it even if later conversion fails. Pascal
+	'' appends to the tail while the other conventions prepend to the head.
+	var first = callnode->r
+	var last = callnode->call.argtail
+	if( astNewARG( callnode, expr, dtype, mode, source_range ) <> NULL ) then return TRUE
+	if( (callnode->r = first) andalso (callnode->call.argtail = last) ) then astDelTree( expr )
+	return FALSE
+end function
+
 function astNewARG _
 	( _
 		byval parent as ASTNODE ptr, _

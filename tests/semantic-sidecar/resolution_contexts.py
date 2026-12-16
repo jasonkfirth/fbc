@@ -82,6 +82,31 @@ def check_symbols(test):
         test.assertEqual(expressions, [expressions[0]] * 3)
 
 
+def check_rejected_defaults(test):
+    # After scoring stops at labelText, argument 2 is still present.
+    # Only extraValue belongs to the omitted suffix of this candidate.
+    source_text = """declare sub Pick overload(byval labelText as string, byval second as long, byval extraValue as long = 22)
+declare sub Pick overload(byval first as long, byval number as long)
+Pick(1l, 2l)
+"""
+    for backend in test.backends:
+        with test.subTest(backend=backend):
+            source = test.source(source_text, "resolution-rejected-default.bas")
+            model = test.compile(source, backend=backend)
+            choice = scopes(model, "Pick")[0]
+            test.assertEqual(choice["decision"], "selected")
+            candidates = [model.resolution_candidates[1, identity] for identity in choice["candidates"]]
+            rejected, = [item for item in candidates if item["begin"][10] == "3"]
+            first, omitted = rejected["arguments"]
+            procedure = int(context_for(model, rejected["begin"])[0])
+            formals = model.parameters[procedure]
+            test.assertEqual(first[3:5], ["1", "0"])
+            test.assertEqual(omitted[3:6], ["3", "-1", "trailing-optional"])
+            test.assertEqual(context_for(model, omitted)[0], formals[2][2])
+            test.assertEqual(omitted[10], "11")  # FB_DATATYPE_LONG
+            test.assertEqual(rejected["score"][8], "argument-mismatch")
+
+
 def check_nominal(test):
     for label, source_text in (("nominal", NOMINAL), ("casts", CASTS)):
         for backend in test.backends:

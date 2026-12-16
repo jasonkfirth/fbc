@@ -174,6 +174,16 @@ enum AST_OP
 	AST_OPCODES                                 '' total
 end enum
 
+'' Comparisons form a single range. Keep IS outside it, since type
+'' testing has different operands and is lowered separately.
+const AST_OP_FIRST_RELATIONAL = AST_OP_EQ
+const AST_OP_LAST_RELATIONAL  = AST_OP_LE
+#assert AST_OP_GT = AST_OP_EQ + 1
+#assert AST_OP_LT = AST_OP_GT + 1
+#assert AST_OP_NE = AST_OP_LT + 1
+#assert AST_OP_GE = AST_OP_NE + 1
+#assert AST_OP_LE = AST_OP_GE + 1
+
 const AST_OP_SELFBASE = AST_OP_ASSIGN
 const AST_OP_SELFOPS  = (AST_OP_CAST - AST_OP_SELFBASE) + 1
 

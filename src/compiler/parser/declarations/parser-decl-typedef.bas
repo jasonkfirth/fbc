@@ -281,9 +281,11 @@ private sub hAddTypedef _
 		end if
 	end if
 
-	dim as FBSYMBOL ptr typedef = symbAddTypedef( _
-		pid, dtype, subtype, lgt, typealign)
+	dim as FBSYMBOL ptr typedef = symbAddTypedef( pid, dtype, subtype, lgt )
 	if( typedef ) then
+		'' Alignment belongs to the alias. Forward users resolve to the
+		'' underlying type independently of this declaration's override.
+		typedef->typealign = typealign
 		fbSemanticModelTypeAliasDeclaration(typedef, semantic_type_alias)
 		if( is_fixlenstr ) then
 			symbSetIsFixLenStr( typedef )

@@ -698,9 +698,9 @@ function cVALISTStmt _
 			nonphysical_tokens_at_end, has_closing_parenthesis)
 		astAdd( tree )
 		return TRUE
-
+	case else
+		return FALSE
 	end select
-	return FALSE
 
 end function
 

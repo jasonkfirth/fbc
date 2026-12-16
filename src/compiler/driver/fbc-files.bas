@@ -20,6 +20,7 @@
 ''
 
 #include once "driver/fbc-private.bi"
+#include once "fbc-int/file-info.bi"
 
 #ifdef __FB_WINCE__
 extern "c"
@@ -28,6 +29,13 @@ end extern
 #elseif defined(__FB_WIN32__)
 extern "windows"
 	declare function GetCurrentProcessId( ) as ulong
+	declare function MoveFileExW( byval existing as const wstring ptr, _
+		byval replacement as const wstring ptr, byval flags as ulong ) as long
+end extern
+extern "c"
+	declare function fb_hWin32IsWin9x( ) as long
+	declare function fb_hConvertPathToWC( byval filename as const zstring ptr, _
+		byval used_utf8 as long ptr ) as wstring ptr
 end extern
 #else
 extern "c"
@@ -160,6 +168,101 @@ function fbcDriverGetShortTempFileStem _
 	function = directory + _
 		hex( hashHash( strptr( hashinput ) ), TEMP_TAG_DIGITS )
 end function
+
+'' -------------------------------------------------------------------------
+'' Output replacement
+'' -------------------------------------------------------------------------
+
+function fbcDriverStageOutput( byref staged as FBCSTAGEDFILE, byref destination as string ) as integer
+	'' Use a private directory next to the destination. This keeps the
+	'' rename on the same volume and ensures ar starts with no members.
+	dim as string candidate = fbcDriverGetShortTempFileStem( destination, "output" ) + ".tmp"
+	if( mkdir( candidate ) <> 0 ) then
+		errReportEx( FB_ERRMSG_FILEACCESSERROR, candidate, -1 )
+		return FALSE
+	end if
+	staged.directory = candidate
+	staged.destination = destination
+	staged.filename = candidate + FB_HOST_PATHDIV + "out"
+	dim as string extension = hGetFileExt( destination )
+	if( len( extension ) > 0 ) then staged.filename += "." + extension
+	return TRUE
+end function
+
+#if defined( __FB_WIN32__ ) and not defined( __FB_WINCE__ )
+private function hReplaceWindowsOutput( byref staged as FBCSTAGEDFILE ) as integer
+	'' The Windows CRT rename fails if a destination exists. Use the same
+	'' UTF-8 and system-codepage conversion as the runtime's NAME statement
+	'' and ask the host to replace the file in a single operation.
+	const MOVEFILE_REPLACE_EXISTING = 1
+	var source = fb_hConvertPathToWC( staged.filename, NULL )
+	if( source = NULL ) then return FALSE
+	var destination = fb_hConvertPathToWC( staged.destination, NULL )
+	dim as integer installed = FALSE
+	if( destination <> NULL ) then
+		installed = (MoveFileExW( source, destination, MOVEFILE_REPLACE_EXISTING ) <> 0)
+		deallocate( destination )
+	end if
+	deallocate( source )
+	return installed
+end function
+#endif
+
+private function hInstallOutput( byref staged as FBCSTAGEDFILE ) as integer
+#if defined( __FB_WIN32__ ) and not defined( __FB_WINCE__ )
+	if( fb_hWin32IsWin9x( ) = 0 ) then return hReplaceWindowsOutput( staged )
+#endif
+	if( name( staged.filename, staged.destination ) = 0 ) then return TRUE
+
+#if defined( __FB_WIN32__ ) or defined( __FB_WINCE__ ) or defined( __FB_DOS__ ) or defined( __FB_AMIGA__ )
+	'' Older hosts cannot rename over an existing file. Keep the original
+	'' in our private directory until the replacement is in place. If a
+	'' restore also fails, leave that copy intact and report its location.
+	dim as FB_FILE_INFO info
+	if( fb_FileQueryInfo( staged.destination, FALSE, @info ) = 0 ) then return FALSE
+	if( (info.flags and FB_FILE_INFO_REGULAR) = 0 ) then return FALSE
+	dim as string saved = staged.directory + FB_HOST_PATHDIV + "old"
+	if( name( staged.destination, saved ) <> 0 ) then return FALSE
+	if( name( staged.filename, staged.destination ) <> 0 ) then
+		if( name( saved, staged.destination ) <> 0 ) then
+			errReportEx( FB_ERRMSG_FILEACCESSERROR, saved, -1 )
+		end if
+		return FALSE
+	end if
+	if( kill( saved ) <> 0 ) then
+		errReportEx( FB_ERRMSG_FILEACCESSERROR, saved, -1 )
+		return FALSE
+	end if
+	return TRUE
+#else
+	return FALSE
+#endif
+end function
+
+function fbcDriverFinishOutput( byref staged as FBCSTAGEDFILE, byval produced as integer ) as integer
+	if( produced ) then
+		produced = hInstallOutput( staged )
+		if( produced = FALSE ) then
+			errReportEx( FB_ERRMSG_FILEACCESSERROR, staged.destination, -1 )
+		end if
+	end if
+	if( produced = FALSE ) then
+		if( hFileExists( staged.filename ) ) then
+			if( kill( staged.filename ) <> 0 ) then
+				errReportEx( FB_ERRMSG_FILEACCESSERROR, staged.filename, -1 )
+			end if
+		end if
+	end if
+	if( rmdir( staged.directory ) <> 0 ) then
+		errReportEx( FB_ERRMSG_FILEACCESSERROR, staged.directory, -1 )
+		return FALSE
+	end if
+	return produced
+end function
+
+'' -------------------------------------------------------------------------
+'' Archive metadata directory
+'' -------------------------------------------------------------------------
 
 function fbcDriverCreateFbctinfDirectory( ) as integer
 	if( len( fbc.fbctinfdir ) > 0 ) then

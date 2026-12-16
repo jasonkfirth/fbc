@@ -546,7 +546,7 @@ private function hAddVar _
 		fbSemanticDiagnosticsContext("")
 	end if
 
-	function = sym
+	return sym
 end function
 
 private function hCheckForIdToken( byval parent as FBSYMBOL ptr ) as integer
@@ -1161,9 +1161,11 @@ private function hCallStaticCtor _
 		'' at program exit.
 		'' atexit( @static_proc )
 		proc = astProcAddStaticInstance( sym )
-		dim as ASTNODE ptr cleanup_registration = rtlAtExit( astBuildProcAddrof( proc ) )
-		semantic_registered = (cleanup_registration <> NULL)
-		initcode = astNewLINK( initcode, cleanup_registration, AST_LINK_RETURN_NONE )
+		if( proc <> NULL ) then
+			dim as ASTNODE ptr cleanup_registration = rtlAtExit( astBuildProcAddrof( proc ) )
+			semantic_registered = (cleanup_registration <> NULL)
+			initcode = astNewLINK( initcode, cleanup_registration, AST_LINK_RETURN_NONE )
+		end if
 	end if
 
 	'' Any initialization code for a static var must be wrapped with a
@@ -1399,8 +1401,9 @@ private function hSimpleScalarInitializer(byval sym as FBSYMBOL ptr, byval tree 
 	case FB_DATACLASS_FPOINT
 		dim as double value = astConstGetAsDouble(expr)
 		return (value = 0.0) or (value = 1.0) or (value = -1.0)
+	case else
+		return FALSE
 	end select
-	return FALSE
 end function
 
 private function hEmitVarDecl _

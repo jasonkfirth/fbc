@@ -135,23 +135,23 @@ private function hConstUop _
 	else
 		i = l->val.i
 
-		if( typeGetSize( l->dtype ) = 8 ) then
-			select case as const( op )
-			case AST_OP_NOT : i = not i
-			case AST_OP_NEG : i = -i
-			case AST_OP_ABS : i = abs( i )
-			case AST_OP_SGN : i = hSgnLongInt( i )
-			case else       : errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-			end select
-		else
-			select case as const( op )
-			case AST_OP_NOT : i = not  clng( i )
-			case AST_OP_NEG : i = -    clng( i )
-			case AST_OP_ABS : i = abs( clng( i ) )
-			case AST_OP_SGN : i = sgn( clng( i ) )
-			case else       : errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
-			end select
-		end if
+		'' Evaluate narrower values after sign extension. At the LONGINT
+		'' minimum, both NEG and ABS retain the sign bit in the target
+		'' width. Avoid asking the host to form the unrepresentable +2^63.
+		const MIN_SIGNED_VALUE = -&h7FFFFFFFFFFFFFFFLL - 1
+		if( typeGetSize( l->dtype ) < typeGetSize( FB_DATATYPE_LONGINT ) ) then i = clng( i )
+		select case as const( op )
+		case AST_OP_NOT
+			i = not i
+		case AST_OP_NEG
+			if( i <> MIN_SIGNED_VALUE ) then i = -i
+		case AST_OP_ABS
+			if( i <> MIN_SIGNED_VALUE ) then i = abs( i )
+		case AST_OP_SGN
+			i = hSgnLongInt( i )
+		case else
+			errReportEx( FB_ERRMSG_INTERNAL, __FUNCTION__ )
+		end select
 
 		l->val.i = i
 		l = astConvertRawCONSTi( dtype, subtype, l )

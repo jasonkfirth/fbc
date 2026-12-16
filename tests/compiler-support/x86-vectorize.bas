@@ -32,4 +32,21 @@ sub doubles( byval o as double ptr, byval a as double ptr, byval b as double ptr
 	o[1] = a[1] + b[1]
 end sub
 
+'' Multiplying positive inputs by these two constants must produce
+'' different zero sign bits. Broadcasting either constant loses one.
+sub zero_sign_s( byval o as single ptr, byval a as single ptr )
+	o[0] = a[0] * 0.0!
+	o[1] = a[1] * -0.0!
+end sub
+
+sub zero_sign_d( byval o as double ptr, byval a as double ptr )
+	o[0] = a[0] * -0.0
+	o[1] = a[1] * 0.0
+end sub
+
+sub same_sign( byval o as single ptr, byval a as single ptr )
+	o[0] = a[0] * -0.0!
+	o[1] = a[1] * -0.0!
+end sub
+
 '' end of x86-vectorize.bas
