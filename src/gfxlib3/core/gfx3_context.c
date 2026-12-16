@@ -1620,6 +1620,14 @@ int fb_gfx3_surface_lines_graphics_locked(FB_GFX3_SURFACE *surface,
 		    ((lines[index].flags & ~(uint32_t)FB_GFX3_PRIMITIVE_ALPHA_BLEND) != 0u))
 			return FB_GFX3_INVALID;
 	}
+	/*
+	 * Check the consumer before publishing the packet. GLES handles
+	 * individual lines, but rejects LINES on the renderer thread. A
+	 * synchronous refusal lets the caller retry without losing the queue.
+	 */
+	if ((surface->context->renderer.backend.caps.features &
+	     FB_GFX3_FEATURE_PACKED_LINES) == 0u)
+		return FB_GFX3_UNSUPPORTED;
 	command = fb_gfx3_command_create(FB_GFX3_COMMAND_LINES, payload_size);
 	if (command == NULL)
 		return FB_GFX3_OUT_OF_MEMORY;

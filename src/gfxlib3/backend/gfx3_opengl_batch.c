@@ -2140,6 +2140,24 @@ static int opengl_blits_run(FB_GFX3_OPENGL_STATE *state,
 		items[item_count].reserved2 = 0u;
 		item_count++;
 	}
+	/*
+		Surface PUTs arrive in runs, even for a single canvas restore.
+		Use the ordinary PSET texture copy for one fully visible item.
+		Keep sprites together and let the rasterizer clip partial copies.
+	*/
+	if ((count == 1u) && (mode == FB_GFX3_BLIT_PSET)) {
+		FB_GFX3_RECT clip;
+
+		if (fb_gfx3_gl_clip_rect(destination, &blits->clip, &clip) &&
+		    (blits->destination_x >= clip.x1) &&
+		    (blits->destination_y >= clip.y1) &&
+		    ((int64_t)blits->destination_x + items[0].width - 1 <= clip.x2) &&
+		    ((int64_t)blits->destination_y + items[0].height - 1 <= clip.y2)) {
+			result = fb_gfx3_gl_copy_pset_rect(state, source, destination,
+				blits, items[0].width, items[0].height);
+			goto done;
+		}
+	}
 	switch (mode) {
 	case FB_GFX3_BLIT_AND:
 		logic_operation = GL_AND;

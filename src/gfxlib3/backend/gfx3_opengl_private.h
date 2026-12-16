@@ -547,6 +547,9 @@ uint32_t fb_gfx3_gl_alpha_blit_batch_count(
 	FB_GFX3_COMMAND *const *commands, uint32_t available);
 int fb_gfx3_gl_bind_color_framebuffer(FB_GFX3_OPENGL_STATE *state,
 	GLuint texture);
+int fb_gfx3_gl_copy_pset_rect(FB_GFX3_OPENGL_STATE *state,
+	const FB_GFX3_OPENGL_SURFACE *source, const FB_GFX3_OPENGL_SURFACE *destination,
+	const FB_GFX3_BLIT_COMMAND *payload, GLsizei width, GLsizei height);
 int fb_gfx3_gl_blit(FB_GFX3_OPENGL_STATE *state,
 	FB_GFX3_COMMAND *command);
 int fb_gfx3_gl_blit_batch(FB_GFX3_OPENGL_STATE *state,

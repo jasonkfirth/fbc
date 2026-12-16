@@ -9,6 +9,28 @@
 
 #if (defined(HOST_WIN32) || defined(HOST_LINUX)) && !defined(DISABLE_OPENGL)
 
+/*
+	Both blit dispatchers retain the two surfaces and validate the complete
+	rectangle before calling this helper. Make earlier shader writes visible
+	to the texture copy, then expose its result to draws, reads and copies.
+*/
+int fb_gfx3_gl_copy_pset_rect(FB_GFX3_OPENGL_STATE *state,
+	const FB_GFX3_OPENGL_SURFACE *source, const FB_GFX3_OPENGL_SURFACE *destination,
+	const FB_GFX3_BLIT_COMMAND *payload, GLsizei width, GLsizei height)
+{
+	state->gl.memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
+		GL_TEXTURE_UPDATE_BARRIER_BIT);
+	state->gl.copy_image_sub_data(source->texture, GL_TEXTURE_2D, 0,
+		payload->source_rect.x1, payload->source_rect.y1, 0,
+		destination->texture, GL_TEXTURE_2D, 0,
+		payload->destination_x, payload->destination_y, 0,
+		width, height, 1);
+	state->gl.memory_barrier(GL_TEXTURE_UPDATE_BARRIER_BIT |
+		GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
+		GL_TEXTURE_FETCH_BARRIER_BIT);
+	return fb_gfx3_gl_check_error(state, "surface PSET image copy");
+}
+
 int fb_gfx3_gl_blit(FB_GFX3_OPENGL_STATE *state,
 	FB_GFX3_COMMAND *command)
 {
@@ -96,17 +118,8 @@ int fb_gfx3_gl_blit(FB_GFX3_OPENGL_STATE *state,
 	    (payload->destination_x >= clip.x1) &&
 	    (payload->destination_y >= clip.y1) &&
 	    (destination_x2 <= clip.x2) && (destination_y2 <= clip.y2)) {
-		state->gl.memory_barrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
-			GL_TEXTURE_UPDATE_BARRIER_BIT);
-		state->gl.copy_image_sub_data(source->texture, GL_TEXTURE_2D, 0,
-			payload->source_rect.x1, payload->source_rect.y1, 0,
-			destination->texture, GL_TEXTURE_2D, 0,
-			payload->destination_x, payload->destination_y, 0,
-			(GLsizei)width, (GLsizei)height, 1);
-		state->gl.memory_barrier(GL_TEXTURE_UPDATE_BARRIER_BIT |
-			GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
-			GL_TEXTURE_FETCH_BARRIER_BIT);
-		result = fb_gfx3_gl_check_error(state, "surface PSET image copy");
+		result = fb_gfx3_gl_copy_pset_rect(state, source, destination,
+			payload, (GLsizei)width, (GLsizei)height);
 		goto done;
 	}
 	groups_x = (width + FB_GFX3_OPENGL_LOCAL_SIZE_X - 1) /
