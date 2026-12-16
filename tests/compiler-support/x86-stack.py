@@ -58,11 +58,12 @@ def check(compiler, prefix, working):
     root = Path(__file__).resolve().parents[2]
     source = root / "src/compiler/backend/x86"
     header = working / "x86-stack-helpers.bi"
-    sizes = (source / "emit-private.bi").read_text(encoding="utf-8")
+    sizes = (source / "emit.bi").read_text(encoding="utf-8")
+    private = (source / "emit-private.bi").read_text(encoding="utf-8")
     floats = (source / "emit_SSE.bas").read_text(encoding="utf-8")
     # The extracted SSE helper uses the same operand check as the emitter.
     # All operands here are live. Treat a compiler diagnostic as a test failure.
-    guard = re.search(r"(?ms)^#macro EMIT_REQUIRE_OPERAND\b.*?^#endmacro\b", sizes)
+    guard = re.search(r"(?ms)^#macro EMIT_REQUIRE_OPERAND\b.*?^#endmacro\b", private)
     if guard is None:
         raise RuntimeError("Missing SSE operand guard in emit-private.bi")
     header.write_text(
