@@ -254,6 +254,7 @@ FBCALL int fb_GfxDrawString
 						goto exit_error;
 					w = (int)clipped_amount;
 				}
+				SET_DIRTY_RECT(context, px, y, w, h);
 				putter(data, context->line[y] + (px * bpp), w, h, pitch, context->target_pitch, (int)color, blender, param);
 
 			}
@@ -312,6 +313,10 @@ FBCALL int fb_GfxDrawString
 			last -= (int)clipped_amount;
 		}
 
+		int left = MAX(x, context->view_x);
+		if (MIN(text_right, view_right) > left)
+			SET_DIRTY_RECT(context, left, y, MIN(text_right, view_right) - left, font_height);
+
 		for (i = first; i < last; i++, x += w) {
 
 			if ((int64_t)x + w <= context->view_x)
@@ -332,8 +337,6 @@ FBCALL int fb_GfxDrawString
 		}
 	}
 
-	if (font_height > 0)
-		SET_DIRTY(context, y, (size_t)font_height);
 
 exit_error:
 	DRIVER_UNLOCK();

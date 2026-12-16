@@ -31,6 +31,7 @@
 */
 
 #include "fb_gfx_aros.h"
+#include "../gfx_packed_page.h"
 
 #include <cybergraphx/cybergraphics.h>
 #include <exec/memory.h>
@@ -46,102 +47,19 @@
 
 FB_AROS_GFX_STATE fb_aros_gfx;
 
-static void aros_source_rgb(const unsigned char *source, int x,
-    unsigned char *red, unsigned char *green, unsigned char *blue)
+static int aros_write_region(FB_DAMAGE_RECT r)
 {
-    unsigned int pixel;
+    r.top *= fb_gfx->scanline_size;
+    r.bottom *= fb_gfx->scanline_size;
+    size_t offset = (size_t)r.top * (size_t)fb_aros_gfx.width + (size_t)r.left;
+    unsigned int w = (unsigned int)(r.right - r.left);
+    unsigned int h = (unsigned int)(r.bottom - r.top);
 
-    if (fb_gfx->depth <= 8)
-    {
-        pixel = fb_gfx->device_palette[source[x]];
-        *red = (unsigned char)(pixel & 255U);
-        *green = (unsigned char)((pixel >> 8) & 255U);
-        *blue = (unsigned char)((pixel >> 16) & 255U);
-        return;
-    }
-
-    if (fb_gfx->depth == 16)
-    {
-        uint16_t source_pixel;
-        memcpy(&source_pixel, source + ((size_t)x * sizeof(source_pixel)),
-            sizeof(source_pixel));
-        pixel = source_pixel;
-        *red = (unsigned char)(((pixel >> 11) & 31U) * 255U / 31U);
-        *green = (unsigned char)(((pixel >> 5) & 63U) * 255U / 63U);
-        *blue = (unsigned char)((pixel & 31U) * 255U / 31U);
-        return;
-    }
-
-    {
-        uint32_t source_pixel;
-        memcpy(&source_pixel, source + ((size_t)x * sizeof(source_pixel)),
-            sizeof(source_pixel));
-        pixel = source_pixel;
-    }
-    *red = (unsigned char)((pixel >> 16) & 255U);
-    *green = (unsigned char)((pixel >> 8) & 255U);
-    *blue = (unsigned char)(pixel & 255U);
-}
-
-static void aros_convert_row(int y)
-{
-    const unsigned char *source;
-    unsigned char *destination;
-    unsigned char red;
-    unsigned char green;
-    unsigned char blue;
-    size_t source_pitch;
-    size_t destination_pitch;
-    int x;
-
-    if ((fb_gfx == NULL) || (fb_gfx->framebuffer == NULL) ||
-        (fb_aros_gfx.present_buffer == NULL) ||
-        (y < 0) || (y >= fb_aros_gfx.height) ||
-        (fb_gfx->pitch <= 0) || (fb_aros_gfx.width <= 0) ||
-        ((size_t)fb_aros_gfx.width > (SIZE_MAX / 4U)))
-        return;
-
-    source_pitch = (size_t)fb_gfx->pitch;
-    destination_pitch = (size_t)fb_aros_gfx.width * 4U;
-    if (((size_t)y > (SIZE_MAX / source_pitch)) ||
-        ((size_t)y > (SIZE_MAX / destination_pitch)))
-        return;
-
-    source = fb_gfx->framebuffer + ((size_t)y * source_pitch);
-    destination = fb_aros_gfx.present_buffer +
-        ((size_t)y * destination_pitch);
-
-    for (x = 0; x < fb_aros_gfx.width; ++x)
-    {
-        aros_source_rgb(source, x, &red, &green, &blue);
-
-        /*
-            RECTFMT_ARGB is a sequence of alpha, red, green, and blue bytes.
-            AROS compositors are allowed to honour alpha when copying the
-            rectangle into the window, so a zero alpha byte makes otherwise
-            valid colour data completely transparent.
-        */
-        destination[0] = 255;
-        destination[1] = red;
-        destination[2] = green;
-        destination[3] = blue;
-        destination += 4;
-    }
-}
-
-static void aros_write_rows(int first_row, int row_count)
-{
-    unsigned char *source;
-
-    source = fb_aros_gfx.present_buffer +
-        ((size_t)first_row * (size_t)fb_aros_gfx.width * 4U);
-
-    (void)WritePixelArray(source, 0, 0,
-        (UWORD)(fb_aros_gfx.width * 4),
-        fb_aros_gfx.window->RPort,
-        (UWORD)fb_aros_gfx.window->BorderLeft,
-        (UWORD)(fb_aros_gfx.window->BorderTop + first_row),
-        (UWORD)fb_aros_gfx.width, (UWORD)row_count, RECTFMT_ARGB);
+    return WritePixelArray(fb_aros_gfx.present_buffer + offset * 4U, 0, 0,
+        (UWORD)(fb_aros_gfx.width * 4), fb_aros_gfx.window->RPort,
+        (UWORD)(fb_aros_gfx.window->BorderLeft + r.left),
+        (UWORD)(fb_aros_gfx.window->BorderTop + r.top),
+        (UWORD)w, (UWORD)h, RECTFMT_ARGB) == w * h;
 }
 
 int fb_arosGfxDisplayInit(const char *title, int width, int height,
@@ -297,40 +215,22 @@ void fb_arosGfxDisplayExit(void)
 
 void fb_arosGfxPresent(void)
 {
-    int first_dirty;
-    int row;
+    FB_DAMAGE damage;
+    int success = TRUE;
 
-    if (!fb_aros_gfx.active || fb_aros_gfx.window == NULL ||
-        fb_aros_gfx.present_buffer == NULL || fb_gfx == NULL ||
-        fb_gfx->framebuffer == NULL)
-    {
+    if (!fb_aros_gfx.active || !fb_aros_gfx.window || !fb_aros_gfx.present_buffer ||
+        !fb_hPackedSourceValid(fb_gfx, fb_aros_gfx.width, fb_aros_gfx.height))
         return;
+
+    if (fb_hDamageBegin(fb_gfx, &damage)) {
+        int i;
+        success = fb_hPackedPage(fb_gfx, fb_aros_gfx.present_buffer,
+            fb_aros_gfx.present_buffer_size, fb_aros_gfx.width, fb_aros_gfx.height,
+            &damage, FB_PACKED_ARGB);
+        for (i = 0; success && i < damage.count; ++i)
+            success = aros_write_region(damage.rect[i]);
     }
-
-    first_dirty = -1;
-    for (row = 0; row < fb_aros_gfx.height; ++row)
-    {
-        int dirty;
-
-        dirty = (fb_gfx->dirty == NULL || fb_gfx->dirty[row]);
-        if (dirty)
-        {
-            aros_convert_row(row);
-            if (fb_gfx->dirty != NULL)
-                fb_gfx->dirty[row] = FALSE;
-            if (first_dirty < 0)
-                first_dirty = row;
-        }
-
-        if (first_dirty >= 0 && (!dirty || row == fb_aros_gfx.height - 1))
-        {
-            int last_dirty;
-
-            last_dirty = dirty ? row : row - 1;
-            aros_write_rows(first_dirty, last_dirty - first_dirty + 1);
-            first_dirty = -1;
-        }
-    }
+    fb_hDamageEnd(fb_gfx, success);
 }
 
 void fb_arosGfxWaitVSync(void)

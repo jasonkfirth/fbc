@@ -72,6 +72,8 @@ void fb_hAndroidSetConsoleEnabled(int enabled) FB_ANDROID_WEAK;
 void fb_hAndroidConsoleWrite(const char *text, size_t length) FB_ANDROID_WEAK;
 void fb_hAndroidConsoleRender(void) FB_ANDROID_WEAK;
 void fb_hAndroidUpdate(void) FB_ANDROID_WEAK;
+void fb_hAndroidRedraw(void) FB_ANDROID_WEAK;
+int fb_hAndroidFlushPending(void) FB_ANDROID_WEAK;
 void fb_hAndroidGfxSetLifecycle(int started, int resumed, int focused) FB_ANDROID_WEAK;
 void fb_hAndroidSfxSetLifecycle(int started, int resumed) FB_ANDROID_WEAK;
 int fb_sfxEnsureInit(void) FB_ANDROID_WEAK;
@@ -87,6 +89,7 @@ static __thread int fb_android_exit_status;
 typedef struct FB_ANDROID_APP
 {
 	ANativeActivity *activity;
+	char files_dir[PATH_MAX];
 	ALooper *looper;
 	AInputQueue *input_queue;
 	ANativeWindow *window;
@@ -668,6 +671,69 @@ static void fb_android_extract_asset_manifest(AAssetManager *assets, const char 
 	AAsset_close(manifest);
 }
 
+/*
+ * Gingerbread can pass a NULL internalDataPath even though getFilesDir()
+ * works. Query it on the activity thread, where activity->env is valid.
+ * Publish a private copy before starting the BASIC thread. Neither JNI
+ * local references nor a borrowed Java string may cross that boundary.
+ */
+static void fb_android_find_files_dir(FB_ANDROID_APP *app)
+{
+	ANativeActivity *activity = app->activity;
+	JNIEnv *env = activity->env;
+	const char *path = activity->internalDataPath;
+	jclass cls;
+	jmethodID method;
+	jobject dir;
+	jstring name;
+
+	if (path && path[0] == '/' && strlen(path) < sizeof(app->files_dir))
+	{
+		strcpy(app->files_dir, path);
+		return;
+	}
+
+	if (!env)
+		return;
+	/* The frame owns the two classes, File and String until PopLocalFrame. */
+	if ((*env)->PushLocalFrame(env, 4) < 0)
+	{
+		(*env)->ExceptionClear(env);
+		return;
+	}
+	cls = (*env)->GetObjectClass(env, activity->clazz);
+	if (!cls)
+		goto done;
+	method = (*env)->GetMethodID(env, cls, "getFilesDir", "()Ljava/io/File;");
+	if (!method)
+		goto done;
+	dir = (*env)->CallObjectMethod(env, activity->clazz, method);
+	if ((*env)->ExceptionCheck(env) || !dir)
+		goto done;
+	cls = (*env)->GetObjectClass(env, dir);
+	if (!cls)
+		goto done;
+	method = (*env)->GetMethodID(env, cls, "getAbsolutePath", "()Ljava/lang/String;");
+	if (!method)
+		goto done;
+	name = (jstring)(*env)->CallObjectMethod(env, dir, method);
+	if ((*env)->ExceptionCheck(env) || !name)
+		goto done;
+	path = (*env)->GetStringUTFChars(env, name, NULL);
+	if (path)
+	{
+		if (path[0] == '/' && strlen(path) < sizeof(app->files_dir))
+			strcpy(app->files_dir, path);
+		(*env)->ReleaseStringUTFChars(env, name, path);
+	}
+done:
+	if ((*env)->ExceptionCheck(env))
+		(*env)->ExceptionClear(env);
+	(*env)->PopLocalFrame(env, NULL);
+	if (!app->files_dir[0])
+		fb_android_log("FreeBASIC Android could not resolve the private files directory");
+}
+
 static void fb_android_prepare_files_dir(FB_ANDROID_APP *app)
 {
 	const char *files_dir;
@@ -675,7 +741,7 @@ static void fb_android_prepare_files_dir(FB_ANDROID_APP *app)
 	if (!app || !app->activity)
 		return;
 
-	files_dir = app->activity->internalDataPath;
+	files_dir = app->files_dir;
 	if (!files_dir || !*files_dir)
 		return;
 
@@ -704,6 +770,17 @@ static void fb_android_prepare_files_dir(FB_ANDROID_APP *app)
 		fb_hAndroidSetAppFilesPath(files_dir);
 	if (setenv("HOME", files_dir, 1) != 0)
 		fb_android_log("FreeBASIC Android could not set the private HOME directory");
+
+	/* Desktop programs often run alongside shaders and use ../res for
+	 * shared textures. Select a single packaged subdirectory after extraction,
+	 * leaving HOME and EXEPATH at the private application root. */
+	const char *work = getenv("FB_ANDROID_ASSET_CWD");
+	if (work && *work)
+	{
+		if (strchr(work, '/') || strchr(work, '\\') ||
+		    !strcmp(work, ".") || !strcmp(work, "..") || chdir(work) != 0)
+			fb_android_log("FreeBASIC Android could not enter the asset directory");
+	}
 }
 
 static void fb_android_set_nonblock(int fd)
@@ -783,9 +860,9 @@ static void *fb_android_program_thread(void *arg)
 				argc = 2;
 			}
 		}
-		else if (app->activity && app->activity->internalDataPath &&
+		else if (app->files_dir[0] &&
 				 fb_android_join_path(startup_path, sizeof(startup_path),
-								  app->activity->internalDataPath,
+								  app->files_dir,
 								  requested_startup_path) == 0)
 		{
 			argv[1] = startup_path;
@@ -915,10 +992,20 @@ static int fb_android_handle_input(FB_ANDROID_APP *app)
 {
 	AInputEvent *event = NULL;
 
-	while (app->input_queue && AInputQueue_getEvent(app->input_queue, &event) >= 0)
+	while (app->input_queue)
 	{
 		int handled = 0;
 		int type;
+
+#if __ANDROID_API__ < 11
+		/* Gingerbread logs an input channel failure on each empty read.
+		 * The looper owns this queue. Avoid the final EAGAIN after each
+		 * batch of keys or touches without changing dispatch ordering. */
+		if (AInputQueue_hasEvents(app->input_queue) <= 0)
+			break;
+#endif
+		if (AInputQueue_getEvent(app->input_queue, &event) < 0)
+			break;
 
 		if (AInputQueue_preDispatchEvent(app->input_queue, event))
 			continue;
@@ -1233,7 +1320,13 @@ static void *fb_android_looper_thread(void *arg)
 	{
 		int events = 0;
 		void *data = NULL;
-		int ident = ALooper_pollOnce(50, NULL, &events, &data);
+		/* An unlocked drawing loop may end in SLEEP with no more input.
+		 * Post its last dirty page within one nominal 60 Hz frame. Keep
+		 * the existing 50 ms idle poll for console and suspended apps. */
+		int timeout = 50;
+		if (fb_hAndroidFlushPending && fb_hAndroidFlushPending())
+			timeout = 16;
+		int ident = ALooper_pollOnce(timeout, NULL, &events, &data);
 
 		(void)events;
 		(void)data;
@@ -1377,7 +1470,9 @@ static void fb_android_on_native_window_redraw_needed(ANativeActivity *activity,
 	(void)window;
 
 	fb_android_render_console_if_enabled();
-	if (fb_hAndroidUpdate)
+	if (fb_hAndroidRedraw)
+		fb_hAndroidRedraw();
+	else if (fb_hAndroidUpdate)
 		fb_hAndroidUpdate();
 }
 
@@ -1431,6 +1526,7 @@ void ANativeActivity_onCreate(ANativeActivity *activity, void *saved_state, size
 		return;
 
 	app->activity = activity;
+	fb_android_find_files_dir(app);
 	app->started = 0;
 	app->resumed = 0;
 	app->focused = 0;

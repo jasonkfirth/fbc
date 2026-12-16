@@ -16,6 +16,7 @@
 #include <stdarg.h>
 
 FBGFX *fb_gfx;
+FBCALL double fb_Timer(void) { return 1.0; }
 
 /* Both buffers are preallocated here; the allocation path must not be needed. */
 int fb_hWaylandLoadSymbols(const char *const *names, void **addresses, size_t count)
@@ -28,6 +29,7 @@ int fb_hWaylandLoadSymbols(const char *const *names, void **addresses, size_t co
 
 static struct wl_buffer *last_attached;
 static int attach_count;
+static int damage_y, damage_height;
 static int callback_count;
 static int callback_destroy_count;
 static int fail_callback_creation;
@@ -64,6 +66,15 @@ static void record_request(struct wl_proxy *proxy, uint32_t opcode, ...)
 {
 	va_list arguments;
 	(void)proxy;
+	if (opcode == FB_WL_SURFACE_DAMAGE) {
+		va_start(arguments, opcode);
+		(void)va_arg(arguments, int);
+		damage_y = va_arg(arguments, int);
+		(void)va_arg(arguments, int);
+		damage_height = va_arg(arguments, int);
+		va_end(arguments);
+		return;
+	}
 	if (opcode != FB_WL_SURFACE_ATTACH)
 		return;
 	va_start(arguments, opcode);
@@ -120,6 +131,7 @@ int main(void)
 	gfx.framebuffer = (unsigned char *)source;
 	gfx.dirty = pending;
 	gfx.h = 3;
+	gfx.w = gfx.scanline_size = 1;
 	memset(&fb_wayland_window, 0, sizeof(fb_wayland_window));
 	fb_wayland_window.api = &api;
 	fb_wayland_window.callback_interface = &callback_interface;
@@ -169,6 +181,8 @@ int main(void)
 		"busy buffers lost a pending frame");
 	fb_wayland_buffer_release(&fb_wayland_window, first);
 	fb_wayland_present();
+	require(damage_y == 1 && damage_height == 1,
+		"buffer repairs leaked into compositor damage");
 	require(last_attached == first && attach_count == 3, "released buffer not reused");
 	require(memcmp(pixels[0], source, sizeof(source)) == 0,
 		"reused buffer missed changes made while it was busy");

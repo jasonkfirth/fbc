@@ -2602,7 +2602,6 @@ static void fb_wayland_present(void)
 		return;
 	if (!fb_wayland_ack_configure(&fb_wayland_window))
 		return;
-	fb_wayland_record_dirty_lines();
 	for (i = 0; i < FB_WL_BUFFER_SLOTS; i++) {
 		FB_WAYLAND_BUFFER *candidate = &fb_wayland_window.buffers[i];
 		if (!candidate->buffer) {
@@ -2621,6 +2620,20 @@ static void fb_wayland_present(void)
 	if (!slot || !slot->pixels || !slot->dirty || slot->height < fb_gfx->h)
 		return;
 
+	/* Leave the application mask intact while all buffers are busy.
+	 * Surface damage describes this commit. Each slot separately tracks
+	 * everything it missed since the compositor last released it. */
+	FB_DAMAGE damage;
+	int had_work = fb_wayland_has_dirty_lines();
+	if (!fb_hDamageBegin(fb_gfx, &damage)) {
+		if (had_work && !fb_wayland_window.resize_present_pending) {
+			fb_wayland_window.repaint_pending = 0;
+			fb_hDamageEnd(fb_gfx, TRUE);
+			return;
+		}
+		fb_hDamageAdd(&damage, 0, 0, fb_gfx->w, fb_gfx->h);
+	}
+
 	/*
 	 * A compositor may withhold a frame callback until it can display a
 	 * correctly sized buffer. Let a resize replace the old buffer while
@@ -2631,17 +2644,21 @@ static void fb_wayland_present(void)
 			proxy_marshal_constructor_versioned(
 				(struct wl_proxy *)fb_wayland_window.surface,
 				FB_WL_SURFACE_FRAME, fb_wayland_window.callback_interface, 1, NULL);
-		if (!frame_callback)
+		if (!frame_callback) {
+			fb_hDamageEnd(fb_gfx, FALSE);
 			return;
+		}
 		if (fb_wayland_add_listener(frame_callback, &fb_wayland_frame_listener,
 			&fb_wayland_window) != 0) {
 			fb_wayland_destroy(frame_callback);
+			fb_hDamageEnd(fb_gfx, FALSE);
 			return;
 		}
 		fb_wayland_window.frame_callback = frame_callback;
 	}
 
 	/* The driver lock keeps drawing away while the blitter uses this mask. */
+	fb_wayland_record_dirty_lines();
 	saved_dirty = fb_gfx->dirty;
 	fb_gfx->dirty = slot->dirty;
 	fb_wayland_window.blitter((unsigned char *)slot->pixels,
@@ -2650,9 +2667,13 @@ static void fb_wayland_present(void)
 	memset(slot->dirty, FALSE, (size_t)fb_gfx->h);
 	fb_wayland_window.api->proxy_marshal((struct wl_proxy *)fb_wayland_window.surface,
 		FB_WL_SURFACE_ATTACH, slot->buffer, 0, 0);
-	fb_wayland_window.api->proxy_marshal((struct wl_proxy *)fb_wayland_window.surface,
-		FB_WL_SURFACE_DAMAGE, 0, 0, fb_wayland_window.width,
-		fb_wayland_window.height);
+	for (i = 0; i < damage.count; ++i) {
+		FB_DAMAGE_RECT r = damage.rect[i];
+		fb_wayland_window.api->proxy_marshal((struct wl_proxy *)fb_wayland_window.surface,
+			FB_WL_SURFACE_DAMAGE, r.left, r.top * fb_gfx->scanline_size,
+			r.right - r.left, (r.bottom - r.top) * fb_gfx->scanline_size);
+	}
+	fb_hDamageEnd(fb_gfx, TRUE);
 	fb_wayland_window.api->proxy_marshal((struct wl_proxy *)fb_wayland_window.surface,
 		FB_WL_SURFACE_COMMIT);
 	(void)fb_wayland_window.api->display_flush(fb_wayland_window.display);

@@ -30,6 +30,8 @@
 */
 
 #include "fb_gfx_wince.h"
+#include "gfx_stretch.h"
+#include "../gfx_packed_page.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -89,93 +91,6 @@ static int wince_title_to_wide(const char *title, WCHAR *wide,
     return 0;
 }
 
-static void wince_source_rgb(const unsigned char *source, int x,
-    unsigned char *red, unsigned char *green, unsigned char *blue)
-{
-    unsigned int pixel;
-    unsigned short pixel16;
-
-    if (fb_gfx->depth <= 8)
-    {
-        pixel = fb_gfx->device_palette[source[x]];
-        *red = (unsigned char)(pixel & 255U);
-        *green = (unsigned char)((pixel >> 8) & 255U);
-        *blue = (unsigned char)((pixel >> 16) & 255U);
-        return;
-    }
-
-    if (fb_gfx->depth == 15)
-    {
-        memcpy(&pixel16, source + ((size_t)x * sizeof(pixel16)),
-               sizeof(pixel16));
-        pixel = pixel16;
-        *red = (unsigned char)(((pixel >> 10) & 31U) * 255U / 31U);
-        *green = (unsigned char)(((pixel >> 5) & 31U) * 255U / 31U);
-        *blue = (unsigned char)((pixel & 31U) * 255U / 31U);
-        return;
-    }
-
-    if (fb_gfx->depth == 16)
-    {
-        memcpy(&pixel16, source + ((size_t)x * sizeof(pixel16)),
-               sizeof(pixel16));
-        pixel = pixel16;
-        *red = (unsigned char)(((pixel >> 11) & 31U) * 255U / 31U);
-        *green = (unsigned char)(((pixel >> 5) & 63U) * 255U / 63U);
-        *blue = (unsigned char)((pixel & 31U) * 255U / 31U);
-        return;
-    }
-
-    if (fb_gfx->depth == 24)
-    {
-        source += (size_t)x * 3U;
-        *blue = source[0];
-        *green = source[1];
-        *red = source[2];
-        return;
-    }
-
-	memcpy(&pixel, source + ((size_t)x * sizeof(unsigned int)),
-	       sizeof(unsigned int));
-    *red = (unsigned char)((pixel >> 16) & 255U);
-    *green = (unsigned char)((pixel >> 8) & 255U);
-    *blue = (unsigned char)(pixel & 255U);
-}
-
-static void wince_convert_framebuffer(void)
-{
-    const unsigned char *source;
-    unsigned char *destination;
-    unsigned char red;
-    unsigned char green;
-    unsigned char blue;
-    int source_y;
-    int x;
-
-    /*
-        Positive DIB heights are bottom-up.  Filling rows in reverse order
-        avoids depending on top-down DIB support in older Windows CE images.
-    */
-    for (source_y = 0; source_y < fb_wince_gfx.height; ++source_y)
-    {
-        source = fb_gfx->framebuffer +
-            ((size_t)source_y * (size_t)fb_gfx->pitch);
-        destination = fb_wince_gfx.present_buffer +
-            ((size_t)(fb_wince_gfx.height - source_y - 1) *
-             (size_t)fb_wince_gfx.width * 4U);
-
-        for (x = 0; x < fb_wince_gfx.width; ++x)
-        {
-            wince_source_rgb(source, x, &red, &green, &blue);
-            destination[0] = blue;
-            destination[1] = green;
-            destination[2] = red;
-            destination[3] = 0;
-            destination += 4;
-        }
-    }
-}
-
 void fb_winceGfxPresentToDevice(HDC device)
 {
     RECT client;
@@ -192,51 +107,53 @@ void fb_winceGfxPresentToDevice(HDC device)
     if (client.right <= client.left || client.bottom <= client.top)
         return;
 
-    wince_convert_framebuffer();
-    StretchDIBits(device,
-        0, 0, client.right - client.left, client.bottom - client.top,
-        0, 0, fb_wince_gfx.width, fb_wince_gfx.height,
-        fb_wince_gfx.present_buffer, &fb_wince_gfx.bitmap_info,
-        DIB_RGB_COLORS, SRCCOPY);
+    if (!fb_hPackedPage(fb_gfx, fb_wince_gfx.present_buffer,
+        fb_wince_gfx.present_buffer_size, fb_wince_gfx.width, fb_wince_gfx.height,
+        NULL, FB_PACKED_DIB))
+        return;
+    wince_stretch(device, client.right - client.left, client.bottom - client.top);
 }
 
 void fb_winceGfxPresent(void)
 {
     HDC device;
-    int row;
-    int dirty;
+    FB_DAMAGE damage;
+    RECT client;
+    int success = FALSE;
 
-    if (!fb_wince_gfx.active || fb_wince_gfx.window == NULL ||
-        fb_gfx == NULL)
-    {
+    if (!fb_wince_gfx.active || !fb_wince_gfx.window || !fb_gfx ||
+        !fb_gfx->framebuffer || !fb_wince_gfx.present_buffer)
+        return;
+    if (!fb_hDamageBegin(fb_gfx, &damage)) {
+        fb_hDamageEnd(fb_gfx, TRUE);
         return;
     }
-
-    dirty = (fb_gfx->dirty == NULL);
-    if (!dirty)
-    {
-        for (row = 0; row < fb_wince_gfx.height; ++row)
-        {
-            if (fb_gfx->dirty[row])
-            {
-                dirty = TRUE;
-                break;
+    device = GetDC(fb_wince_gfx.window);
+    if (device && GetClientRect(fb_wince_gfx.window, &client) &&
+        client.right > 0 && client.bottom > 0 &&
+        fb_hPackedPage(fb_gfx, fb_wince_gfx.present_buffer, fb_wince_gfx.present_buffer_size,
+            fb_wince_gfx.width, fb_wince_gfx.height, &damage, FB_PACKED_DIB)) {
+        if (client.right != fb_wince_gfx.width || client.bottom != fb_wince_gfx.height) {
+            success = wince_stretch_damage(device, client.right, client.bottom,
+                &damage, fb_gfx->scanline_size);
+        } else {
+            int i;
+            success = TRUE;
+            for (i = 0; i < damage.count; ++i) {
+                FB_DAMAGE_RECT r = damage.rect[i];
+                r.top *= fb_gfx->scanline_size;
+                r.bottom *= fb_gfx->scanline_size;
+                int w = r.right - r.left, h = r.bottom - r.top;
+                int result = StretchDIBits(device, r.left, r.top, w, h,
+                    r.left, fb_wince_gfx.height - r.bottom, w, h,
+                    fb_wince_gfx.present_buffer, &fb_wince_gfx.bitmap_info,
+                    DIB_RGB_COLORS, SRCCOPY);
+                if (result <= 0) success = FALSE;
             }
         }
     }
-
-    if (!dirty)
-        return;
-
-    device = GetDC(fb_wince_gfx.window);
-    if (device != NULL)
-    {
-        fb_winceGfxPresentToDevice(device);
-        ReleaseDC(fb_wince_gfx.window, device);
-    }
-
-    if (fb_gfx->dirty != NULL)
-        memset(fb_gfx->dirty, FALSE, (size_t)fb_wince_gfx.height);
+    if (device) ReleaseDC(fb_wince_gfx.window, device);
+    fb_hDamageEnd(fb_gfx, success);
 }
 
 int fb_winceGfxDisplayInit(const char *title, int width, int height,

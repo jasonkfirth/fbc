@@ -32,6 +32,7 @@
 */
 
 #include "fb_gfx_riscos.h"
+#include "gfx_pixels.h"
 
 #include <kernel.h>
 #include <stdlib.h>
@@ -332,36 +333,6 @@ static void riscos_restore_mode(void)
 /* Pixel conversion                                                          */
 /* ------------------------------------------------------------------------- */
 
-unsigned int fb_riscosGfxSourceRgb(int x, const unsigned char *source)
-{
-    unsigned int pixel;
-    unsigned short pixel16;
-    unsigned int red;
-    unsigned int green;
-    unsigned int blue;
-
-    if (fb_gfx->depth <= 8)
-        return fb_gfx->device_palette[source[x]];
-
-    if (fb_gfx->depth == 16)
-    {
-        memcpy(&pixel16, source + ((size_t)x * sizeof(pixel16)),
-               sizeof(pixel16));
-        pixel = pixel16;
-        red = ((pixel >> 11) & 31U) * 255U / 31U;
-        green = ((pixel >> 5) & 63U) * 255U / 63U;
-        blue = (pixel & 31U) * 255U / 31U;
-        return red | (green << 8) | (blue << 16);
-    }
-
-    memcpy(&pixel, source + ((size_t)x * sizeof(pixel)), sizeof(pixel));
-    red = (pixel >> 16) & 255U;
-    green = (pixel >> 8) & 255U;
-    blue = pixel & 255U;
-
-    return red | (green << 8) | (blue << 16);
-}
-
 unsigned int fb_riscosGfxReadSourcePixel(int x, int y)
 {
     const unsigned char *source;
@@ -377,49 +348,73 @@ unsigned int fb_riscosGfxReadSourcePixel(int x, int y)
     if (!fb_riscos_gfx.active || fb_gfx == NULL ||
         fb_gfx->framebuffer == NULL || x < 0 || y < 0 ||
         x >= fb_riscos_gfx.viewport_width ||
-        y >= fb_riscos_gfx.viewport_height)
+        y >= fb_riscos_gfx.viewport_height || fb_gfx->scanline_size <= 0 ||
+        y / fb_gfx->scanline_size >= fb_gfx->h || x >= fb_gfx->w)
     {
         return 0;
     }
 
-    source = fb_gfx->framebuffer + (y * fb_gfx->pitch);
-    rgb = fb_riscosGfxSourceRgb(x, source);
+    source = fb_gfx->framebuffer +
+        (size_t)(y / fb_gfx->scanline_size) * (size_t)fb_gfx->pitch;
+    rgb = riscos_source_rgb(source, x, fb_gfx->depth, fb_gfx->device_palette);
     return 0xFF000000U | ((rgb & 255U) << 16) |
         (rgb & 0x0000FF00U) | ((rgb >> 16) & 255U);
 }
 
-static void riscos_convert_line_32(unsigned char *destination,
-    const unsigned char *source, int width)
+/*
+    Both the Wimp sprite and the physical screen store rows top to bottom.
+    Work in logical coordinates so doubled scanlines never need a division
+    per destination row. Intersect each band with the original spans: the
+    planner may include gaps to save Wimp calls or split a row in two.
+    The caller holds the graphics lock throughout conversion.
+*/
+void fb_riscosGfxCopyDamage(unsigned char *base, int pitch, const FB_DAMAGE *damage)
 {
-    int x;
+    int i, y, copy;
+    int repeat = fb_gfx->scanline_size;
+    int depth = fb_riscos_gfx.screen_depth;
+    int width = fb_riscos_gfx.viewport_width;
+    int height;
+    size_t bytes = (size_t)depth / 8U;
 
-    for (x = 0; x < width; ++x) {
-        unsigned int pixel = fb_riscosGfxSourceRgb(x, source);
-        memcpy(destination + ((size_t)x * sizeof(pixel)), &pixel,
-               sizeof(pixel));
-    }
-}
-
-static void riscos_convert_line_16(unsigned char *destination,
-    const unsigned char *source, int width)
-{
-    unsigned short pixel;
-    unsigned int rgb;
-    unsigned int red;
-    unsigned int green;
-    unsigned int blue;
-    int x;
-
-    for (x = 0; x < width; ++x)
+    if (repeat <= 0 || pitch <= 0 || !base)
+        return;
+    height = fb_riscos_gfx.viewport_height / repeat;
+    for (i = 0; i < damage->count; ++i)
     {
-        rgb = fb_riscosGfxSourceRgb(x, source);
-        red = rgb & 255U;
-        green = (rgb >> 8) & 255U;
-        blue = (rgb >> 16) & 255U;
-		pixel = (unsigned short)((red >> 3) |
-            ((green >> 3) << 5) | ((blue >> 3) << 10));
-		memcpy(destination + ((size_t)x * sizeof(pixel)), &pixel,
-		       sizeof(pixel));
+        FB_DAMAGE_RECT r = damage->rect[i];
+        if (r.bottom > height) r.bottom = height;
+        for (y = r.top; y < r.bottom; ++y)
+        {
+            FB_DAMAGE_ROW span;
+            const unsigned char *source;
+            unsigned char *destination;
+            int count;
+
+            if (fb_gfx->dirty && !fb_gfx->dirty[y])
+                continue;
+            span = fb_hDamageRow(fb_gfx, y, width);
+            if (span.left < r.left) span.left = r.left;
+            if (span.right > r.right) span.right = r.right;
+            count = span.right - span.left;
+            if (count <= 0)
+                continue;
+            source = fb_gfx->framebuffer + (size_t)y * (size_t)fb_gfx->pitch +
+                (size_t)span.left * (size_t)fb_gfx->bpp;
+            for (copy = 0; copy < repeat; ++copy)
+            {
+                destination = base + (size_t)(y * repeat + copy) * (size_t)pitch +
+                    (size_t)span.left * bytes;
+                if (depth == 32)
+                    riscos_convert_line_32(destination, source, count,
+                        fb_gfx->depth, fb_gfx->device_palette);
+                else if (depth == 16)
+                    riscos_convert_line_16(destination, source, count,
+                        fb_gfx->depth, fb_gfx->device_palette);
+                else
+                    fb_riscosGfxWindowConvertIndexed(destination, source, count);
+            }
+        }
     }
 }
 
@@ -522,9 +517,7 @@ void fb_riscosGfxDisplayExit(void)
 void fb_riscosGfxPresent(void)
 {
     unsigned char *destination;
-    const unsigned char *source;
     _kernel_swi_regs registers;
-    int y;
 
     if (fb_riscos_gfx.windowed)
     {
@@ -544,35 +537,16 @@ void fb_riscosGfxPresent(void)
         enabled native cursor over the newly presented framebuffer.
     */
 
-    (void)riscos_remove_cursors();
-    source = fb_gfx->framebuffer;
-
-    for (y = 0; y < fb_riscos_gfx.viewport_height; ++y)
-    {
-        if (!fb_gfx->dirty[y])
-        {
-            source += fb_gfx->pitch;
-            continue;
-        }
-
-        destination = fb_riscos_gfx.screen +
-            ((fb_riscos_gfx.viewport_y + y) * fb_riscos_gfx.screen_pitch) +
-            (fb_riscos_gfx.viewport_x * (fb_riscos_gfx.screen_depth / 8));
-
-        if (fb_riscos_gfx.screen_depth == 32)
-        {
-            riscos_convert_line_32(destination, source,
-                fb_riscos_gfx.viewport_width);
-        }
-        else
-        {
-            riscos_convert_line_16(destination, source,
-                fb_riscos_gfx.viewport_width);
-        }
-
-        fb_gfx->dirty[y] = FALSE;
-        source += fb_gfx->pitch;
+    FB_DAMAGE damage;
+    if (!fb_hDamageBegin(fb_gfx, &damage)) {
+        fb_hDamageEnd(fb_gfx, TRUE);
+        return;
     }
+    (void)riscos_remove_cursors();
+    destination = fb_riscos_gfx.screen +
+        (size_t)fb_riscos_gfx.viewport_y * (size_t)fb_riscos_gfx.screen_pitch +
+        (size_t)fb_riscos_gfx.viewport_x * (size_t)(fb_riscos_gfx.screen_depth / 8);
+    fb_riscosGfxCopyDamage(destination, fb_riscos_gfx.screen_pitch, &damage);
 
     /* Modern RISC OS video drivers may map screen memory as cacheable. */
 
@@ -580,6 +554,7 @@ void fb_riscosGfxPresent(void)
     registers.r[0] = FB_RISCOS_SCREENMODE_CACHE_CLEAN;
     (void)_kernel_swi(OS_ScreenMode, &registers, &registers);
     riscos_restore_cursors();
+    fb_hDamageEnd(fb_gfx, TRUE);
 }
 
 void fb_riscosGfxWaitVSync(void)

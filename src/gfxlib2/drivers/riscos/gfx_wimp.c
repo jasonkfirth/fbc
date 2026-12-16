@@ -36,6 +36,7 @@
 */
 
 #include "fb_gfx_riscos.h"
+#include "gfx_pixels.h"
 
 #include <kernel.h>
 #include <limits.h>
@@ -518,46 +519,10 @@ static int riscos_window_create_sprite_translation(void)
     return 0;
 }
 
-static void riscos_window_convert_line_32(unsigned char *destination,
-    const unsigned char *source, int width)
-{
-    int x;
-
-    for (x = 0; x < width; ++x) {
-        unsigned int pixel = fb_riscosGfxSourceRgb(x, source);
-        memcpy(destination + ((size_t)x * sizeof(pixel)), &pixel,
-               sizeof(pixel));
-    }
-}
-
-static void riscos_window_convert_line_16(unsigned char *destination,
-    const unsigned char *source, int width)
-{
-    unsigned short pixel;
-    unsigned int blue;
-    unsigned int green;
-    unsigned int red;
-    unsigned int rgb;
-    int x;
-
-    for (x = 0; x < width; ++x)
-    {
-        rgb = fb_riscosGfxSourceRgb(x, source);
-        red = rgb & 255U;
-        green = (rgb >> 8) & 255U;
-        blue = (rgb >> 16) & 255U;
-        pixel = (unsigned short)((red >> 3) |
-            ((green >> 3) << 5) | ((blue >> 3) << 10));
-		memcpy(destination + ((size_t)x * sizeof(pixel)), &pixel,
-		       sizeof(pixel));
-    }
-}
-
-static unsigned char riscos_window_colour_number(unsigned int rgb)
+static void riscos_window_cache_colour(unsigned int cache_index)
 {
     _kernel_swi_regs registers;
     unsigned int blue;
-    unsigned int cache_index;
     unsigned int green;
     unsigned int red;
 
@@ -566,14 +531,6 @@ static unsigned char riscos_window_colour_number(unsigned int rgb)
         ColourTrans owns its palette policy, so convert the 12-bit RGB cache
         keys through it rather than assuming a particular desktop palette.
     */
-
-    red = rgb & 255U;
-    green = (rgb >> 8) & 255U;
-    blue = (rgb >> 16) & 255U;
-    cache_index = (red >> 4) | ((green >> 4) << 4) | ((blue >> 4) << 8);
-
-    if (fb_riscos_gfx.window_colour_cache_valid[cache_index])
-        return fb_riscos_gfx.window_colour_cache[cache_index];
 
     red = (cache_index & 15U) * 17U;
     green = ((cache_index >> 4) & 15U) * 17U;
@@ -593,69 +550,44 @@ static unsigned char riscos_window_colour_number(unsigned int rgb)
     }
 
     fb_riscos_gfx.window_colour_cache_valid[cache_index] = 1;
-    return fb_riscos_gfx.window_colour_cache[cache_index];
 }
 
-static void riscos_window_convert_line_8(unsigned char *destination,
+static inline unsigned char riscos_window_index(unsigned int key)
+{
+    /* Only cache misses need the ColourTrans SWI and its register block. */
+    if (!fb_riscos_gfx.window_colour_cache_valid[key])
+        riscos_window_cache_colour(key);
+    return fb_riscos_gfx.window_colour_cache[key];
+}
+
+void fb_riscosGfxWindowConvertIndexed(unsigned char *destination,
     const unsigned char *source, int width)
 {
-    unsigned int rgb;
     int x;
 
-    for (x = 0; x < width; ++x)
+    if (fb_gfx->depth <= 8)
     {
-        rgb = fb_riscosGfxSourceRgb(x, source);
-        destination[x] = riscos_window_colour_number(rgb);
+        const unsigned int *palette = fb_gfx->device_palette;
+        for (x = 0; x < width; ++x)
+            destination[x] = riscos_window_index(riscos_colour_key(palette[source[x]]));
     }
-}
-
-static void riscos_window_copy_dirty_lines(void)
-{
-    unsigned char *destination;
-    const unsigned char *source;
-    int y;
-
-    if (fb_gfx == NULL || fb_gfx->framebuffer == NULL ||
-        fb_riscos_gfx.sprite_pixels == NULL)
+    else if (fb_gfx->depth == 16)
     {
-        return;
+        const RISCOS_HALF *pixels = (const RISCOS_HALF *)source;
+        for (x = 0; x < width; ++x)
+            destination[x] = riscos_window_index(riscos_key565(pixels[x]));
     }
-
-    source = fb_gfx->framebuffer;
-    for (y = 0; y < fb_riscos_gfx.viewport_height; ++y)
+    else if (((uintptr_t)source & 3U) == 0)
     {
-        if (fb_gfx->dirty != NULL && !fb_gfx->dirty[y])
-        {
-            source += fb_gfx->pitch;
-            continue;
-        }
-
-        /*
-            OS_SpriteOp presents the first stored row at the top of the
-            sprite.  Keeping the gfxlib2 top-to-bottom order here is also
-            what preserves text and game artwork without vertical reversal.
-        */
-        destination = fb_riscos_gfx.sprite_pixels +
-            (y * fb_riscos_gfx.sprite_pitch);
-        if (fb_riscos_gfx.screen_depth == 32)
-        {
-            riscos_window_convert_line_32(destination, source,
-                fb_riscos_gfx.viewport_width);
-        }
-        else if (fb_riscos_gfx.screen_depth == 16)
-        {
-            riscos_window_convert_line_16(destination, source,
-                fb_riscos_gfx.viewport_width);
-        }
-        else
-        {
-            riscos_window_convert_line_8(destination, source,
-                fb_riscos_gfx.viewport_width);
-        }
-
-        if (fb_gfx->dirty != NULL)
-            fb_gfx->dirty[y] = FALSE;
-        source += fb_gfx->pitch;
+        const RISCOS_ALIGNED_WORD *pixels = __builtin_assume_aligned(source, 4);
+        for (x = 0; x < width; ++x)
+            destination[x] = riscos_window_index(riscos_key32(pixels[x]));
+    }
+    else
+    {
+        const RISCOS_WORD *pixels = (const RISCOS_WORD *)source;
+        for (x = 0; x < width; ++x)
+            destination[x] = riscos_window_index(riscos_key32(pixels[x]));
     }
 }
 
@@ -1268,18 +1200,31 @@ void fb_riscosGfxWindowPresent(void)
     */
     riscos_window_poll_mouse();
 
-    riscos_window_copy_dirty_lines();
-
-    memset(&block, 0, sizeof(block));
-    block.words[0] = fb_riscos_gfx.wimp_window_handle;
-    block.words[1] = 0;
-    block.words[2] = -(fb_riscos_gfx.viewport_height <<
-        fb_riscos_gfx.y_eigen);
-    block.words[3] = fb_riscos_gfx.viewport_width <<
-        fb_riscos_gfx.x_eigen;
-    block.words[4] = 0;
-    (void)riscos_window_redraw(Wimp_UpdateWindow, &block,
-        "Wimp_UpdateWindow");
+    FB_DAMAGE damage;
+    if (!fb_gfx || !fb_gfx->framebuffer || !fb_riscos_gfx.sprite_pixels)
+        return;
+    if (fb_hDamageBegin(fb_gfx, &damage)) {
+        int i;
+        fb_riscosGfxCopyDamage(fb_riscos_gfx.sprite_pixels,
+            fb_riscos_gfx.sprite_pitch, &damage);
+        for (i = 0; i < damage.count; ++i) {
+            FB_DAMAGE_RECT r = damage.rect[i];
+            r.top *= fb_gfx->scanline_size;
+            r.bottom *= fb_gfx->scanline_size;
+            /* Wimp work coordinates grow upwards from the top edge. */
+            memset(&block, 0, sizeof(block));
+            block.words[0] = fb_riscos_gfx.wimp_window_handle;
+            block.words[1] = r.left << fb_riscos_gfx.x_eigen;
+            block.words[2] = -(r.bottom << fb_riscos_gfx.y_eigen);
+            block.words[3] = r.right << fb_riscos_gfx.x_eigen;
+            block.words[4] = -(r.top << fb_riscos_gfx.y_eigen);
+            if (riscos_window_redraw(Wimp_UpdateWindow, &block, "Wimp_UpdateWindow") != 0) {
+                fb_hDamageEnd(fb_gfx, FALSE);
+                return;
+            }
+        }
+    }
+    fb_hDamageEnd(fb_gfx, TRUE);
 }
 
 void fb_riscosGfxWindowPollEvents(void)

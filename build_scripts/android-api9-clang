@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Project: FreeBASIC Android cross compiler
+# File: android-api9-clang
+# Purpose: Compile and link ARMv7 against the Gingerbread ABI.
+# Responsibilities: Select r15c unified headers and API 9 link stubs.
+# APK packaging and runtime selection belong to fbc-android.
+set -eu
+
+# Modern Clang still emits ARMv7 instructions. Its bundled sysroot starts
+# at API 21, so both header searches and the linker must use the older NDK.
+legacy=${ANDROID_NDK_R15C:?Set ANDROID_NDK_R15C to the extracted r15c directory}
+include="$legacy/sysroot/usr/include"
+platform="$legacy/platforms/android-9/arch-arm"
+if [[ ! -f "$include/android/native_activity.h" || ! -f "$platform/usr/lib/libandroid.so" ]]; then
+	echo "Missing r15c ARM platform or unified headers under $legacy" >&2
+	exit 1
+fi
+
+# FreeBASIC integer arithmetic wraps, including signed products.
+# ARMv7 does not imply NEON. The makefiles can override the FPU flag for
+# individual optimized objects, which are gated by the runtime CPU probe.
+exec "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" \
+	--target=armv7a-linux-androideabi9 --sysroot="$platform" \
+	-isystem "$include/arm-linux-androideabi" -isystem "$include" \
+	-mfpu=vfpv3-d16 -mfloat-abi=softfp -fwrapv -DANDROID "$@"
+
+# end of android-api9-clang

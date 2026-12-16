@@ -112,7 +112,9 @@ void fb_riscosGfxReadScreenInfo(ssize_t *width, ssize_t *height,
     ssize_t *depth, ssize_t *refresh);
 
 int fb_riscosGfxReadVduVariables(void);
-unsigned int fb_riscosGfxSourceRgb(int x, const unsigned char *source);
+void fb_riscosGfxCopyDamage(unsigned char *base, int pitch, const FB_DAMAGE *damage);
+void fb_riscosGfxWindowConvertIndexed(unsigned char *destination,
+    const unsigned char *source, int width);
 unsigned int fb_riscosGfxReadSourcePixel(int x, int y);
 
 int fb_riscosGfxWindowInit(const char *title, int width, int height,

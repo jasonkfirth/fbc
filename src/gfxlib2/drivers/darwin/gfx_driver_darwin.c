@@ -1,3 +1,8 @@
+/* FreeBASIC gfxlib2: gfx_driver_darwin.c
+ * Manage Cocoa windows and invalidate changed framebuffer regions.
+ * Clipping and primitive rasterization belong to the drawing routines.
+ */
+
 #include "../../fb_gfx.h"
 #include "fb_gfx_darwin.h"
 #ifndef DISABLE_OPENGL
@@ -1025,8 +1030,9 @@ static void fb_hDarwinDrawCurrentFramebuffer(CGContextRef ctx, CGRect bounds)
 		return;
 
 	fb_hDarwinRefreshLayout();
-	if (fb_darwin.lock_count <= 0)
-		fb_hDarwinBlitDisplayBuffer();
+	/* Expose events can cover just part of a pending application draw.
+	 * Repaint the retained image here. Only the update path consumes
+	 * application dirty markers and schedules their full invalidation. */
 
 	if (!fb_darwin.display_buffer || fb_darwin.display_pitch <= 0)
 		return;
@@ -1485,8 +1491,25 @@ void fb_hDarwinUpdate(void)
 	}
 #endif
 
-	fb_hDarwinBlitDisplayBuffer();
-	fb_msg_void_bool((id)fb_darwin.view, "setNeedsDisplay:", YES);
+	FB_DAMAGE damage;
+	if (fb_gfx && fb_darwin.display_buffer && fb_darwin.blitter) {
+		if (fb_hDamageBegin(fb_gfx, &damage)) {
+			fb_hDarwinBlitDisplayBuffer();
+			/* The flipped NSView uses a top-left origin. AppKit merges
+			 * requests and clips drawRect: to the invalidated pixels. */
+			CGFloat sx = (CGFloat)fb_darwin.draw_width / fb_gfx->w;
+			CGFloat sy = (CGFloat)fb_darwin.draw_height / fb_gfx->h;
+			for (int i = 0; i < damage.count; ++i) {
+				FB_DAMAGE_RECT r = damage.rect[i];
+				CGRect region = CGRectMake(fb_darwin.draw_offset_x + r.left * sx,
+					fb_darwin.draw_offset_y + r.top * sy,
+					(r.right - r.left) * sx, (r.bottom - r.top) * sy);
+				((void (*)(id, SEL, CGRect))objc_msgSend)((id)fb_darwin.view,
+					fb_sel("setNeedsDisplayInRect:"), region);
+			}
+		}
+		fb_hDamageEnd(fb_gfx, TRUE);
+	}
 	fb_hDarwinPumpEvents();
 }
 
@@ -1808,3 +1831,5 @@ ssize_t fb_hGetDisplayHandle(void)
 }
 
 #endif
+
+/* end of gfx_driver_darwin.c */

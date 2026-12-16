@@ -179,6 +179,7 @@ static void release_gfx_mem(void)
 			free(fb_gfx->palette);
 		if (fb_gfx->color_association)
 			free(fb_gfx->color_association);
+		fb_hDamageFree(fb_gfx);
 		if (fb_gfx->dirty)
 			free(fb_gfx->dirty);
 		if (fb_gfx->key)
@@ -465,6 +466,7 @@ int fb_hApplyPendingResize(void)
 		fb_gfx->dirty = new_dirty;
 		fb_gfx->w = width;
 		fb_gfx->h = height;
+		fb_hDamageInit(fb_gfx);
 		fb_gfx->pitch = pitch;
 		fb_gfx->text_w = text_width;
 		fb_gfx->text_h = text_height;
@@ -709,6 +711,7 @@ static int set_mode
          gfx driver which is not aware of the scanline size */
 		fb_gfx->dirty = (char *)calloc((size_t)fb_gfx->h,
 			(size_t)fb_gfx->scanline_size);
+		fb_hDamageInit(fb_gfx);
         fb_gfx->device_palette = (unsigned int *)calloc(1, sizeof(unsigned int) * 256);
         fb_gfx->palette = (unsigned int *)calloc(1, sizeof(unsigned int) * 256);
         fb_gfx->color_association = (unsigned char *)malloc(16);

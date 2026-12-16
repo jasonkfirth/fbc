@@ -144,6 +144,9 @@ static void opengl_window_update(void)
 
 	static int bind=FALSE;
 
+	if (!fb_hDamagePending(fb_gfx))
+		return;
+
 	if (!bind){
 		__fb_glX.MakeCurrent(fb_x11.display, fb_x11.window, context);
 		bind=TRUE;

@@ -10,6 +10,7 @@
 
 #include "../../fb_gfx.h"
 #include "fb_gfx_x11.h"
+#include "gfx_x11_scale.h"
 #include <limits.h>
 #include <string.h>
 #include <sys/shm.h>
@@ -386,32 +387,34 @@ static int ensure_scaled_image(void)
 	return 0;
 }
 
-static void scale_image_region(int y, int h)
+static int scale_image_region(int left, int right, int y, int h)
 {
-	unsigned char *src_line, *dst_line, *src_pixel, *dst_pixel;
-	int bytes_per_pixel, x, sx, sy;
+	int scale = fb_x11.scale;
+	size_t bytes = (size_t)image->bits_per_pixel / 8;
+	size_t pitch;
+	int row;
 
-	if (!scaled_image)
-		return;
+	if (!scaled_image || scale < 2 || !bytes ||
+	    image->bits_per_pixel != scaled_image->bits_per_pixel ||
+	    left < 0 || right <= left || right > image->width ||
+	    y < 0 || h <= 0 || h > image->height || y > image->height - h ||
+	    right > scaled_image->width / scale || y + h > scaled_image->height / scale ||
+	    image->bytes_per_line <= 0 || scaled_image->bytes_per_line <= 0)
+		return FALSE;
 
-	bytes_per_pixel = image->bits_per_pixel >> 3;
-	if (bytes_per_pixel <= 0)
-		return;
+	pitch = (size_t)scaled_image->bytes_per_line;
+	if ((size_t)right > (size_t)image->bytes_per_line / bytes ||
+	    (size_t)right > pitch / bytes / (size_t)scale)
+		return FALSE;
 
-	for (; h; h--, y++) {
-		src_line = (unsigned char *)image->data + (y * image->bytes_per_line);
-		for (sy = 0; sy < fb_x11.scale; sy++) {
-			dst_line = (unsigned char *)scaled_image->data +
-			           (((y * fb_x11.scale) + sy) * scaled_image->bytes_per_line);
-			for (x = 0; x < fb_x11.w; x++) {
-				src_pixel = src_line + (x * bytes_per_pixel);
-				for (sx = 0; sx < fb_x11.scale; sx++) {
-					dst_pixel = dst_line + (((x * fb_x11.scale) + sx) * bytes_per_pixel);
-					fb_hMemCpy(dst_pixel, src_pixel, (size_t)bytes_per_pixel);
-				}
-			}
-		}
+	for (row = y; row < y + h; ++row) {
+		const unsigned char *src = (unsigned char *)image->data +
+			(size_t)row * (size_t)image->bytes_per_line + (size_t)left * bytes;
+		unsigned char *dst = (unsigned char *)scaled_image->data +
+			((size_t)row * pitch + (size_t)left * bytes) * (size_t)scale;
+		fb_hX11ScaleRow(dst, pitch, src, (size_t)(right - left), bytes, scale);
 	}
+	return TRUE;
 }
 
 void fb_hX11WaitUnmapped(Window w)
@@ -457,61 +460,74 @@ static void x11_exit(void)
 
 static void x11_update(void)
 {
-	int i, y, h;
-	int any_dirty = FALSE;
+	FB_DAMAGE damage;
+	int repeat = fb_gfx->scanline_size;
+	int scale = fb_x11.scale > 1 ? fb_x11.scale : 1;
 
 	fb_hX11RefreshLayout(fb_x11.view_w, fb_x11.view_h);
-	/* The window thread still services input on idle frames. Avoid converting
-	 * the whole framebuffer when there are no changed rows to present. */
-	for (i = 0; i < fb_x11.h; i++) {
-		if (fb_gfx->dirty[i]) {
-			any_dirty = TRUE;
-			break;
-		}
-	}
-	if (!any_dirty)
+	if (!fb_hDamageBegin(fb_gfx, &damage)) {
+		fb_hDamageEnd(fb_gfx, TRUE);
 		return;
+	}
+	if (scale > 1 && ensure_scaled_image()) {
+		fb_hDamageEnd(fb_gfx, FALSE);
+		return;
+	}
+	/* A byte-swapped destination must receive fresh native-order rows
+	 * before swapping. The X server still needs only the changed spans. */
+	if (needs_byte_swap) {
+		for (int i = 0; i < fb_gfx->h; ++i)
+			if (fb_gfx->dirty[i]) fb_gfx->dirty[i] = TRUE;
+	}
 	blitter((unsigned char *)image->data, image->bytes_per_line);
-	for (i = 0; i < fb_x11.h; i++) {
-		if (fb_gfx->dirty[i]) {
-			for (y = i, h = 0; (i < fb_x11.h) && fb_gfx->dirty[i]; h++, i++)
-				;
-			byte_swap_image_region(y, h);
+	/* Byte swapping is destructive. Only swap freshly converted rows,
+	 * even when the transfer rectangle bridges a clean gap. */
+	if (needs_byte_swap || shape_image) {
+		for (int row = 0; row < fb_gfx->h; ++row) {
+			if (!fb_gfx->dirty[row])
+				continue;
+			byte_swap_image_region(row * repeat, repeat);
 			if (shape_image) {
-				update_mask((unsigned char *)fb_gfx->framebuffer + (y * fb_gfx->pitch),
-							(unsigned char *)shape_image->data + (y * shape_image->bytes_per_line), fb_x11.w, h);
-				XPutImage(fb_x11.display, shape_pixmap, shape_gc, shape_image,
-					0, y, 0, y, fb_hX11Dimension(fb_x11.w),
-					fb_hX11Dimension(h));
-				XShapeCombineMask(fb_x11.display, fb_x11.window, ShapeBounding, 0, 0, shape_pixmap, ShapeSet);
-			}
-			if (fb_x11.scale > 1) {
-				if (!ensure_scaled_image()) {
-					scale_image_region(y, h);
-					XPutImage(fb_x11.display, fb_x11.window, fb_x11.gc, scaled_image,
-					          0, y * fb_x11.scale,
-					          fb_x11.draw_offset_x,
-						  fb_x11.draw_offset_y + (y * fb_x11.scale),
-						  fb_hX11Dimension(fb_x11.draw_w),
-						  fb_hX11ScaledDimension(h, fb_x11.scale));
-				}
-			}
-			else {
-				if (is_shm)
-					XShmPutImage(fb_x11.display, fb_x11.window, fb_x11.gc, image, 0, y,
-				             fb_x11.draw_offset_x, y + fb_x11.draw_offset_y,
-				             fb_hX11Dimension(fb_x11.w),
-				             fb_hX11Dimension(h), False);
-				else
-					XPutImage(fb_x11.display, fb_x11.window, fb_x11.gc, image, 0, y,
-					          fb_x11.draw_offset_x, y + fb_x11.draw_offset_y,
-					          fb_hX11Dimension(fb_x11.w),
-					          fb_hX11Dimension(h));
+				for (int k = 0; k < repeat; ++k)
+					update_mask(fb_gfx->framebuffer + (size_t)row * (size_t)fb_gfx->pitch,
+						(unsigned char *)shape_image->data +
+						(size_t)(row * repeat + k) * (size_t)shape_image->bytes_per_line,
+						fb_x11.w, 1);
 			}
 		}
 	}
-	if (fb_x11.h > 0)
-		fb_hMemSet(fb_gfx->dirty, FALSE, (size_t)fb_x11.h);
+	for (int i = 0; i < damage.count; ++i) {
+		FB_DAMAGE_RECT r = damage.rect[i];
+		int top = r.top * repeat;
+		int rows = (r.bottom - r.top) * repeat;
+		int x = r.left * scale;
+		int y = top * scale;
+		unsigned w = fb_hX11ScaledDimension(r.right - r.left, scale);
+		unsigned h = fb_hX11ScaledDimension(rows, scale);
+
+		if (shape_image)
+			XPutImage(fb_x11.display, shape_pixmap, shape_gc, shape_image,
+				r.left, top, r.left, top, fb_hX11Dimension(r.right - r.left),
+				fb_hX11Dimension(rows));
+		if (scale > 1 && !scale_image_region(r.left, r.right, top, rows)) {
+			fb_hDamageEnd(fb_gfx, FALSE);
+			return;
+		}
+		if (is_shm && scale == 1) {
+			if (!XShmPutImage(fb_x11.display, fb_x11.window, fb_x11.gc,
+				image, x, y, fb_x11.draw_offset_x + x, fb_x11.draw_offset_y + y, w, h, False)) {
+				fb_hDamageEnd(fb_gfx, FALSE);
+				return;
+			}
+		} else {
+			XPutImage(fb_x11.display, fb_x11.window, fb_x11.gc,
+				scale > 1 ? scaled_image : image, x, y,
+				fb_x11.draw_offset_x + x, fb_x11.draw_offset_y + y, w, h);
+		}
+	}
+	if (shape_image)
+		XShapeCombineMask(fb_x11.display, fb_x11.window, ShapeBounding, 0, 0, shape_pixmap, ShapeSet);
+	fb_hDamageEnd(fb_gfx, TRUE);
 }
 
 static int driver_init(char *title, int w, int h, int depth_arg, int refresh_rate, int flags)

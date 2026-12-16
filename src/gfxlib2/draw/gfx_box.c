@@ -117,7 +117,7 @@ void fb_hGfxBox(int x1, int y1, int x2, int y2, unsigned int color, int full, un
 		}
 	}
 
-	SET_DIRTY(context, clipped_y1, clipped_height);
+	SET_DIRTY_RECT(context, clipped_x1, clipped_y1, clipped_width, clipped_height);
 
 	DRIVER_UNLOCK();
 }

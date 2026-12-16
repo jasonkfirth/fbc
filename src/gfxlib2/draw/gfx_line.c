@@ -41,6 +41,11 @@ void fb_GfxDrawLine(FB_GFXCTX *context, int x1, int y1, int x2, int y2, unsigned
 	else if ((y1 > ymax) && (y2 > ymax))
 		return;
 
+	/* Keep the clipped horizontal extent before the rasterizer advances
+	 * its endpoints past the last pixel. */
+	int left = MAX(xmin, MIN(x1, x2));
+	int right = MIN(xmax, MAX(x1, x2));
+
 	/* store dy/dx before line is clipped */
 	dx = x2 - x1;
 	dy = y2 - y1;
@@ -206,7 +211,7 @@ void fb_GfxDrawLine(FB_GFXCTX *context, int x1, int y1, int x2, int y2, unsigned
 	}
 	if (y1 > y2)
 		SWAP(y1, y2);
-	SET_DIRTY(context, y1, (size_t)y2 - (size_t)y1 + 1u);
+	SET_DIRTY_RECT(context, left, y1, right - left + 1, y2 - y1 + 1);
 	done:
 	DRIVER_UNLOCK();
 }

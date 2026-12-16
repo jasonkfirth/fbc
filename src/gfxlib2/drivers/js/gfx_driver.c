@@ -46,25 +46,67 @@ static int js_has_browser_window(void)
 	}, 0);
 }
 
-static void driver_blit()
+/* Emscripten's SDL 1 surface unlock copies the whole canvas. For a
+ * retained 2D canvas, put only the changed RGBA pixels. No JS view of
+ * the Wasm heap is kept across memory growth or across frames. */
+static int js_present_rect(const FB_DAMAGE_RECT *r)
 {
-	int copied = FALSE;
+	return EM_ASM_INT({
+		var canvas = Module['canvas'];
+		if (!canvas || canvas.width !== $6 || canvas.height !== $7)
+			return 0;
+		var ctx = canvas.getContext('2d');
+		if (!ctx) return 0;
+		try {
+			var image = ctx.createImageData($4, $5);
+			var dst = image.data;
+			var pos = 0;
+			for (var y = 0; y < $5; ++y) {
+				var src = ($0 + ($3 + y) * $1 + $2 * 4) >>> 0;
+				for (var x = 0; x < $4; ++x, src += 4) {
+					dst[pos++] = HEAPU8[src + 2];
+					dst[pos++] = HEAPU8[src + 1];
+					dst[pos++] = HEAPU8[src];
+					dst[pos++] = 255;
+				}
+			}
+			ctx.putImageData(image, $2, $3);
+			return 1;
+		} catch (error) {
+			return 0;
+		}
+	}, fb_gfx->framebuffer, fb_gfx->pitch, r->left, r->top,
+	   r->right - r->left, r->bottom - r->top, fb_gfx->w, fb_gfx->h);
+}
 
-	if( !driver_has_dirty_lines() )
+static void driver_blit(void)
+{
+	FB_DAMAGE damage;
+	if (!driver_has_dirty_lines())
 		return;
-
-    if(SDL_LockSurface(__fb_js_ctx.canvas) == 0)
-    {
-        __fb_js_ctx.blit(__fb_js_ctx.canvas->pixels, __fb_js_ctx.canvas->pitch);
-
-        SDL_UnlockSurface(__fb_js_ctx.canvas);
-		copied = TRUE;
-    }
-
-	SDL_Flip(__fb_js_ctx.canvas);
-	if( copied )
-		fb_hMemSet(fb_gfx->dirty, FALSE, fb_gfx->h);
-
+	if (!fb_hDamageBegin(fb_gfx, &damage)) {
+		fb_hDamageEnd(fb_gfx, TRUE);
+		return;
+	}
+	if (fb_gfx->depth == 32 && fb_gfx->scanline_size == 1) {
+		int i;
+		for (i = 0; i < damage.count; ++i)
+			if (!js_present_rect(&damage.rect[i]))
+				break;
+		if (i == damage.count) {
+			fb_hDamageEnd(fb_gfx, TRUE);
+			return;
+		}
+		/* The SDL staging surface may predate the last partial upload. */
+		memset(fb_gfx->dirty, TRUE, (size_t)fb_gfx->h);
+	}
+	if (SDL_LockSurface(__fb_js_ctx.canvas) != 0) {
+		fb_hDamageEnd(fb_gfx, FALSE);
+		return;
+	}
+	__fb_js_ctx.blit(__fb_js_ctx.canvas->pixels, __fb_js_ctx.canvas->pitch);
+	SDL_UnlockSurface(__fb_js_ctx.canvas);
+	fb_hDamageEnd(fb_gfx, SDL_Flip(__fb_js_ctx.canvas) == 0);
 }
 
 static void driver_update(void *unused)

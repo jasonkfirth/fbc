@@ -543,7 +543,7 @@ static void driver_lock(void)
 
 static void driver_unlock(void)
 {
-    if (!nuttx_active || (fb_gfx == NULL)) {
+    if (!nuttx_active || !fb_gfx || !fb_hDamagePending(fb_gfx)) {
         fb_nuttx_dvi_framebuffer_unlock();
         return;
     }

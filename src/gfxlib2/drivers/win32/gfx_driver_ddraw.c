@@ -113,6 +113,9 @@ static void restore_surfaces(void)
 
 	result = IDirectDrawSurface_IsLost(lpDDS);
 	while (result == DDERR_SURFACELOST) {
+		/* Restored video memory has no retained pixels. */
+		if (fb_gfx && fb_gfx->dirty)
+			memset(fb_gfx->dirty, TRUE, (size_t)fb_gfx->h);
 		if (lpDDS_back != lpDDS)
 			IDirectDrawSurface_Restore(lpDDS_back);
 		result = IDirectDrawSurface_Restore(lpDDS);
@@ -484,18 +487,40 @@ static DWORD WINAPI directx_thread( LPVOID param )
 				IDirectDrawPalette_SetEntries(lpDDP, 0, 0, 256, fb_win32.palette);
 				fb_win32.is_palette_changed = FALSE;
 			}
-			desc.dwSize = sizeof(desc);
-			do {
-				restore_surfaces();
-				result = IDirectDrawSurface_Lock(lpDDS_back, NULL, &desc, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL);
-			} while (result == DDERR_SURFACELOST);
-			if (result == DD_OK) {
-				fb_win32.blitter((unsigned char *)desc.lpSurface + display_offset * desc.lPitch, desc.lPitch);
-				IDirectDrawSurface_Unlock(lpDDS_back, desc.lpSurface);
-				fb_hMemSet(fb_gfx->dirty, FALSE, (size_t)fb_win32.h);
-			}
-
-			directx_paint();
+			restore_surfaces();
+			FB_DAMAGE damage;
+			if (fb_hDamageBegin(fb_gfx, &damage)) {
+				desc.dwSize = sizeof(desc);
+				result = IDirectDrawSurface_Lock(lpDDS_back, NULL, &desc,
+					DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL);
+				if (result == DD_OK) {
+					fb_win32.blitter((unsigned char *)desc.lpSurface +
+					                 display_offset * desc.lPitch, desc.lPitch);
+					result = IDirectDrawSurface_Unlock(lpDDS_back, desc.lpSurface);
+				}
+				if (result == DD_OK && !(fb_win32.flags & DRIVER_FULLSCREEN)) {
+					POINT origin = { 0, 0 };
+					RECT client;
+					if (!ClientToScreen(fb_win32.wnd, &origin) ||
+					    !GetClientRect(fb_win32.wnd, &client) ||
+					    client.right != fb_win32.w || client.bottom != fb_win32.h) {
+						directx_paint();
+					} else {
+						for (int n = 0; n < damage.count; ++n) {
+							FB_DAMAGE_RECT r = damage.rect[n];
+							RECT src, dst;
+							SetRect(&src, r.left, r.top * fb_gfx->scanline_size,
+							        r.right, r.bottom * fb_gfx->scanline_size);
+							dst = src;
+							OffsetRect(&dst, origin.x, origin.y);
+							result = IDirectDrawSurface_Blt(lpDDS, &dst, lpDDS_back, &src, DDBLT_WAIT, NULL);
+							if (result != DD_OK) break;
+						}
+					}
+				}
+				fb_hDamageEnd(fb_gfx, result == DD_OK);
+			} else
+				fb_hDamageEnd(fb_gfx, TRUE);
 		}
 
         if( fb_win32.is_active ) {

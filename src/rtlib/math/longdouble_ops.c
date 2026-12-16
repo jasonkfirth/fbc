@@ -375,7 +375,13 @@ void fb_LongDoubleFromString(void *destination, const char *text,
 	if ((consumed == 0) || (text[consumed] != '\0')) abort();
 #else
 	char *end;
-#if defined(_WIN32_WCE)
+#if defined(__ANDROID__) && __ANDROID_API__ < 21
+	/* Old bionic has a fixed C numeric locale and no strtold. */
+#if LDBL_MANT_DIG != DBL_MANT_DIG || LDBL_MAX_EXP != DBL_MAX_EXP
+#error Legacy Android requires double precision long double
+#endif
+	value = (long double)strtod(text, &end);
+#elif defined(_WIN32_WCE)
 	/* CE's minimal CRT has no locale header or locale objects. Its numeric
 	 * conversion uses the C format, and ARM CE has no wider long double. */
 #if LDBL_MANT_DIG != DBL_MANT_DIG || LDBL_MAX_EXP != DBL_MAX_EXP

@@ -144,8 +144,8 @@ static __inline__ void fb_UTF32ToLE( unsigned char *dst, UTF_32 c )
 #	define FB_WCHAR wchar_t
 #	define FB_WCHAR_LITERAL(c) L ## c
 #	define FB_WEOF ((FB_WCHAR)WEOF)
-#	if defined HOST_SOLARIS
-	static __inline__ int fb_solaris_swprintf( FB_WCHAR *buffer, size_t chars, const FB_WCHAR *format, ... )
+#	if defined(HOST_SOLARIS) || (defined(HOST_ANDROID) && __ANDROID_API__ < 21)
+	static __inline__ int fb_numeric_swprintf( FB_WCHAR *buffer, size_t chars, const FB_WCHAR *format, ... )
 	{
 		char fmt[64];
 		char *tmp;
@@ -159,7 +159,7 @@ static __inline__ void fb_UTF32ToLE( unsigned char *dst, UTF_32 c )
 		buffer[0] = FB_WCHAR_LITERAL('\0');
 
 		/*
-		   Solaris keeps the old two-argument swprintf() ABI. These runtime
+		   Solaris has a two-argument ABI and Gingerbread returns -1. These runtime
 		   call sites only use ASCII numeric formats, so format through
 		   vsnprintf() and widen the ASCII result ourselves.
 		*/
@@ -197,21 +197,24 @@ static __inline__ void fb_UTF32ToLE( unsigned char *dst, UTF_32 c )
 		free( tmp );
 		return result;
 	}
-#		define swprintf fb_solaris_swprintf
+#		define swprintf fb_numeric_swprintf
 #	endif
 #endif
 
 #ifdef HOST_ANDROID
 #ifndef DISABLE_WCHAR
-/* If you want to target Android 5.0+ (or 2.3+ and don't care that half the wstring functions are
-   broken you can use this*/
-
-/* Note: old NDKs defined wchar_t as 8 bit in APIs before 9 (Android 2.3), and 32 bit in API 9 and later,
-  but now NDKs define it as 32 bit everywhere. https://code.google.com/p/android/issues/detail?id=57267*/
-#ifndef wcstoull
-	/* Not added until Android 5.0 */
-#	define wcstoull wcstoul
-#endif
+/* API 9 widened wchar_t to 32 bits, but several old bionic conversions
+   still interpret the buffer as bytes. Keep the workarounds inside rtlib. */
+#if __ANDROID_API__ < 21
+size_t fb_AndroidWideToBytes( char *, const FB_WCHAR *, size_t );
+double fb_AndroidWideToDouble( const FB_WCHAR *, FB_WCHAR ** );
+unsigned long fb_AndroidWideToULong( const FB_WCHAR *, FB_WCHAR **, int );
+unsigned long long fb_AndroidWideToULLong( const FB_WCHAR *, FB_WCHAR **, int );
+#	define wcstombs fb_AndroidWideToBytes
+#	define wcstod fb_AndroidWideToDouble
+#	define wcstoul fb_AndroidWideToULong
+#	define wcstoull fb_AndroidWideToULLong
+#else
 /* Early NDKs (before Android 2.3?) declared mbstowcs and wcstombs in <stdlib.h>, but didn't actually provide an
    implementation in libc; however all Android versions have mbsrtowcs and wcsrtombs. */
 #	define mbstowcs __android_mbstowcs
@@ -228,6 +231,7 @@ static __inline__ void fb_UTF32ToLE( unsigned char *dst, UTF_32 c )
 
 		return wcsrtombs(dst, &src, count, &state);
 	}
+#endif
 #endif
 #endif
 

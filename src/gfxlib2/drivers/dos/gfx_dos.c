@@ -661,6 +661,12 @@ int fb_dos_init(char *title, int w, int h, int depth, int refresh_rate, int flag
 	for (i = 0; i < fb_gfx->num_pages; i++)
 		fb_dos_lock_data(fb_gfx->page[i], fb_dos_page_size);
 	fb_dos_lock_data(fb_gfx->dirty, fb_dos_dirty_size);
+	/* The timer may read spans while paging is unavailable. The handler
+	 * never allocates, compares shadow pages or calls the system clock. */
+	if (fb_gfx->damage) {
+		fb_dos_lock_data(fb_gfx->damage, sizeof(*fb_gfx->damage));
+		fb_dos_lock_data(fb_gfx->damage->rows, (size_t)fb_gfx->h * sizeof(FB_DAMAGE_ROW));
+	}
 	fb_dos_lock_data(fb_gfx->device_palette, sizeof(int) * 256);
 	fb_dos_lock_data(fb_gfx->palette, sizeof(int) * 256);
 	fb_dos_lock_data(fb_color_conv_16to32, sizeof(int) * 512);
@@ -758,6 +764,12 @@ void fb_dos_exit(void)
 	for (i = 0; i < fb_gfx->num_pages; i++)
 		fb_dos_unlock_data(fb_gfx->page[i], fb_dos_page_size);
 	fb_dos_unlock_data(fb_gfx->dirty, fb_dos_dirty_size);
+	/* The timer may read spans while paging is unavailable. The handler
+	 * never allocates, compares shadow pages or calls the system clock. */
+	if (fb_gfx->damage) {
+		fb_dos_unlock_data(fb_gfx->damage, sizeof(*fb_gfx->damage));
+		fb_dos_unlock_data(fb_gfx->damage->rows, (size_t)fb_gfx->h * sizeof(FB_DAMAGE_ROW));
+	}
 	fb_dos_unlock_data(fb_gfx->device_palette, sizeof(int) * 256);
 	fb_dos_unlock_data(fb_gfx->palette, sizeof(int) * 256);
 	fb_dos_unlock_data(fb_color_conv_16to32, sizeof(int) * 512);

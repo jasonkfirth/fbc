@@ -1,5 +1,7 @@
-''
-''
+'' Project: FreeBASIC CRT bindings
+'' File: crt/netinet/in.bi
+'' Select platform socket layouts and C declarations for BASIC clients.
+'' Network operations and connection management belong to the caller.
 '' netinet\in -- header translated with help of SWIG FB wrapper
 ''
 '' NOTICE: This file is part of the FreeBASIC Compiler package and can't
@@ -276,7 +278,7 @@ type group_filter
 end type
 #endif
 
-#if defined(__FB_LINUX__)
+#if defined(__FB_LINUX__) or defined(__FB_ANDROID__)
 #include once "crt/netinet/linux/in.bi"
 #elseif defined(__FB_NUTTX__)
 #include once "crt/netinet/nuttx/in.bi"
@@ -300,6 +302,35 @@ end type
 #error Platform unsupported
 #endif
 
+#ifdef __FB_ANDROID__
+'' Gingerbread supplies these conversions through its C headers. There are
+'' no matching symbols to import from libc. BYVAL evaluates an expression
+'' once, including when it reads from a stream or increments an index.
+private function htons( byval value as uint16_t ) as uint16_t
+#ifdef __FB_BIGENDIAN__
+	return value
+#else
+	return cushort( (value shr 8) or (value shl 8) )
+#endif
+end function
+
+private function htonl( byval value as uint32_t ) as uint32_t
+#ifdef __FB_BIGENDIAN__
+	return value
+#else
+	return (value shr 24) or ((value shr 8) and &hff00u) or _
+	       ((value shl 8) and &hff0000u) or (value shl 24)
+#endif
+end function
+
+private function ntohs( byval value as uint16_t ) as uint16_t
+	return htons( value )
+end function
+
+private function ntohl( byval value as uint32_t ) as uint32_t
+	return htonl( value )
+end function
+#else
 extern "C"
 declare function ntohl (byval __netlong as uint32_t) as uint32_t
 declare function ntohs (byval __netshort as uint16_t) as uint16_t
@@ -312,6 +343,7 @@ declare function bindresvport_sa (byval __sockfd as long, byval __sockaddr as so
 declare function bindresvport6 (byval __sockfd as long, byval __sock_in as sockaddr_in6 ptr) as long
 #endif
 end extern
+#endif
 
 type in6_pktinfo
 	ipi6_addr as in6_addr

@@ -8,6 +8,7 @@
 #include "fb_gfx_android.h"
 
 #include <android/api-level.h>
+#include <limits.h>
 #include <android/keycodes.h>
 #include <android/log.h>
 #include <android/native_window_jni.h>
@@ -20,6 +21,8 @@
 #include <string.h>
 #include <time.h>
 
+#include "gfx_android_damage.h"
+#include "gfx_android_pacing.h"
 #include "gfx_android_joystick_devices.inc"
 
 #define FB_ANDROID_LOG_TAG "FreeBASIC"
@@ -122,6 +125,20 @@ typedef struct FB_ANDROID_GFX_STATE
 	BLITTER *blitter;
 	unsigned char *scale_buffer;
 	size_t scale_buffer_size;
+	/* Only the display mutex owner may change the saved image or costs.
+	 * For 32-bit pages scale_buffer holds either the source image or,
+	 * when downsampling, the visible pixels in native window format. */
+	FB_ANDROID_POST_COST post_cost;
+	int image_valid;
+	int image_width, image_height;
+	int image_x, image_y;
+	int image_button_visible, image_button_down, image_keyboard_visible;
+	int image_scale, image_skip;
+	/* Allocated only for separated changes. This image excludes the
+	 * keyboard overlay, which is composited on the native window. */
+	uint32_t *converted;
+	size_t converted_bytes;
+	int converted_valid;
 	int started;
 	int resumed;
 	int focused;
@@ -138,6 +155,10 @@ typedef struct FB_ANDROID_GFX_STATE
 	int keyboard_visible;
 	int pending_keyboard_visible;
 	int display_locked;
+	/* Only an APK with the flush hook can service deferred drawing.
+	 * The display mutex protects both flags and the page being posted. */
+	int looper_present;
+	int post_pending;
 	jobject input_view;
 	char *input_text;
 	int managed_input;
@@ -313,6 +334,8 @@ static void update_render_suspended_locked(void)
 
 static void configure_window_locked(void)
 {
+	fb_android.post_cost = (FB_ANDROID_POST_COST){ 0 };
+	fb_android.image_valid = 0;
 	if (!fb_android.window)
 	{
 		update_window_size_locked();
@@ -321,7 +344,7 @@ static void configure_window_locked(void)
 	}
 
 	/* EGL selects the native visual used by an OpenGL ES window surface. */
-	if (!fb_android.opengl)
+	if (!fb_android.opengl || fb_hAndroidUsesSoftwareGL())
 		ANativeWindow_setBuffersGeometry(fb_android.window, 0, 0, WINDOW_FORMAT_RGBA_8888);
 
 	update_window_size_locked();
@@ -1125,20 +1148,20 @@ static int keyboard_button_rect_locked(int *x0, int *y0, int *x1, int *y1)
 	if (!fb_android.keyboard_button_visible)
 		return 0;
 
+	/* Drawing and touch dispatch share this rectangle in window pixels.
+	 * Keep the button clear of the game's score when the right border
+	 * can fit it. Otherwise retain the familiar corner of the viewport. */
+	const int inset = 8;
+	int right_edge = win_w;
 	if (framebuffer_viewport_locked(win_w, win_h, &scale, &skip, &out_w, &out_h, &off_x, &off_y))
 	{
-		x_left = off_x + out_w - FB_ANDROID_KEYBOARD_BUTTON_W;
-		x_right = off_x + out_w - 8;
-		y_top = 8;
-		y_bottom = y_top + FB_ANDROID_KEYBOARD_BUTTON_H;
+		if (win_w - (off_x + out_w) < FB_ANDROID_KEYBOARD_BUTTON_W)
+			right_edge = off_x + out_w;
 	}
-	else
-	{
-		x_left = win_w - FB_ANDROID_KEYBOARD_BUTTON_W;
-		y_top = 8;
-		x_right = win_w - 8;
-		y_bottom = y_top + FB_ANDROID_KEYBOARD_BUTTON_H;
-	}
+	x_left = right_edge - FB_ANDROID_KEYBOARD_BUTTON_W;
+	x_right = right_edge - inset;
+	y_top = inset;
+	y_bottom = y_top + FB_ANDROID_KEYBOARD_BUTTON_H;
 
 	if (x_left < 0)
 		x_left = 0;
@@ -1252,6 +1275,7 @@ void fb_hAndroidSetKeyboardButtonVisible(int visible)
 		fb_hAndroidConsoleRender();
 }
 
+#if __ANDROID_API__ >= 13
 static float gamepad_clamp_axis(float value)
 {
 	if (value < -1.0f)
@@ -1269,6 +1293,8 @@ static float gamepad_clamp_trigger(float value)
 		return 1.0f;
 	return value;
 }
+
+#endif
 
 static void gamepad_clear_state(FB_ANDROID_GAMEPAD_STATE *pad)
 {
@@ -1413,6 +1439,10 @@ static ssize_t gamepad_key_dpad(int32_t keycode)
 
 void fb_hAndroidGamepadMotion(const AInputEvent *event)
 {
+#if __ANDROID_API__ < 13
+	/* Gingerbread reports keys and touch but has no joystick axis API. */
+	(void)event;
+#else
 	FB_ANDROID_GAMEPAD_STATE *pad;
 	float hat_x;
 	float hat_y;
@@ -1452,6 +1482,7 @@ void fb_hAndroidGamepadMotion(const AInputEvent *event)
 		pad->dpad |= XPAD_DPAD_RIGHT;
 
 	pthread_mutex_unlock(&fb_android.mutex);
+#endif
 }
 
 void fb_hAndroidGamepadKey(const AInputEvent *event)
@@ -1587,6 +1618,7 @@ void fb_hAndroidGfxSetLifecycle(int started, int resumed, int focused)
 	int is_focused;
 
 	pthread_mutex_lock(&fb_android.mutex);
+	fb_android.image_valid = 0;
 	was_focused = can_post_input_locked();
 	fb_android.started = started ? 1 : 0;
 	fb_android.resumed = resumed ? 1 : 0;
@@ -1627,7 +1659,12 @@ int fb_hAndroidInit(char *title, int w, int h, int depth, int refresh_rate, int 
 	if (w <= 0 || h <= 0 || depth <= 0)
 		return 0;
 
+#if __ANDROID_API__ < 21
+	/* Legacy NDKs lack the device API helper. Select the software fallback. */
+	if (require_api26)
+#else
 	if (require_api26 && android_get_device_api_level() < 26)
+#endif
 		return -1;
 
 	pthread_mutex_lock(&fb_android.mutex);
@@ -1676,6 +1713,7 @@ void fb_hAndroidExit(void)
 {
 	pthread_mutex_lock(&fb_android.mutex);
 	fb_android.active = 0;
+	fb_android.post_pending = 0;
 	fb_android.width = 0;
 	fb_android.height = 0;
 	fb_android.depth = 0;
@@ -1684,6 +1722,11 @@ void fb_hAndroidExit(void)
 	free(fb_android.scale_buffer);
 	fb_android.scale_buffer = NULL;
 	fb_android.scale_buffer_size = 0;
+	fb_android.image_valid = 0;
+	free(fb_android.converted);
+	fb_android.converted = NULL;
+	fb_android.converted_bytes = 0;
+	fb_android.converted_valid = 0;
 	update_render_suspended_locked();
 	pthread_mutex_unlock(&fb_android.mutex);
 }
@@ -1711,7 +1754,7 @@ static int android_has_dirty_lines_locked(void)
 	return 0;
 }
 
-void fb_hAndroidUnlock(void)
+static void android_unlock(int drawing)
 {
 	FB_GFXCTX *context;
 	int needs_update = 0;
@@ -1733,12 +1776,32 @@ void fb_hAndroidUnlock(void)
 	context = fb_gfx ? fb_hGetContext() : NULL;
 	if (fb_gfx && fb_gfx->dirty && context &&
 	    (fb_gfx->visible_page == context->work_page))
-		needs_update = android_has_dirty_lines_locked();
+	{
+		if (drawing && fb_android.looper_present && !fb_android.opengl)
+		{
+			/* Once queued, further primitives need neither a scan of the
+			 * dirty lines nor another NativeWindow lock. */
+			if (!fb_android.post_pending)
+				fb_android.post_pending = android_has_dirty_lines_locked();
+		}
+		else
+			needs_update = android_has_dirty_lines_locked();
+	}
 
 	pthread_mutex_unlock(&fb_android.mutex);
 
 	if (needs_update)
 		fb_hAndroidUpdate();
+}
+
+void fb_hAndroidUnlockDrawing(void)
+{
+	android_unlock(TRUE);
+}
+
+void fb_hAndroidUnlock(void)
+{
+	android_unlock(FALSE);
 }
 
 void fb_hAndroidSetPalette(int index, int r, int g, int b)
@@ -1828,6 +1891,14 @@ int *fb_hAndroidFetchModes(int depth, int *size)
 	return modes;
 }
 
+/* ScreenEvent consumers use the same single-byte control codes as Inkey.
+ * In particular Enter must remain CR for text entry inside games. Only
+ * extended keys such as cursor movement have no corresponding byte. */
+static int android_event_ascii(int key)
+{
+	return (key > 0 && key <= 0xff) ? key : 0;
+}
+
 static void android_post_key_to_runtime(int key, int scancode)
 {
 	EVENT e;
@@ -1850,7 +1921,7 @@ static void android_post_key_to_runtime(int key, int scancode)
 	memset(&e, 0, sizeof(e));
 	e.type = EVENT_KEY_PRESS;
 	e.scancode = scancode;
-	e.ascii = (key >= 32 && key < 127) ? key : 0;
+	e.ascii = android_event_ascii(key);
 	fb_hPostEvent(&e);
 
 	e.type = EVENT_KEY_RELEASE;
@@ -2157,7 +2228,7 @@ static void draw_rect(ANativeWindow_Buffer *buffer, int x0, int y0, int x1, int 
 
 	for (y = y0; y < y1; ++y)
 	{
-		uint32_t *row = (uint32_t *)buffer->bits + (y * buffer->stride);
+		uint32_t *row = (uint32_t *)buffer->bits + (size_t)y * (size_t)buffer->stride;
 		for (x = x0; x < x1; ++x)
 			row[x] = color;
 	}
@@ -2199,34 +2270,14 @@ static void clear_framebuffer_dirty_locked(void)
 		fb_hMemSet(fb_gfx->dirty, FALSE, fb_gfx->h);
 }
 
-static void make_pixels_opaque(uint32_t *pixels, int width, int height)
-{
-	size_t count;
-	size_t i;
-
-	if (!pixels || width <= 0 || height <= 0)
-		return;
-
-	if ((size_t)width > SIZE_MAX / (size_t)height)
-		return;
-
-	/*
-		The shared gfxlib blitters produce 32-bit RGB pixels with no
-		alpha channel. Android RGBA_8888 surfaces are composited by the
-		window manager, so an alpha value of zero makes valid legacy
-		palette output disappear.
-	*/
-	count = (size_t)width * (size_t)height;
-	for (i = 0; i < count; i++)
-		pixels[i] |= 0xff000000u;
-}
-
+#ifndef GFXLIB_NEVERSCALE
 static int divide_round_up(int value, int divisor)
 {
-	if (divisor <= 0)
-		return value;
-	return (value + divisor - 1) / divisor;
+	/* Both dimensions are positive. Subtract first to avoid rounding
+	 * a large positive size past INT_MAX. */
+	return 1 + (value - 1) / divisor;
 }
+#endif
 
 static int framebuffer_viewport_locked(int dst_w, int dst_h, int *scale, int *skip,
 	int *out_w, int *out_h, int *off_x, int *off_y)
@@ -2258,8 +2309,7 @@ static int framebuffer_viewport_locked(int dst_w, int dst_h, int *scale, int *sk
 	if (*off_y < 0)
 		*off_y = 0;
 	return 1;
-#endif
-
+#else
 	local_scale = dst_w / src_w;
 	if (dst_h / src_h < local_scale)
 		local_scale = dst_h / src_h;
@@ -2292,6 +2342,7 @@ static int framebuffer_viewport_locked(int dst_w, int dst_h, int *scale, int *sk
 	*off_x = (dst_w - *out_w) / 2;
 	*off_y = (dst_h - *out_h) / 2;
 	return 1;
+#endif
 }
 
 static int clamp_framebuffer_x_locked(int x)
@@ -2482,7 +2533,8 @@ int fb_hAndroidGetTouch(int index, int *x, int *y, int *id)
 	return -1;
 }
 
-static void draw_scaled_framebuffer_locked(ANativeWindow_Buffer *buffer)
+static int draw_scaled_framebuffer_locked(ANativeWindow_Buffer *buffer, const unsigned char *rgba_pixels,
+                                          const ARect *damage, const uint32_t *sampled)
 {
 	int src_w = fb_android.width;
 	int src_h = fb_android.height;
@@ -2494,55 +2546,129 @@ static void draw_scaled_framebuffer_locked(ANativeWindow_Buffer *buffer)
 	int off_x;
 	int off_y;
 	int x, y;
-	size_t bytes;
-	uint32_t *src32;
+	const unsigned char *row;
 
-	if (!buffer || !fb_android.blitter || src_w <= 0 || src_h <= 0 ||
+	if (!buffer || !buffer->bits || buffer->stride < buffer->width ||
+	    (!rgba_pixels && !fb_android.blitter) || src_w <= 0 || src_h <= 0 ||
 	    buffer->width <= 0 || buffer->height <= 0)
-		return;
+		return 0;
 
-	if ((size_t)src_w > (SIZE_MAX / 4u) / (size_t)src_h)
-		return;
+	/* The blitter accepts a signed byte pitch. NativeWindow measures its
+	 * stride in pixels, including any padding at the end of each row. */
+	const size_t stride = (size_t)buffer->stride;
+	if (src_w > INT_MAX / 4 || (size_t)src_w > SIZE_MAX / 4u / (size_t)src_h ||
+	    stride > SIZE_MAX / sizeof(uint32_t) / (size_t)buffer->height)
+		return 0;
 
-	bytes = (size_t)src_w * (size_t)src_h * 4u;
-	if (!ensure_scale_buffer_locked(bytes))
-		return;
+	/*
+	 * The Android display mutex protects the visible page until the window
+	 * is posted. Read ordinary 32-bit pages directly so a downscaled post
+	 * only converts pixels that reach the display. Palette expansion and
+	 * repeated scanlines remain the responsibility of the shared blitter.
+	 */
+	const int direct = !rgba_pixels && fb_gfx->depth == 32 && fb_gfx->scanline_size == 1 &&
+	                   fb_gfx->w == src_w && fb_gfx->h == src_h;
+	if (rgba_pixels)
+	{
+		/* The CPU GL provider has already converted the completed frame
+		 * to tightly packed, top-down RGBA on the context owner thread. */
+		row = rgba_pixels;
+		src_pitch = src_w * 4;
+	}
+	else if (direct)
+	{
+		src_pitch = fb_gfx->pitch;
+		if (!fb_gfx->framebuffer || src_pitch < src_w * 4 ||
+		    (size_t)src_pitch > SIZE_MAX / (size_t)src_h)
+			return 0;
+		row = fb_gfx->framebuffer;
+	}
+	else
+	{
+		src_pitch = src_w * 4;
+		if (!ensure_scale_buffer_locked((size_t)src_pitch * (size_t)src_h))
+			return 0;
+		mark_framebuffer_dirty_locked();
+		fb_android.blitter(fb_android.scale_buffer, src_pitch);
+		row = fb_android.scale_buffer;
+	}
 
-	mark_framebuffer_dirty_locked();
-
-	src_pitch = src_w * 4;
-	fb_android.blitter(fb_android.scale_buffer, src_pitch);
-	src32 = (uint32_t *)fb_android.scale_buffer;
-	make_pixels_opaque(src32, src_w, src_h);
-	clear_framebuffer_dirty_locked();
-
-	draw_rect(buffer, 0, 0, buffer->width, buffer->height, rgba(0, 0, 0));
 
 	if (!framebuffer_viewport_locked(buffer->width, buffer->height, &scale, &skip,
 	    &out_w, &out_h, &off_x, &off_y))
-		return;
+		return 0;
 
-	if (scale >= 1)
+	/* Android may expand the requested bounds when it rotates buffers.
+	 * Reconstruct every returned pixel, including any exposed borders. */
+	ARect area = { 0, 0, buffer->width, buffer->height };
+	if (damage && damage->left >= 0 && damage->top >= 0 &&
+	    damage->right <= buffer->width && damage->bottom <= buffer->height &&
+	    damage->left < damage->right && damage->top < damage->bottom)
+		area = *damage;
+
+	const uint32_t black = rgba(0, 0, 0);
+	int top = area.top > off_y ? area.top : off_y;
+	int left = area.left > off_x ? area.left : off_x;
+	int bottom = area.bottom < off_y + out_h ? area.bottom : off_y + out_h;
+	int right = area.right < off_x + out_w ? area.right : off_x + out_w;
+	if (left >= right || top >= bottom)
 	{
-		for (y = 0; y < out_h; ++y)
+		draw_rect(buffer, area.left, area.top, area.right, area.bottom, black);
+		return 1;
+	}
+	draw_rect(buffer, area.left, area.top, area.right, top, black);
+	draw_rect(buffer, area.left, bottom, area.right, area.bottom, black);
+	draw_rect(buffer, area.left, top, left, bottom, black);
+	draw_rect(buffer, right, top, area.right, bottom, black);
+
+	if (sampled)
+	{
+		for (y = top; y < bottom; ++y)
 		{
-			uint32_t *dst = (uint32_t *)buffer->bits + ((off_y + y) * buffer->stride) + off_x;
-			uint32_t *src = src32 + ((y / scale) * src_w);
-
-			for (x = 0; x < out_w; ++x)
-				dst[x] = src[x / scale];
+			const uint32_t *src = sampled + (size_t)(y - off_y) * (size_t)out_w;
+			uint32_t *dst = (uint32_t *)buffer->bits + (size_t)y * stride;
+			memcpy(dst + left, src + (left - off_x), (size_t)(right - left) * sizeof(*dst));
 		}
-		return;
+		return 1;
 	}
 
-	for (y = 0; y < out_h; ++y)
+	/* An expanded rectangle can begin partway through a repeated pixel.
+	 * Divide only once per row, since ARMv7 may need a helper for division. */
+	const int repeat = scale > 1 ? scale : 1;
+	for (y = top; y < bottom; )
 	{
-		uint32_t *dst = (uint32_t *)buffer->bits + ((off_y + y) * buffer->stride) + off_x;
-		uint32_t *src = src32 + ((y * skip) * src_w);
-
-		for (x = 0; x < out_w; ++x)
-			dst[x] = src[x * skip];
+		int source_y = (y - off_y) / repeat;
+		int next_y = off_y + (source_y + 1) * repeat;
+		const unsigned char *src = row + (size_t)source_y * (size_t)skip * (size_t)src_pitch;
+		uint32_t *dst = (uint32_t *)buffer->bits + (size_t)y * stride + left;
+		if (repeat == 1)
+		{
+			for (x = left; x < right; ++x)
+				dst[x - left] = android_opaque_pixel(src, (x - off_x) * skip, direct);
+		}
+		else
+		{
+			int source_x = (left - off_x) / repeat;
+			int next_x = off_x + (source_x + 1) * repeat;
+			x = left;
+			while (x < right)
+			{
+				uint32_t pixel = android_opaque_pixel(src, source_x++, direct);
+				while (x < right && x < next_x)
+					dst[x++ - left] = pixel;
+				if (x < right)
+					next_x += repeat;
+			}
+		}
+		++y;
+		while (y < bottom && y < next_y)
+		{
+			memcpy((uint32_t *)buffer->bits + (size_t)y * stride + left,
+			       dst, (size_t)(right - left) * sizeof(*dst));
+			++y;
+		}
 	}
+	return 1;
 }
 
 static unsigned glyph_row(char c, int row)
@@ -2665,12 +2791,16 @@ static void draw_text(ANativeWindow_Buffer *buffer, int x, int y, const char *te
 	}
 }
 
-static void draw_keyboard_button_locked(ANativeWindow_Buffer *buffer)
+static void draw_keyboard_button_locked(ANativeWindow_Buffer *buffer, const ARect *damage)
 {
 	int x0, y0, x1, y1;
 	uint32_t fill;
 
 	if (!keyboard_button_rect_locked(&x0, &y0, &x1, &y1))
+		return;
+
+	if (damage && (damage->left >= x1 || damage->right <= x0 ||
+	               damage->top >= y1 || damage->bottom <= y0))
 		return;
 
 	if (fb_android.keyboard_button_down)
@@ -2684,30 +2814,292 @@ static void draw_keyboard_button_locked(ANativeWindow_Buffer *buffer)
 	draw_text(buffer, x0 + 10, y0 + 16, "KB", rgba(245, 246, 250), fill);
 }
 
-void fb_hAndroidUpdate(void)
+/* ------------------------------------------------------------------------- */
+/* Window damage and presentation                                            */
+/* ------------------------------------------------------------------------- */
+
+static ARect android_window_rect(ARect r, int x, int y, int scale, int skip)
+{
+	int zoom = scale > 1 ? scale : 1;
+	r.left = x + (r.left / skip) * zoom;
+	r.top = y + (r.top / skip) * zoom;
+	r.right = x + ((r.right - 1) / skip + 1) * zoom;
+	r.bottom = y + ((r.bottom - 1) / skip + 1) * zoom;
+	return r;
+}
+
+/* NativeWindow accepts one damage rectangle. Separate locks would expose
+ * partially updated frames. Convert disjoint regions in a retained image
+ * and restore the gaps with a row copy on the one native lock instead. */
+static int android_convert_regions_locked(const FB_ANDROID_DAMAGE *damage,
+                                          const unsigned char *pixels,
+                                          int x, int y, int scale, int skip)
+{
+	int width = fb_android.window_width, height = fb_android.window_height;
+	ANativeWindow_Buffer image = { 0 };
+	/* Bound the optional cache to 4 MiB on small Android devices.
+	 * Larger windows and allocation failures still use one rectangle. */
+	const size_t limit = 4u * 1024u * 1024u;
+	if (width <= 0 || height <= 0 || (size_t)width > limit / 4 / (size_t)height)
+		return 0;
+	size_t bytes = (size_t)width * (size_t)height * 4;
+	if (bytes > fb_android.converted_bytes)
+	{
+		uint32_t *buffer = realloc(fb_android.converted, bytes);
+		if (!buffer)
+			return 0;
+		fb_android.converted = buffer;
+		fb_android.converted_bytes = bytes;
+		fb_android.converted_valid = 0;
+	}
+	image.bits = fb_android.converted;
+	image.width = image.stride = width;
+	image.height = height;
+	if (!fb_android.converted_valid)
+		return draw_scaled_framebuffer_locked(&image, pixels, NULL, NULL);
+
+	for (int i = 0; i < damage->count; ++i)
+	{
+		ARect area = android_window_rect(damage->rects[i], x, y, scale, skip);
+		if (!draw_scaled_framebuffer_locked(&image, pixels, &area, NULL))
+			return 0;
+	}
+	return 1;
+}
+
+static int android_copy_regions_locked(ANativeWindow_Buffer *buffer, const ARect *damage)
+{
+	ARect r = { 0, 0, buffer->width, buffer->height };
+	if (!buffer->bits || buffer->stride < buffer->width ||
+	    (size_t)buffer->stride > SIZE_MAX / 4 / (size_t)buffer->height)
+		return 0;
+	if (damage && damage->left >= 0 && damage->top >= 0 &&
+	    damage->right <= r.right && damage->bottom <= r.bottom &&
+	    damage->right > damage->left && damage->bottom > damage->top)
+		r = *damage;
+	for (int y = r.top; y < r.bottom; ++y)
+	{
+		uint32_t *dst = (uint32_t *)buffer->bits + (size_t)y * (size_t)buffer->stride;
+		uint32_t *src = fb_android.converted + (size_t)y * (size_t)buffer->width;
+		memcpy(dst + r.left, src + r.left, (size_t)(r.right - r.left) * sizeof(*src));
+	}
+	return 1;
+}
+
+static uint64_t android_post_time(void)
+{
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		return 0;
+	return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+static int android_image_matches_locked(int x, int y, int scale, int skip)
+{
+	return fb_android.image_valid &&
+	       fb_android.window_width == fb_android.image_width &&
+	       fb_android.window_height == fb_android.image_height &&
+	       x == fb_android.image_x && y == fb_android.image_y &&
+	       fb_android.keyboard_button_visible == fb_android.image_button_visible &&
+	       fb_android.keyboard_button_down == fb_android.image_button_down &&
+	       fb_android.keyboard_visible == fb_android.image_keyboard_visible &&
+	       scale == fb_android.image_scale && skip == fb_android.image_skip;
+}
+
+/* The caller holds the display mutex from the page check to the post.
+ * If a draw is in progress the looper leaves the request pending. */
+static void android_post_locked(const unsigned char *rgba_pixels)
 {
 	ANativeWindow_Buffer buffer;
-	ANativeWindow *window;
+	ANativeWindow *window = fb_android.window;
+
+	if (fb_android.display_locked || !fb_android.active || !can_render_locked() || !window)
+		return;
+	if (fb_android.opengl != (rgba_pixels != NULL))
+		return;
+	if (!rgba_pixels && (!fb_android.blitter || !fb_gfx || !fb_gfx->framebuffer))
+		return;
+
+	int w = fb_android.width, h = fb_android.height;
+	int win_w = fb_android.window_width, win_h = fb_android.window_height;
+	int scale, skip, out_w, out_h, x, y;
+	ARect area;
+	ARect *request = NULL;
+	const uint32_t *sampled = NULL;
+	FB_ANDROID_POST_COST *cost = &fb_android.post_cost;
+	int cache = 0, converted = 0, compared = 0;
+	int calibrate = 0;
+	uint64_t started = 0;
+	if (!framebuffer_viewport_locked(win_w, win_h, &scale, &skip, &out_w, &out_h, &x, &y))
+		return;
+
+	if ((rgba_pixels || (fb_gfx->depth == 32 && fb_gfx->scanline_size == 1 &&
+	                     fb_gfx->w == w && fb_gfx->h == h)) && w <= INT_MAX / 4)
+	{
+		size_t bytes = (size_t)w * 4;
+		size_t pitch = rgba_pixels ? bytes : (size_t)fb_gfx->pitch;
+		const unsigned char *src = rgba_pixels ? rgba_pixels : fb_gfx->framebuffer;
+		if (pitch < bytes || pitch > SIZE_MAX / (size_t)h)
+			return;
+		size_t saved_bytes = skip > 1 ? (size_t)out_w * (size_t)out_h * 4 :
+		                                 bytes * (size_t)h;
+		cache = !cost->direct && ensure_scale_buffer_locked(saved_bytes);
+		compared = cache && android_image_matches_locked(x, y, scale, skip);
+		started = android_post_time();
+		if (cache && (compared || skip > 1))
+		{
+			/* An unmarked page update and an OSMesa FLIP both need a
+			 * complete comparison. Ordinary drawing supplies dirty rows. */
+			const char *dirty = compared && !rgba_pixels && android_has_dirty_lines_locked() ?
+			                    fb_gfx->dirty : NULL;
+			int changed;
+			if (skip > 1)
+			{
+				/* realloc supplies word alignment for the native image. */
+				uint32_t *image = (void *)fb_android.scale_buffer;
+				changed = android_sample_damage(image, src, pitch, out_w, out_h, skip,
+				                                !rgba_pixels, dirty, compared, &area);
+				sampled = image;
+				if (changed)
+					area = android_window_rect(area, x, y, 1, 1);
+			}
+			else
+			{
+				FB_ANDROID_DAMAGE damage;
+				changed = android_find_damage(fb_android.scale_buffer, src, pitch, w, h, dirty, &damage);
+				if (changed)
+				{
+					/* Surface creation can dominate the first lock. Measure a
+					 * warm full post on the next real change, excluding this
+					 * scan. Unchanged frames still skip the window entirely. */
+					calibrate = !cost->calibrated;
+					if (!calibrate && android_sparse_damage(&damage))
+						converted = android_convert_regions_locked(&damage, rgba_pixels, x, y, scale, skip);
+					area = android_window_rect(damage.bounds, x, y, scale, skip);
+				}
+			}
+			if (!changed)
+			{
+				uint64_t ended = android_post_time();
+				if (started && ended > started)
+					android_record_damage(cost, ended - started, 0);
+				if (!rgba_pixels)
+					clear_framebuffer_dirty_locked();
+				fb_android.post_pending = FALSE;
+				return;
+			}
+			if (calibrate)
+				started = android_post_time();
+			else if (area.right <= x + out_w && area.bottom <= y + out_h &&
+			    (area.left > x || area.top > y || area.right < x + out_w || area.bottom < y + out_h))
+				request = &area;
+		}
+		else if (cache)
+		{
+			/* The initial snapshot is a one-time cost. Time the full post
+			 * separately so a slow allocation cannot hide a slow scan. */
+			if (pitch == bytes)
+				memcpy(fb_android.scale_buffer, src, saved_bytes);
+			else
+				for (int i = 0; i < h; ++i)
+					memcpy(fb_android.scale_buffer + (size_t)i * bytes, src + (size_t)i * pitch, bytes);
+			started = android_post_time();
+		}
+	}
+
+	fb_android.image_valid = 0;
+	fb_android.converted_valid = 0;
+	if (ANativeWindow_lock(window, &buffer, request) != 0)
+		return;
+	if (buffer.width != win_w || buffer.height != win_h)
+	{
+		request = NULL;
+		cache = converted = 0;
+		sampled = NULL;
+		started = 0;
+		*cost = (FB_ANDROID_POST_COST){ 0 };
+		update_window_size_locked();
+	}
+	int drawn = converted ? android_copy_regions_locked(&buffer, request) :
+	                        draw_scaled_framebuffer_locked(&buffer, rgba_pixels, request, sampled);
+	if (drawn)
+		draw_keyboard_button_locked(&buffer, request);
+	if (ANativeWindow_unlockAndPost(window) != 0 || !drawn)
+		return;
+	if (started || cost->direct)
+	{
+		uint64_t ended = android_post_time();
+		uint64_t elapsed = started && ended > started ? ended - started : 0;
+		if (calibrate && elapsed)
+		{
+			cost->full = elapsed;
+			cost->calibrated = 1;
+			cost->slow = 0;
+		}
+		else if (compared)
+			android_record_damage(cost, elapsed, !request && !converted);
+		else
+			android_record_full(cost, elapsed);
+	}
+	fb_android.image_valid = cache;
+	fb_android.converted_valid = converted;
+	fb_android.image_scale = scale;
+	fb_android.image_skip = skip;
+	fb_android.image_width = win_w;
+	fb_android.image_height = win_h;
+	fb_android.image_x = x;
+	fb_android.image_y = y;
+	fb_android.image_button_visible = fb_android.keyboard_button_visible;
+	fb_android.image_button_down = fb_android.keyboard_button_down;
+	fb_android.image_keyboard_visible = fb_android.keyboard_visible;
+	if (!rgba_pixels)
+		clear_framebuffer_dirty_locked();
+	fb_android.post_pending = FALSE;
+}
+
+void fb_hAndroidPresentGL(const unsigned char *rgba_pixels)
+{
+	if (!rgba_pixels)
+		return;
 
 	pthread_mutex_lock(&fb_android.mutex);
-	window = fb_android.window;
-	if (fb_android.opengl || fb_android.display_locked || !fb_android.active || !can_render_locked() ||
-	    !window || !fb_android.blitter || !fb_gfx || !fb_gfx->framebuffer)
-	{
-		pthread_mutex_unlock(&fb_android.mutex);
-		return;
-	}
-
-	if (ANativeWindow_lock(window, &buffer, NULL) != 0)
-	{
-		pthread_mutex_unlock(&fb_android.mutex);
-		return;
-	}
-
-	draw_scaled_framebuffer_locked(&buffer);
-	draw_keyboard_button_locked(&buffer);
-	ANativeWindow_unlockAndPost(window);
+	android_post_locked(rgba_pixels);
 	pthread_mutex_unlock(&fb_android.mutex);
+}
+
+/* Android can discard a surface's contents without replacing the window.
+ * A redraw callback must restore an unchanged page too. GL presentation
+ * stays on the context thread, which will repaint at the next FLIP. */
+void fb_hAndroidRedraw(void)
+{
+	pthread_mutex_lock(&fb_android.mutex);
+	fb_android.image_valid = 0;
+	if (fb_android.active && !fb_android.opengl)
+	{
+		fb_android.post_pending = TRUE;
+		android_post_locked(NULL);
+	}
+	pthread_mutex_unlock(&fb_android.mutex);
+}
+
+void fb_hAndroidUpdate(void)
+{
+	pthread_mutex_lock(&fb_android.mutex);
+	android_post_locked(NULL);
+	pthread_mutex_unlock(&fb_android.mutex);
+}
+
+int fb_hAndroidFlushPending(void)
+{
+	int active;
+
+	pthread_mutex_lock(&fb_android.mutex);
+	fb_android.looper_present = TRUE;
+	active = fb_android.active && !fb_android.opengl && can_render_locked();
+	if (active && fb_android.post_pending)
+		android_post_locked(NULL);
+	pthread_mutex_unlock(&fb_android.mutex);
+	return active;
 }
 
 void fb_hAndroidSetConsoleEnabled(int enabled)
@@ -2768,7 +3160,7 @@ void fb_hAndroidConsoleRender(void)
 			rgba(224, 235, 245), rgba(9, 12, 18));
 	}
 
-	draw_keyboard_button_locked(&buffer);
+	draw_keyboard_button_locked(&buffer, NULL);
 	ANativeWindow_unlockAndPost(window);
 	pthread_mutex_unlock(&fb_android.mutex);
 }
@@ -3153,6 +3545,7 @@ static int android_key_to_ascii(int32_t keycode)
 
 	switch (keycode)
 	{
+	case AKEYCODE_ESCAPE: return 27; /* ASCII ESC */
 	case AKEYCODE_DEL: return KEY_BACKSPACE;
 	case AKEYCODE_TAB: return KEY_TAB;
 	case AKEYCODE_ENTER: return '\r';
@@ -3229,7 +3622,7 @@ void fb_hAndroidKey(int32_t keycode, int action, int unicode)
 		return;
 
 	e.scancode = scancode;
-	e.ascii = (key >= 32 && key < 127) ? key : 0;
+	e.ascii = android_event_ascii(key);
 	fb_hPostEvent(&e);
 }
 

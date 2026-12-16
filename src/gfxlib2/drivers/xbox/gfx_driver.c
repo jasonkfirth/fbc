@@ -73,6 +73,8 @@ static size_t present_buffer_size;
 	the corresponding low physical address returned by MmGetPhysicalAddress().
 */
 static uint32_t *scan_buffer[XBOX_SCAN_BUFFERS];
+/* The presenter owns these lists under update_lock. */
+static FB_DAMAGE scan_damage[XBOX_SCAN_BUFFERS];
 static uintptr_t scan_buffer_physical[XBOX_SCAN_BUFFERS];
 static int front_scan_buffer;
 static uintptr_t framebuffer_physical;
@@ -243,7 +245,7 @@ static void get_viewport(int *scale, int *skip, int *out_w, int *out_h, int *off
 
 static void driver_update_framebuffer(void)
 {
-	int src_w, src_h, src_pitch;
+	int src_w, src_pitch;
 	int scale, skip, out_w, out_h, off_x, off_y;
 	int back_scan_buffer;
 	int dirty_lines;
@@ -257,61 +259,66 @@ static void driver_update_framebuffer(void)
 		return;
 
 	src_w = fb_gfx->w;
-	src_h = fb_gfx->h;
 	src_pitch = src_w * (int)sizeof(uint32_t);
 
-	if (!ensure_scale_buffer((size_t)src_w * (size_t)src_h))
+	size_t pixels = fb_hDamageStagingPixels(fb_gfx);
+	if (!pixels || !ensure_scale_buffer(pixels))
 		return;
 
 	if (!ensure_present_buffer((size_t)video_w * (size_t)video_h))
 		return;
 
+	FB_DAMAGE damage;
+	if (!fb_hDamageBegin(fb_gfx, &damage)) {
+		fb_hDamageEnd(fb_gfx, TRUE);
+		return;
+	}
 	blitter((unsigned char *)scale_buffer, src_pitch);
 	get_viewport(&scale, &skip, &out_w, &out_h, &off_x, &off_y);
-
-	for (y = 0; y < out_h; ++y) {
-		uint32_t *dst = present_buffer + ((off_y + y) * video_w) + off_x;
-		uint32_t *src;
-		int src_y;
-
-		if (scale >= 1) {
-			src_y = y / scale;
+	for (int i = 0; i < damage.count; ++i) {
+		FB_DAMAGE_RECT r = damage.rect[i];
+		if (scale > 0) {
+			r.left *= scale;
+			r.top *= scale;
+			r.right *= scale;
+			r.bottom *= scale;
 		} else {
-			src_y = y * skip;
-			if (src_y >= src_h)
-				src_y = src_h - 1;
+			r.left = (r.left + skip - 1) / skip;
+			r.top = (r.top + skip - 1) / skip;
+			r.right = (r.right + skip - 1) / skip;
+			r.bottom = (r.bottom + skip - 1) / skip;
 		}
-
-		if (!fb_gfx->dirty[src_y])
+		if (r.right > out_w) r.right = out_w;
+		if (r.bottom > out_h) r.bottom = out_h;
+		if (r.left >= r.right || r.top >= r.bottom)
 			continue;
-
-		src = scale_buffer + (src_y * src_w);
-
-		for (x = 0; x < out_w; ++x) {
-			if (scale >= 1)
-				dst[x] = src[x / scale];
-			else
-				dst[x] = src[x * skip];
+		for (y = r.top; y < r.bottom; ++y) {
+			uint32_t *dst = present_buffer + (off_y + y) * video_w + off_x;
+			int src_y = scale > 0 ? y / scale : y * skip;
+			uint32_t *src = scale_buffer + (size_t)src_y * fb_gfx->scanline_size * src_w;
+			for (x = r.left; x < r.right; ++x)
+				dst[x] = src[scale > 0 ? x / scale : x * skip];
 		}
+		r.left += off_x;
+		r.right += off_x;
+		r.top += off_y;
+		r.bottom += off_y;
+		fb_hDamageAccumulate(scan_damage, XBOX_SCAN_BUFFERS, r);
 	}
 
-	/*
-		Xbox video framebuffers are scanout surfaces.  Updating the currently
-		visible surface can expose a partially redrawn BASIC frame, which
-		looks like a black/text/black flash in programs that redraw with CLS
-		followed by many primitives.
-
-		Keep the scaled image in normal memory, copy one complete composed
-		frame to the non-visible hardware framebuffer, and then switch scanout
-		during vblank.  This is not gfxlib page flipping; it is only a backend
-		scanout buffer swap that keeps the display from seeing the middle of a
-		software redraw.
-	*/
-	back_scan_buffer = front_scan_buffer + 1;
-	if (back_scan_buffer >= XBOX_SCAN_BUFFERS)
-		back_scan_buffer = 0;
-
-	fb_hMemCpy(scan_buffer[back_scan_buffer], present_buffer, video_framebuffer_size);
+	/* Restore every change since this particular buffer left scanout.
+	 * Never write to the visible surface, even for a single small span. */
+	back_scan_buffer = (front_scan_buffer + 1) % XBOX_SCAN_BUFFERS;
+	FB_DAMAGE *pending = &scan_damage[back_scan_buffer];
+	for (int i = 0; i < pending->count; ++i) {
+		FB_DAMAGE_RECT r = pending->rect[i];
+		for (y = r.top; y < r.bottom; ++y) {
+			size_t offset = (size_t)y * (size_t)video_w + (size_t)r.left;
+			fb_hMemCpy(scan_buffer[back_scan_buffer] + offset, present_buffer + offset,
+			           (size_t)(r.right - r.left) * sizeof(*present_buffer));
+		}
+	}
+	pending->count = 0;
 	XVideoFlushFB();
 	wait_for_vblank_edge();
 	XVideoSetFB((unsigned char *)scan_buffer_physical[back_scan_buffer]);
@@ -325,7 +332,7 @@ static void driver_update_framebuffer(void)
 	*/
 	wait_for_vblank_edge();
 	front_scan_buffer = back_scan_buffer;
-	fb_hMemSet(fb_gfx->dirty, FALSE, fb_gfx->h);
+	fb_hDamageEnd(fb_gfx, TRUE);
 }
 
 static DWORD WINAPI presenter_thread_proc(LPVOID param)
@@ -401,6 +408,7 @@ static int driver_init(char *title, int w, int h, int depth_arg, int refresh_rat
 	}
 
 	memset(present_buffer, 0, video_framebuffer_size);
+	memset(scan_damage, 0, sizeof(scan_damage));
 	for (i = 0; i < XBOX_SCAN_BUFFERS; ++i)
 		memset(scan_buffer[i], 0, video_framebuffer_size);
 	XVideoFlushFB();

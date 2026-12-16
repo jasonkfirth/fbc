@@ -25,6 +25,7 @@
 
 package org.freebasic.android;
 
+import java.lang.reflect.InvocationTargetException;
 import android.content.Context;
 import android.os.Build;
 import android.view.inputmethod.InputMethodManager;
@@ -71,7 +72,7 @@ public class FreeBasicInputView extends EditText {
                 // View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS, API 26.
                 View.class.getMethod("setImportantForAutofill", int.class)
                     .invoke(this, 8);
-            } catch (ReflectiveOperationException error) {
+            } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException error) {
                 // An older vendor framework can omit this optional facility.
             }
         }

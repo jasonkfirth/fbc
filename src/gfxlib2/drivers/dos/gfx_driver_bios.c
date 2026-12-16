@@ -1,4 +1,7 @@
-/* BIOS gfx driver */
+/* FreeBASIC gfxlib2: gfx_driver_bios.c
+ * Pack modified pixels into BIOS video memory.
+ * Clipping and primitive rasterization belong to the drawing routines.
+ */
 
 #include "../../fb_gfx.h"
 #include "fb_gfx_dos.h"
@@ -347,7 +350,7 @@ static void driver_update_planar_ega_vga( unsigned int planes )
 {
     /* EGA/VGA planar mode */
     unsigned int y;
-    unsigned int w, h, w8, w32;
+    unsigned int w, h, w8;
     unsigned char *buffer;
     unsigned screen_offset = 0xA0000;
     static const unsigned char vga_bitmap[8] = {
@@ -367,7 +370,6 @@ static void driver_update_planar_ega_vga( unsigned int planes )
     w = (unsigned int)fb_dos.w;
     h = (unsigned int)fb_dos.h;
     w8 = w >> 3;
-    w32 = w >> 5;
     buffer = fb_gfx->framebuffer;
     uiDestOffset[0] = 0;
     uiDestOffset[1] = w8;
@@ -381,13 +383,17 @@ static void driver_update_planar_ega_vga( unsigned int planes )
          ++y)
     {
         if (fb_gfx->dirty[y]) {
-            unsigned x, uiDestIndex = 0;
-            unsigned char *pFrameBuffer = buffer;
+            /* Each byte covers eight pixels in each bit plane. */
+            FB_DAMAGE_ROW span = fb_hDamageRow(fb_gfx, (int)y, (int)w);
+            unsigned first = (unsigned)span.left >> 3;
+            unsigned end = ((unsigned)span.right + 7U) >> 3;
+            unsigned x, uiDestIndex = first;
+            unsigned char *pFrameBuffer = buffer + first * 8U;
             unsigned plane;
 
             /* Split "per pixel" color values into a plane oriented
              * representation */
-            for( x=0; x!=w; x+=8 ) {
+            for( x=first*8U; x<end*8U; x+=8 ) {
                 unsigned i;
                 for( plane=0; plane!=planes; ++plane ) {
                     unsigned char color_mask = bitmask[plane];
@@ -403,12 +409,12 @@ static void driver_update_planar_ega_vga( unsigned int planes )
             }
             for( plane=0; plane!=planes; ++plane ) {
                 fb_gfx_dos_outportb(0x3C5, bitmask[plane] ); /* Select plane */
-                _movedatal((unsigned int)_my_ds(),
+                movedata((unsigned int)_my_ds(),
                            (unsigned long)((uintptr_t)uchScanLineBuffer +
-                                           (uintptr_t)uiDestOffset[ plane ]),
+                                           (uintptr_t)uiDestOffset[ plane ] + first),
                            _dos_ds,
-                           screen_offset,
-                           (unsigned long)w32);
+                           screen_offset + first,
+                           (unsigned long)(end - first));
             }
         }
         buffer += w;
@@ -418,7 +424,7 @@ static void driver_update_planar_ega_vga( unsigned int planes )
 
 static void driver_update_bpp1(void)
 {
-    unsigned int w, h, w4, w8, w32;
+    unsigned int w, h, w8;
     unsigned char *buffer;
     if( (fb_gfx == NULL) || (fb_gfx->framebuffer == NULL) ||
         (fb_gfx->dirty == NULL) || (fb_dos.w <= 0) || (fb_dos.w > 640) ||
@@ -426,9 +432,7 @@ static void driver_update_bpp1(void)
         return;
     w = (unsigned int)fb_dos.w;
     h = (unsigned int)fb_dos.h;
-    w4 = w >> 2;
     w8 = w >> 3;
-    w32 = w >> 5;
     buffer = fb_gfx->framebuffer;
 
     if( fb_dos.bios_mode==0x06 ) {
@@ -443,11 +447,15 @@ static void driver_update_bpp1(void)
         {
             unsigned int *pScreenOffset = ( ((y & 1)==0) ? &screen_even : &screen_odd );
             if (fb_gfx->dirty[y]) {
-                unsigned dx = w8;
-                unsigned x = w4;
+                FB_DAMAGE_ROW span = fb_hDamageRow(fb_gfx, (int)y, (int)w);
+                unsigned first = (unsigned)span.left >> 5;
+                unsigned end = ((unsigned)span.right + 31U) >> 5;
+                unsigned dx = end * 4U;
+                unsigned x = end * 8U;
                 unsigned char uchDst = 0;
-                while( x-- ) {
+                while( x > first * 8U ) {
                     unsigned int value;
+                    --x;
                     memcpy( &value, buffer + (size_t)x * sizeof(value), sizeof(value) );
                     if( x & 1 ) {
                         uchDst = (unsigned char)
@@ -458,7 +466,7 @@ static void driver_update_bpp1(void)
                              ((value & 0x00000001) <<  3)
                             );
                     } else {
-                        uchScanLineBuffer[dx--] = (unsigned char)
+                        uchScanLineBuffer[--dx] = (unsigned char)
                             (
                              uchDst +
                              (
@@ -470,9 +478,9 @@ static void driver_update_bpp1(void)
                             );
                     }
                 }
-                _movedatal((unsigned int)_my_ds(), (unsigned long)(uintptr_t)uchScanLineBuffer,
-                           _dos_ds, *pScreenOffset,
-                           (unsigned long)w32);
+                _movedatal((unsigned int)_my_ds(), (unsigned long)(uintptr_t)(uchScanLineBuffer + first * 4U),
+                           _dos_ds, *pScreenOffset + first * 4U,
+                           (unsigned long)(end - first));
             }
             buffer += w;
             *pScreenOffset += w8;
@@ -490,11 +498,15 @@ static void driver_update_bpp1(void)
              ++y)
         {
             if (fb_gfx->dirty[y]) {
-                unsigned dx = w8;
-                unsigned x = w4;
+                FB_DAMAGE_ROW span = fb_hDamageRow(fb_gfx, (int)y, (int)w);
+                unsigned first = (unsigned)span.left >> 5;
+                unsigned end = ((unsigned)span.right + 31U) >> 5;
+                unsigned dx = end * 4U;
+                unsigned x = end * 8U;
                 unsigned char uchDst = 0;
-                while( x-- ) {
+                while( x > first * 8U ) {
                     unsigned int value;
+                    --x;
                     memcpy( &value, buffer + (size_t)x * sizeof(value), sizeof(value) );
                     if( x & 1 ) {
                         uchDst = (unsigned char)
@@ -505,7 +517,7 @@ static void driver_update_bpp1(void)
                              ((value & 0x00000001) <<  3)
                             );
                     } else {
-                        uchScanLineBuffer[dx--] = (unsigned char)
+                        uchScanLineBuffer[--dx] = (unsigned char)
                             (
                              uchDst +
                              (
@@ -517,9 +529,9 @@ static void driver_update_bpp1(void)
                             );
                     }
                 }
-                _movedatal((unsigned int)_my_ds(), (unsigned long)(uintptr_t)uchScanLineBuffer,
-                           _dos_ds, screen_offset,
-                           (unsigned long)w32);
+                _movedatal((unsigned int)_my_ds(), (unsigned long)(uintptr_t)(uchScanLineBuffer + first * 4U),
+                           _dos_ds, screen_offset + first * 4U,
+                           (unsigned long)(end - first));
             }
             buffer += w;
             screen_offset += w8;
@@ -529,7 +541,7 @@ static void driver_update_bpp1(void)
 
 static void driver_update_bpp2(void)
 {
-	unsigned int y, w, h, w4, w16;
+	unsigned int y, w, h, w4;
 	unsigned char *buffer;
     unsigned int screen_even = 0xB8000;
     unsigned int screen_odd  = 0xBA000;
@@ -540,7 +552,6 @@ static void driver_update_bpp2(void)
 	w = (unsigned int)fb_dos.w;
 	h = (unsigned int)fb_dos.h;
 	w4 = w >> 2;
-	w16 = w >> 4;
 	buffer = fb_gfx->framebuffer;
 
     for (y = 0;
@@ -549,9 +560,13 @@ static void driver_update_bpp2(void)
     {
         unsigned int *pScreenOffset = ( ((y & 1)==0) ? &screen_even : &screen_odd );
         if (fb_gfx->dirty[y]) {
-            unsigned x = w4;
-            while( x-- ) {
+            FB_DAMAGE_ROW span = fb_hDamageRow(fb_gfx, (int)y, (int)w);
+            unsigned first = (unsigned)span.left >> 4;
+            unsigned end = ((unsigned)span.right + 15U) >> 4;
+            unsigned x = end * 4U;
+            while( x > first * 4U ) {
                 unsigned int value;
+                --x;
                 memcpy( &value, buffer + (size_t)x * sizeof(value), sizeof(value) );
                 uchScanLineBuffer[x] = (unsigned char)
                     (
@@ -561,9 +576,9 @@ static void driver_update_bpp2(void)
                      ((value & 0x00000003) <<  6)
                     );
             }
-            _movedatal((unsigned int)_my_ds(), (unsigned long)(uintptr_t)uchScanLineBuffer,
-                       _dos_ds, *pScreenOffset,
-                       (unsigned long)w16);
+            _movedatal((unsigned int)_my_ds(), (unsigned long)(uintptr_t)(uchScanLineBuffer + first * 4U),
+                       _dos_ds, *pScreenOffset + first * 4U,
+                       (unsigned long)(end - first));
         }
         buffer += w;
         *pScreenOffset += w4;
@@ -620,3 +635,5 @@ static int *driver_fetch_modes(int depth, int *size)
 	*size = iResCount;
 	return modes;
 }
+
+/* end of gfx_driver_bios.c */

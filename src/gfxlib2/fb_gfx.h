@@ -26,7 +26,11 @@
 
 #define DRIVER_LOCK()		do { fb_GfxLock(); } while (0)
 #define DRIVER_UNLOCK()		do { fb_GfxUnlock(1, 0); } while (0) /* start_line > end_line so dirty is not modified */
-#define SET_DIRTY(c,y,h)	do { if (fb_gfx->framebuffer == (c)->line[0]) fb_hMemSet(fb_gfx->dirty + (y), TRUE, (h)); } while (0)
+#define SET_DIRTY_RECT(c,x,y,w,h) do { \
+	if (fb_gfx->framebuffer == (c)->line[0]) \
+		fb_hDamageMark(fb_gfx, (x), (y), (size_t)(w), (size_t)(h)); \
+} while (0)
+#define SET_DIRTY(c,y,h) SET_DIRTY_RECT(c,0,y,fb_gfx->w,h)
 
 #define EVENT_LOCK()		do { fb_MutexLock(fb_gfx->event_mutex); } while (0)
 #define EVENT_UNLOCK()		do { fb_MutexUnlock(fb_gfx->event_mutex); } while (0)
@@ -313,7 +317,11 @@ typedef struct FBGFX
 	   when it supplies a sample, zero to use the driver callback, or negative
 	   when a previously initialized pointer is outside the graphics window. */
 	int (*get_mouse_fast)(int *x, int *y, int *z, int *buttons, int *clip);
+	/* Appended so assembly offsets of the original members are unchanged. */
+	struct FB_DAMAGE_STATE *damage;
 } FBGFX;
+
+#include "fb_gfx_damage.h"
 
 typedef struct GFXDRIVER
 {

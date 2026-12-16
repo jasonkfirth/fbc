@@ -93,7 +93,9 @@
 	#error "Couldn't identify target system!"
 #endif
 
-#if defined HOST_UNIX
+/* Gingerbread has only the 32-bit stdio and ftruncate interfaces.
+   Asking unified NDK headers for large files hides those declarations. */
+#if defined HOST_UNIX && !(defined(HOST_ANDROID) && __ANDROID_API__ < 12)
 	/* Map off_t/fopen/fseeko/etc. to their 64bit versions */
 	#define _FILE_OFFSET_BITS 64
 #endif

@@ -6952,6 +6952,19 @@ private sub hDoCall _
 		s += ";"
 		hWriteLine( s )
 	else
+		'' ARM returns small integers extended in r0. A compatible virtual
+		'' override may change BYTE to UBYTE (or SHORT to USHORT), so the
+		'' upper bits can disagree with the caller's prototype. Materialize
+		'' the declared width before Clang promotes the result. A cast alone
+		'' is redundant to the optimizer and leaves the upper bits intact.
+		if( indirect andalso env.clopt.target = FB_COMPTARGET_ANDROID andalso _
+		    fbGetCpuFamily() = FB_CPUFAMILY_ARM ) then
+			var resulttype = typeGetDtAndPtrOnly(vr->dtype)
+			select case resulttype
+			case FB_DATATYPE_BYTE, FB_DATATYPE_UBYTE, FB_DATATYPE_SHORT, FB_DATATYPE_USHORT
+				s = "(volatile " + *dtypeName(resulttype) + "){ " + s + " }"
+			end select
+		end if
 		exprSTORE( vr, exprNewTEXT( vr->dtype, vr->subtype, s ), TRUE )
 	end if
 	'' Translation storage can change through aliases held by another call.

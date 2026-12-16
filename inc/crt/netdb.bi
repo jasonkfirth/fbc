@@ -1,5 +1,7 @@
-''
-''
+'' Project: FreeBASIC CRT bindings
+'' File: crt/netdb.bi
+'' Select platform socket layouts and C declarations for BASIC clients.
+'' Network operations and connection management belong to the caller.
 '' netdb -- header translated with help of SWIG FB wrapper
 ''
 '' NOTICE: This file is part of the FreeBASIC Compiler package and can't
@@ -12,7 +14,7 @@
 #include once "crt/netinet/in.bi"
 #include once "crt/stdint.bi"
 
-#if defined(__FB_LINUX__)
+#if defined(__FB_LINUX__) or defined(__FB_ANDROID__)
 #include once "crt/linux/netdb.bi"
 #elseif defined(__FB_NUTTX__)
 #include once "crt/nuttx/netdb.bi"
@@ -39,7 +41,9 @@
 #define _PATH_PROTOCOLS "/etc/protocols"
 #define _PATH_SERVICES "/etc/services"
 
-#if defined(__FB_CYGWIN__)
+#if defined(__FB_ANDROID__)
+#define h_errno *__get_h_errno()
+#elseif defined(__FB_CYGWIN__)
 extern h_errno alias "h_errno" as long
 #elseif defined(__FB_NUTTX__)
 extern h_errno alias "h_errno" as long
@@ -87,7 +91,9 @@ type addrinfo
 	ai_socktype as long
 	ai_protocol as long
 	ai_addrlen as socklen_t
-#if defined(__FB_DRAGONFLY__) or defined(__FB_NETBSD__) or defined(__FB_DARWIN__)
+	'' Bionic follows the BSD order. Reading the glibc layout would
+	'' interpret the optional canonical name as a socket address.
+#if defined(__FB_ANDROID__) or defined(__FB_DRAGONFLY__) or defined(__FB_NETBSD__) or defined(__FB_DARWIN__)
 	ai_canonname as zstring ptr
 	ai_addr as sockaddr ptr
 #else
@@ -137,7 +143,7 @@ const AI_NUMERICSERV = &h1000
 #define EAI_BADHINTS 12
 #define EAI_PROTOCOL 13
 #define EAI_OVERFLOW 14
-#elseif defined(__FB_CYGWIN__) or defined(__FB_DRAGONFLY__) or defined(__FB_NETBSD__)
+#elseif defined(__FB_ANDROID__) or defined(__FB_CYGWIN__) or defined(__FB_DRAGONFLY__) or defined(__FB_NETBSD__)
 const AI_PASSIVE = &h0001
 const AI_CANONNAME = &h0002
 const AI_NUMERICHOST = &h0004
@@ -219,13 +225,15 @@ const AI_NUMERICSERV = &h0400
 #define NI_NUMERICSERV 8
 #define NI_NUMERICSCOPE 16
 #define NI_DGRAM 32
-#elseif defined(__FB_CYGWIN__) or defined(__FB_DRAGONFLY__) or defined(__FB_NETBSD__) or defined(__FB_DARWIN__)
+#elseif defined(__FB_ANDROID__) or defined(__FB_CYGWIN__) or defined(__FB_DRAGONFLY__) or defined(__FB_NETBSD__) or defined(__FB_DARWIN__)
 #define NI_NOFQDN 1
 #define NI_NUMERICHOST 2
 #define NI_NAMEREQD 4
 #define NI_NUMERICSERV 8
 #define NI_DGRAM 16
-#if defined(__FB_DARWIN__)
+#if defined(__FB_ANDROID__)
+#define NI_WITHSCOPEID 32
+#elseif defined(__FB_DARWIN__)
 #define NI_WITHSCOPEID 32
 #define NI_NUMERICSCOPE 256
 #endif
@@ -239,6 +247,26 @@ const AI_NUMERICSERV = &h0400
 
 extern "c"
 
+#if defined(__FB_ANDROID__)
+'' Bionic exposes a thread-local resolver error through this accessor.
+'' Keep the legacy lookup declarations to the API 9 header set.
+declare function __get_h_errno () as long ptr
+declare sub herror (byval __str as zstring ptr)
+declare function hstrerror (byval __err_num as long) as zstring ptr
+declare function gethostent () as hostent ptr
+declare function gethostbyaddr (byval __addr as any ptr, byval __len as __socklen_t, byval __type as long) as hostent ptr
+declare function gethostbyname (byval __name as zstring ptr) as hostent ptr
+declare function gethostbyname2 (byval __name as zstring ptr, byval __af as long) as hostent ptr
+declare function gethostbyname_r (byval __name as zstring ptr, byval __result_buf as hostent ptr, byval __buf as zstring ptr, byval __buflen as size_t, byval __result as hostent ptr ptr, byval __h_errnop as long ptr) as long
+declare function getnetbyaddr (byval __net as uint32_t, byval __type as long) as netent ptr
+declare function getnetbyname (byval __name as zstring ptr) as netent ptr
+declare sub endservent ()
+declare function getservent () as servent ptr
+declare function getservbyname (byval __name as zstring ptr, byval __proto as zstring ptr) as servent ptr
+declare function getservbyport (byval __port as long, byval __proto as zstring ptr) as servent ptr
+declare function getprotobyname (byval __name as zstring ptr) as protoent ptr
+declare function getprotobynumber (byval __proto as long) as protoent ptr
+#else
 #if defined(__FB_NUTTX__)
 '' h_errno is an exported data symbol on NuttX.
 #elseif defined(__FB_DARWIN__)
@@ -319,10 +347,17 @@ declare function ruserok_af (byval __rhost as zstring ptr, byval __suser as long
 declare function rresvport (byval __alport as long ptr) as long
 declare function rresvport_af (byval __alport as long ptr, byval __af as sa_family_t) as long
 #endif
+#endif
 declare function getaddrinfo (byval __name as const zstring ptr, byval __service as const zstring ptr, byval __req as const addrinfo ptr, byval __pai as addrinfo ptr ptr) as long
 declare sub freeaddrinfo (byval __ai as addrinfo ptr)
 declare function gai_strerror (byval __ecode as long) as zstring ptr
+#if defined(__FB_ANDROID__)
+'' On 64-bit Android the host and service capacities are size_t, while
+'' the address length remains the 32-bit socklen_t.
+declare function getnameinfo (byval __sa as const sockaddr ptr, byval __salen as socklen_t, byval __host as zstring ptr, byval __hostlen as size_t, byval __serv as zstring ptr, byval __servlen as size_t, byval __flags as long) as long
+#else
 declare function getnameinfo (byval __sa as const sockaddr ptr, byval __salen as socklen_t, byval __host as zstring ptr, byval __hostlen as socklen_t, byval __serv as zstring ptr, byval __servlen as socklen_t, byval __flags as long) as long
+#endif
 
 end extern
 

@@ -1,3 +1,8 @@
+/* FreeBASIC gfxlib2: gfx_driver_modex.c
+ * Update modified spans across Mode X planes.
+ * Clipping and primitive rasterization belong to the drawing routines.
+ */
+
 /* Mode X gfx driver
  * Mode X setting code derived from original Michael Abrash article in
  * Dr. Dobb's Journal/Graphics Programming Black Book
@@ -112,12 +117,13 @@ static void driver_update(void)
 		screen = 0xA0000;
 		for (y = 0; y < fb_dos.h; y++) {
 			if (fb_gfx->dirty[y]) {
-				for (x = 0; x < fb_dos.w; x += 4, screen++) {
-					_farnspokeb(screen, buffer[x]);
-				}
-			} else {
-				screen += (unsigned long)fb_dos.w / 4ul;
+				FB_DAMAGE_ROW span = fb_hDamageRow(fb_gfx, y, fb_dos.w);
+				/* Each plane contains every fourth pixel. */
+				int first = (span.left + 3 - plane) & ~3;
+				for (x = first; x + plane < span.right; x += 4)
+					_farnspokeb(screen + (unsigned long)x / 4ul, buffer[x]);
 			}
+			screen += (unsigned long)fb_dos.w / 4ul;
 			buffer += fb_dos.w;
 		}
 	}
@@ -131,3 +137,5 @@ static int *driver_fetch_modes(int depth, int *size)
 	*size = sizeof(modes) / sizeof(int);
 	return memcpy((void*)malloc(sizeof(modes)), modes, sizeof(modes));
 }
+
+/* end of gfx_driver_modex.c */

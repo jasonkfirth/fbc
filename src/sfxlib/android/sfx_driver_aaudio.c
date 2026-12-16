@@ -1,3 +1,8 @@
+/*
+ * FreeBASIC sfxlib: sfx_driver_aaudio.c
+ * Load AAudio dynamically and synchronize output with stream shutdown.
+ * The driver selector owns fallback to OpenSL ES.
+ */
 #include "../fb_sfx.h"
 #include "../fb_sfx_internal.h"
 #include "../fb_sfx_driver.h"
@@ -45,8 +50,11 @@ static int load_api(void)
 	if (api.lib)
 		return 0;
 
+#if __ANDROID_API__ >= 21
 	if (android_get_device_api_level() < 26)
 		return -1;
+#endif
+	/* On older NDKs dlopen itself is the availability check. */
 
 	api.lib = dlopen("libaaudio.so", RTLD_NOW | RTLD_LOCAL);
 	if (!api.lib)
@@ -218,3 +226,5 @@ const FB_SFX_DRIVER fb_sfxDriverAAudio =
 	NULL,
 	NULL
 };
+
+/* end of sfx_driver_aaudio.c */

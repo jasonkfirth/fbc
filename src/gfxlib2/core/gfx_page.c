@@ -178,7 +178,7 @@ FBCALL int fb_GfxFlip(int from_page, int to_page)
 		fb_hMemCpy(fb_gfx->con_pages[dest_page], fb_gfx->con_pages[src_page], text_size);
 	if (lock) {
 		if (context->view_h > 0)
-			fb_hMemSet(fb_gfx->dirty + context->view_y, TRUE,
+			fb_hDamageMark(fb_gfx, context->view_x, context->view_y, (size_t)context->view_w,
 			           (size_t)context->view_h);
 		DRIVER_UNLOCK();
 		update_driver();
@@ -228,7 +228,7 @@ int fb_GfxPageSet(int work_page, int visible_page)
 		fb_gfx->framebuffer = fb_gfx->page[visible_page];
 		fb_gfx->visible_page = visible_page;
 		if (fb_gfx->h > 0)
-			fb_hMemSet(fb_gfx->dirty, TRUE, (size_t)fb_gfx->h);
+			fb_hDamageMark(fb_gfx, 0, 0, (size_t)fb_gfx->w, (size_t)fb_gfx->h);
 		DRIVER_UNLOCK();
 		update_driver();
 	}

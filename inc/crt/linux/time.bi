@@ -1,4 +1,7 @@
-''
+'' Project: FreeBASIC CRT bindings
+'' File: crt/linux/time.bi
+'' Share time types and C entry points across Linux and Android.
+'' Calendar calculations belong to libc.
 ''
 '' time -- header translated with help of SWIG FB wrapper
 ''
@@ -50,9 +53,17 @@ declare function localtime_r (byval __timer as time_t ptr, byval __tp as tm ptr)
 declare function asctime_r (byval __tp as tm ptr, byval __buf as zstring ptr) as zstring ptr
 declare function ctime_r (byval __timer as time_t ptr, byval __buf as zstring ptr) as zstring ptr
 
+#ifdef __FB_ANDROID__
+'' Bionic exports the public POSIX names only. Keep the existing BASIC
+'' identifiers for callers and map the two timezone name pointers as an array.
+extern __tzname(0 to 1) alias "tzname" as zstring ptr
+extern __daylight alias "daylight" as long
+extern __timezone alias "timezone" as clong
+#else
 extern __tzname as zstring * 2
 extern __daylight as long
 extern __timezone as clong
+#endif
 
 declare function timegm (byval __tp as tm ptr) as time_t
 declare function timelocal (byval __tp as tm ptr) as time_t
@@ -61,3 +72,5 @@ declare function dysize (byval __year as long) as long
 end extern
 
 #endif
+
+'' end of crt/linux/time.bi

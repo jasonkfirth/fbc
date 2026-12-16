@@ -29,6 +29,7 @@ Options:
                          target list (default: android-arm,android-aarch64,android-x86_64)
   --universal            Build an APK for ARMv7, ARM64 and x86_64
   --assets DIR           Add all files from DIR as current-directory APK assets
+  --desktop-gl PROFILE   Bundle API 9 ARMv7 software OpenGL (compat or core)
   --link-object FILE     Link a native prerequisite object (one ABI target only)
   --java-library FILE   Add a Java class library to the APK (repeatable)
   --env NAME=VALUE       Set an environment variable before the program starts
@@ -43,6 +44,7 @@ Options:
 Environment:
   ANDROID_HOME / ANDROID_SDK_ROOT   Android SDK location
   ANDROID_NDK_HOME                  Android NDK location
+  FBANDROID_API9_CC                 ARMv7 compiler wrapper for --api 9
   ANDROID_D8_JAR / D8_JAR           R8/D8 jar to use when no d8/dx tool exists
   ANDROID_DX_JAR / DX_JAR           dx jar to use when no d8/dx tool exists
   FBANDROID_PREFIX                  Install prefix (default: /usr)
@@ -435,6 +437,7 @@ keyboard_button="true"
 screen_orientation="unspecified"
 fbc_args=()
 project_sources=()
+desktop_gl=""
 native_objects=()
 project_pids=()
 java_libraries=()
@@ -463,6 +466,14 @@ while [ $# -gt 0 ]; do
 		--landscape) screen_orientation="landscape"; shift ;;
 		--assets)
 			asset_dir="$2"
+			shift 2
+			;;
+		--desktop-gl)
+			[ $# -ge 2 ] || die "--desktop-gl requires compat or core"
+			case "$2" in
+				compat|core) desktop_gl="$2" ;;
+				*) die "--desktop-gl requires compat or core" ;;
+			esac
 			shift 2
 			;;
 		--link-object)
@@ -516,14 +527,18 @@ while [ $# -gt 0 ]; do
 			fi
 			shift
 			;;
-		*)
-			if [ -z "$src" ] && [ "${1##*.}" = "bas" ]; then
+		*.[bB][aA][sS])
+			# DOS projects often retain uppercase extensions. Match the
+			# extension only, preserving the actual path on Unix hosts.
+			if [ -z "$src" ]; then
 				src="$1"
-			elif [ "${1##*.}" = "bas" ]; then
-				project_sources+=("$1")
 			else
-				fbc_args+=("$1")
+				project_sources+=("$1")
 			fi
+			shift
+			;;
+		*)
+			fbc_args+=("$1")
 			shift
 			;;
 	esac
@@ -622,6 +637,15 @@ for target_spec in $target_list; do
 done
 
 [ "${#target_keys[@]}" -gt 0 ] || die "no Android targets selected"
+
+if [ -n "$desktop_gl" ]; then
+	[[ "$api" == 9 && "${#target_keys[@]}" == 1 && "${target_keys[0]}" == android-arm ]] ||
+		die "--desktop-gl requires one API 9 android-arm target"
+	osmesa="$prefix/out/android-api9/mesa/fb-osmesa.o"
+	[ -f "$osmesa" ] || die "run build_scripts/android-api9.sh mesa first"
+	native_objects+=("$osmesa")
+	env_defs+=("FB_ANDROID_GL_PROFILE=$desktop_gl")
+fi
 
 if [ "${#native_objects[@]}" -gt 0 ]; then
 	[ "${#target_keys[@]}" -eq 1 ] || die "--link-object requires exactly one Android target"
@@ -804,6 +828,9 @@ for ((target_index = 0; target_index < ${#target_keys[@]}; ++target_index)); do
 	fi
 
 	cc="$prebuilt/bin/${triple}${api}-clang"
+	if [ "$api" = 9 ] && [ "$target_key" = android-arm ]; then
+		cc="${FBANDROID_API9_CC:?Set FBANDROID_API9_CC to the API 9 compiler wrapper}"
+	fi
 	[ -x "$cc" ] || cc="$cc.exe"
 	[ -x "$cc" ] || die "NDK compiler not found: $cc"
 
@@ -985,7 +1012,15 @@ for ((target_index = 0; target_index < ${#target_keys[@]}; ++target_index)); do
 		-llog -landroid -lEGL -lGLESv2 -lOpenSLES
 		"${android_graphics_libraries[@]}"
 		-ldl -lm
+		# The C-only compiler pass does not forward zlib.bi's library
+		# directive. Use the NDK copy only for programs importing zlib.
+		-Wl,--push-state,--as-needed -lz -Wl,--pop-state
 	)
+	if [ -n "$desktop_gl" ]; then
+		# Bionic also loads GLES for the platform. Keep overlapping GL
+		# calls bound to the same dispatch table as the OSMesa context.
+		link_args+=(-Wl,-Bsymbolic-functions -Wl,--gc-sections)
+	fi
 	link_response="$target_tmp/link.rsp"
 	: > "$link_response"
 	for link_arg in "${link_args[@]}"; do

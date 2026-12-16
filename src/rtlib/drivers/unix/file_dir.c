@@ -8,6 +8,9 @@
 #include "../../fb.h"
 #include <sys/stat.h>
 #include <dirent.h>
+#ifdef HOST_ANDROID
+#include "../android/file_legacy.h"
+#endif
 
 typedef struct _FB_DIRCTX {
 	int in_use;
@@ -36,7 +39,7 @@ static void close_dir ( void )
 	close_dir_internal( ctx );
 }
 
-static int get_attrib ( char *name, struct stat *info )
+static int get_attrib ( const char *name, struct stat *info )
 {
 	int attrib = 0;
 	mode_t mask;
@@ -148,7 +151,12 @@ FBCALL FBSTRING_ACCESS *fb_Dir( FBSTRING_ACCESS *filespec, int attrib, int *out_
 	FBSTRING_ACCESS *res;
 	ssize_t len;
 	int tmp_attrib;
-	char *name, *p;
+	const char *name;
+	char *p;
+#ifdef HOST_ANDROID
+	/* The selected basename remains live until the final BASIC string copy. */
+	char resolved[PATH_MAX];
+#endif
 	struct stat	info;
 	
 	if( out_attrib == NULL ) 
@@ -208,15 +216,20 @@ FBCALL FBSTRING_ACCESS *fb_Dir( FBSTRING_ACCESS *filespec, int attrib, int *out_
 		}
 		else
 		{
-			/* no pattern, use stat on single file */
-			if( !stat( filespec->data, &info ) )
+			/* A direct DIR query must see the same file as OPEN. Keep
+			   wildcard enumeration on the original directory stream. */
+			const char *path = filespec->data;
+#ifdef HOST_ANDROID
+			path = fb_hAndroidReadPath( path, "r", resolved );
+#endif
+			if( !stat( path, &info ) )
 			{
-				tmp_attrib = get_attrib( filespec->data, &info );
+				tmp_attrib = get_attrib( path, &info );
 				if( (tmp_attrib & ~attrib ) == 0 )
 				{
-					name = strrchr( filespec->data, '/' );
+					name = strrchr( path, '/' );
 					if( !name )
-						name = filespec->data;
+						name = path;
 					else
 						name++;
 					*out_attrib = tmp_attrib;

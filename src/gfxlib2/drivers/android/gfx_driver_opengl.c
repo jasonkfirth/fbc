@@ -6,8 +6,8 @@
  *
  * Purpose:
  *
- *     Provide an EGL-backed OpenGL ES context for Android NativeActivity
- *     windows.
+ *     Select the linked desktop GL provider or create an OpenGL ES
+ *     context for an Android NativeActivity window.
  *
  * Responsibilities:
  *
@@ -24,6 +24,7 @@
 
 #ifndef DISABLE_OPENGL
 
+#include "osmesa/provider.h"
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <android/native_window.h>
@@ -31,6 +32,16 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+
+/* The optional object supplies both the desktop GL symbols and their
+ * dispatch table. Never mix direct calls from one GL library with procedure
+ * addresses or a current context from the other one. */
+#pragma weak fb_android_osmesa_provider
+
+int fb_hAndroidUsesSoftwareGL(void)
+{
+	return fb_android_osmesa_provider != NULL;
+}
 
 typedef struct FB_ANDROID_EGL_STATE
 {
@@ -240,6 +251,22 @@ int fb_hAndroidOpenGLInit(char *title, int w, int h, int depth, int refresh_rate
 	if (result != 0)
 		return result;
 
+	if (fb_hAndroidUsesSoftwareGL())
+	{
+		const FB_ANDROID_OSMESA *provider = fb_android_osmesa_provider();
+		if (provider->create(w, h, fb_gl_params.depth_bits, fb_gl_params.stencil_bits,
+		                     fb_gl_extensions, FBGL_EXTENSIONS_STRING_SIZE) != 0)
+		{
+			fb_hAndroidLog("Desktop OpenGL context creation failed");
+			fb_hAndroidOpenGLExit();
+			return -1;
+		}
+		fb_gl_params.num_samples = 0;
+		fb_gl_params.mode_2d = DRIVER_OGL_2D_NONE;
+		fb_gl_params.scale = 1;
+		return 0;
+	}
+
 	fb_android_egl.display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
 	if (fb_android_egl.display == EGL_NO_DISPLAY) {
 		android_egl_log_failure("eglGetDisplay");
@@ -254,7 +281,7 @@ int fb_hAndroidOpenGLInit(char *title, int w, int h, int depth, int refresh_rate
 		goto fail;
 	}
 	if (android_egl_choose_config() != 0) {
-		android_egl_log_failure("eglChooseConfig");
+		fb_hAndroidLog("No matching EGL window configuration for OpenGL ES 2");
 		goto fail;
 	}
 
@@ -296,6 +323,14 @@ fail:
 
 void fb_hAndroidOpenGLExit(void)
 {
+	if (fb_hAndroidUsesSoftwareGL())
+	{
+		fb_android_osmesa_provider()->destroy();
+		fb_gl_extensions[0] = '\0';
+		fb_hAndroidExit();
+		return;
+	}
+
 	android_egl_destroy_surface();
 
 	if ((fb_android_egl.display != EGL_NO_DISPLAY) &&
@@ -320,6 +355,12 @@ void fb_hAndroidOpenGLExit(void)
 
 void fb_hAndroidOpenGLFlip(void)
 {
+	if (fb_hAndroidUsesSoftwareGL())
+	{
+		fb_hAndroidPresentGL(fb_android_osmesa_provider()->finish());
+		return;
+	}
+
 	if (android_egl_make_surface_current() != 0)
 		return;
 
@@ -338,6 +379,9 @@ void *fb_hGL_GetProcAddress(const char *proc)
 
 	if (!proc || !proc[0])
 		return NULL;
+
+	if (fb_hAndroidUsesSoftwareGL())
+		return fb_android_osmesa_provider()->get_proc(proc);
 
 	address = fb_android_egl.gles_library ?
 	          dlsym(fb_android_egl.gles_library, proc) : NULL;
@@ -358,6 +402,11 @@ ssize_t fb_hAndroidOpenGLDisplayHandle(void)
 }
 
 #else
+
+int fb_hAndroidUsesSoftwareGL(void)
+{
+	return 0;
+}
 
 int fb_hAndroidOpenGLInit(char *title, int w, int h, int depth, int refresh_rate,
                          int flags, int require_api26)

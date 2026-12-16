@@ -37,6 +37,9 @@ int fb_hSimdAvailable(void)
 #ifdef HOST_AROS
 	/* The AROS ARM toolchain baseline is ARMv7-A with NEON-VFPv4. */
 	return TRUE;
+#elif defined(__ANDROID__) && __ANDROID_API__ < 18
+    /* Without getauxval we cannot assume the ARMv7 CPU supports NEON. */
+	return FALSE;
 #elif defined(HOST_LINUX) || defined(HOST_ANDROID)
 	return (getauxval(AT_HWCAP) & FB_GFX_ARM_HWCAP_NEON) != 0ul;
 #else

@@ -71,11 +71,12 @@ static void alpha_remover_blitter(unsigned char *dest, int pitch)
 
 	DBG_ASSERT((fb_win32.depth == 32) && (fb_gfx->scanline_size == 1));
 
-	for (y = fb_gfx->h; y; y--) {
-		if (*dirty) {
-			s = src;
-			d = dest;
-			for (x = fb_gfx->w; x; x--) {
+	for (y = 0; y < fb_gfx->h; ++y) {
+		if (dirty[y]) {
+			FB_DAMAGE_ROW span = fb_hDamageRow(fb_gfx, y, fb_gfx->w);
+			s = src + (size_t)span.left * sizeof(c);
+			d = dest + (size_t)span.left * sizeof(c);
+			for (x = span.left; x < span.right; ++x) {
 				memcpy(&c, s, sizeof(c));
 				s += sizeof(c);
 				c &= ~MASK_A_32;
@@ -282,7 +283,7 @@ static DWORD WINAPI gdi_thread( LPVOID param )
 #endif
 {
 	HANDLE running_event = param;
-	int i, y1, y2, h, scanline_size;
+	int i, scanline_size;
 	unsigned char *source, keystate[256];
 	HDC hdc;
 	RECT rect;
@@ -301,8 +302,10 @@ static DWORD WINAPI gdi_thread( LPVOID param )
 		scanline_size = fb_gfx->scanline_size;
 		rect.right = fb_win32.w;
 
-		hdc = GetDC(fb_win32.wnd);
-		if (fb_win32.is_palette_changed) {
+		FB_DAMAGE damage;
+		int pending = fb_hDamageBegin(fb_gfx, &damage);
+		hdc = (pending || fb_win32.is_palette_changed) ? GetDC(fb_win32.wnd) : NULL;
+		if (hdc && fb_win32.is_palette_changed) {
 			/* Can't use fb_hMemCpy as structure layout is different :( */
 			for (i = 0; i < 256; i++) {
 				bitmap_info->bmiColors[i].rgbRed = fb_win32.palette[i].peRed;
@@ -315,39 +318,34 @@ static DWORD WINAPI gdi_thread( LPVOID param )
 			RealizePalette(hdc);
 			fb_win32.is_palette_changed = FALSE;
 		}
-		/* Only do a single SetDIBitsToDevice call per frame */
-		for (y1 = 0; y1 < fb_gfx->h; y1++) {
-			if (fb_gfx->dirty[y1]) {
-				for (y2 = fb_gfx->h - 1; !fb_gfx->dirty[y2]; y2--)
-					;
-
-				if (fb_win32.blitter) {
-					y1 *= scanline_size;
-					y2 *= scanline_size;
-					fb_win32.blitter(buffer, (fb_gfx->pitch + 3) & ~0x3);
-					source = buffer + (y1 * ((fb_gfx->pitch + 3) & ~0x3));
-				}
-				else
-				{
-					source = fb_gfx->framebuffer + (y1 * fb_gfx->pitch);
-				}
-				h = (y2 - y1 + 1);
-
-				SetDIBitsToDevice(hdc, 0, y1, (DWORD)fb_win32.w, (DWORD)h,
-						  0, 0, 0, (UINT)h, source, bitmap_info, DIB_RGB_COLORS);
-				
+		int success = !pending || hdc != NULL;
+		if (pending && hdc) {
+			int pitch = fb_gfx->pitch;
+			if (fb_win32.blitter) {
+				pitch = (pitch + 3) & ~3;
+				fb_win32.blitter(buffer, pitch);
+			}
+			for (int n = 0; n < damage.count; ++n) {
+				FB_DAMAGE_RECT r = damage.rect[n];
+				int top = r.top * scanline_size;
+				int height = (r.bottom - r.top) * scanline_size;
+				source = (fb_win32.blitter ? buffer : fb_gfx->framebuffer) +
+				         (size_t)top * (size_t)pitch;
+				/* The DIB still has its original stride. The horizontal
+				 * source offset is in pixels, not a pointer adjustment. */
+				if (SetDIBitsToDevice(hdc, r.left, top, (DWORD)(r.right - r.left),
+				        (DWORD)height, r.left, 0, 0, (UINT)height, source,
+				        bitmap_info, DIB_RGB_COLORS) != height)
+					success = FALSE;
 				if (fb_win32.version < 0x500) {
-					rect.top = y1;
-					rect.bottom = h;
+					SetRect(&rect, r.left, top, r.right, top + height);
 					InvalidateRect(fb_win32.wnd, &rect, FALSE);
 				}
-				
-				break;
 			}
 		}
-		ReleaseDC(fb_win32.wnd, hdc);
-
-		fb_hMemSet(fb_gfx->dirty, FALSE, (size_t)fb_win32.h);
+		if (hdc)
+			ReleaseDC(fb_win32.wnd, hdc);
+		fb_hDamageEnd(fb_gfx, success);
 
         if( fb_win32.is_active ) {
             GetKeyboardState(keystate);

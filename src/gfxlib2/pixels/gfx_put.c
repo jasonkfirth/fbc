@@ -192,7 +192,7 @@ FBCALL int fb_GfxPut(void *target, float fx, float fy, unsigned char *src, int x
 
 	DRIVER_LOCK();
 	putter(src, context->line[y] + (x * context->target_bpp), w, h, pitch, context->target_pitch, alpha, blender, param);
-	SET_DIRTY(context, y, (size_t)h);
+	SET_DIRTY_RECT(context, x, y, w, h);
 	DRIVER_UNLOCK();
 
 	FB_GRAPHICS_UNLOCK( );

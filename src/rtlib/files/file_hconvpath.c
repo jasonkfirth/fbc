@@ -22,6 +22,9 @@
 
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef HOST_ANDROID
+#include "../drivers/android/file_legacy.h"
+#endif
 
 /* ------------------------------------------------------------------------- */
 /* Path separator conversion                                                 */
@@ -52,11 +55,19 @@ void fb_hConvertPath( char *path )
 
 FILE *fb_hOpenFile( const char *path, const char *mode )
 {
+#ifdef HOST_ANDROID
+	char resolved[PATH_MAX];
+	path = fb_hAndroidReadPath( path, mode, resolved );
+#endif
 	return fopen( path, mode );
 }
 
 FILE *fb_hReopenFile( const char *path, const char *mode, FILE *stream )
 {
+#ifdef HOST_ANDROID
+	char resolved[PATH_MAX];
+	path = fb_hAndroidReadPath( path, mode, resolved );
+#endif
 	return freopen( path, mode, stream );
 }
 

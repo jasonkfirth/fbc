@@ -24,7 +24,9 @@
 #define FB_CONSOLE_MAXPAGES 1
 
 /* Relying on -D_FILE_OFFSET_BITS=64 to transparently remap to off64_t */
-#if !defined _FILE_OFFSET_BITS || _FILE_OFFSET_BITS != 64
+#if defined(HOST_ANDROID) && __ANDROID_API__ < 12
+/* Keep off_t consistent with the 32-bit bionic ABI selected in fb_config.h. */
+#elif !defined _FILE_OFFSET_BITS || _FILE_OFFSET_BITS != 64
 #error Expected _FILE_OFFSET_BITS=64
 #endif
 typedef off_t fb_off_t;

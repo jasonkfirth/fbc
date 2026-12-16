@@ -38,6 +38,9 @@ unsigned int fb_sfxSimdCapabilities(void)
 #if defined(__AROS__)
     /* The AROS ARM toolchain baseline is ARMv7-A with NEON-VFPv4. */
     return FB_SFX_SIMD_NEON;
+#elif defined(__ANDROID__) && __ANDROID_API__ < 18
+    /* Without getauxval we cannot assume the ARMv7 CPU supports NEON. */
+    return 0u;
 #elif defined(__linux__) || defined(__ANDROID__)
     if ((getauxval(AT_HWCAP) & FB_SFX_ARM_HWCAP_NEON) != 0ul)
         return FB_SFX_SIMD_NEON;

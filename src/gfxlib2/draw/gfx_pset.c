@@ -99,7 +99,7 @@ FBCALL void fb_GfxPset(void *target, float fx, float fy, unsigned int color, int
 	if (fb_gfx->framebuffer == context->line[0]) {
 		DRIVER_LOCK();
 		context->put_pixel(context, x, y, color);
-		fb_gfx->dirty[y] = TRUE;
+		fb_hDamageMark(fb_gfx, x, y, 1, 1);
 		DRIVER_UNLOCK();
 	} else {
 		context->put_pixel(context, x, y, color);
@@ -187,7 +187,7 @@ FBCALL int fb_GfxDrawPointBatch(const FB_GFX_POINT_BATCH_ITEM *points, int count
 
 		context->put_pixel(context, x, y, color);
 		if (fb_gfx->framebuffer == context->line[0])
-			fb_gfx->dirty[y] = TRUE;
+			fb_hDamageMark(fb_gfx, x, y, 1, 1);
 	}
 	DRIVER_UNLOCK();
 	FB_GRAPHICS_UNLOCK();

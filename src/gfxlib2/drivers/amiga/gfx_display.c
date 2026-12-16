@@ -26,6 +26,7 @@
 */
 
 #include "fb_gfx_amiga.h"
+#include "../gfx_packed_page.h"
 
 #include <cybergraphx/cybergraphics.h>
 #include <exec/memory.h>
@@ -82,27 +83,13 @@ static void amiga_close_libraries(void)
     IntuitionBase = NULL;
 }
 
-static void amiga_source_rgb(const unsigned char *source, int x,
-    unsigned char *red, unsigned char *green, unsigned char *blue)
+/* Private true-colour palettes use a 24-bit RGB key. Ignore alpha
+   when deciding whether another pen is required. */
+static inline unsigned int amiga_source_colour(const unsigned char *source, int x)
 {
-    unsigned int pixel;
-
-    if (fb_gfx->depth <= 8) {
-        pixel = fb_gfx->device_palette[source[x]];
-        *red = (unsigned char)(pixel & 255U);
-        *green = (unsigned char)((pixel >> 8) & 255U);
-        *blue = (unsigned char)((pixel >> 16) & 255U);
-    } else if (fb_gfx->depth == 16) {
-        pixel = ((const unsigned short *)source)[x];
-        *red = (unsigned char)(((pixel >> 11) & 31U) * 255U / 31U);
-        *green = (unsigned char)(((pixel >> 5) & 63U) * 255U / 63U);
-        *blue = (unsigned char)((pixel & 31U) * 255U / 31U);
-    } else {
-        pixel = ((const unsigned int *)source)[x];
-        *red = (unsigned char)((pixel >> 16) & 255U);
-        *green = (unsigned char)((pixel >> 8) & 255U);
-        *blue = (unsigned char)(pixel & 255U);
-    }
+    if (fb_gfx->depth == 16)
+        return fb_hExpand565(((const FB_PACKED_HALF *)source)[x]);
+    return ((const FB_PACKED_WORD *)source)[x] & 0x00ffffffU;
 }
 
 void fb_amigaGfxSetPalette(int index, int red, int green, int blue)
@@ -234,34 +221,62 @@ static void amiga_reset_colour_table(void)
         amiga_colour_pen(ui_colours[index]);
 }
 
-static int amiga_colour_row_changed(int row)
+/* Palette and cache storage follow display rows. Modes 2 and 8 read
+   each logical source row twice before its dirty flag can be retired. */
+static const unsigned char *amiga_source_row(int row)
 {
-    const unsigned char *source;
-    if (fb_gfx->dirty != NULL && !fb_gfx->dirty[row]) return FALSE;
-    if (fb_amiga_gfx.present_cache == NULL ||
-        !fb_amiga_gfx.present_cache_valid[row]) return TRUE;
-    source = fb_gfx->framebuffer + (size_t)row * (size_t)fb_gfx->pitch;
-    return memcmp(source, fb_amiga_gfx.present_cache +
-        (size_t)row * fb_amiga_gfx.present_cache_row_bytes,
-        fb_amiga_gfx.present_cache_row_bytes) != 0;
+    return fb_gfx->framebuffer +
+        (size_t)(row / fb_gfx->scanline_size) * (size_t)fb_gfx->pitch;
+}
+
+/* Compare each marked planar row once under the graphics lock. A
+   palette remap can still force a complete upload in the next phase.
+   The cache has one validity byte per physical row, so a failed second
+   copy of a doubled scanline cannot be hidden by a successful first one. */
+static int amiga_planar_changes(void)
+{
+    int y, copy, changed = FALSE;
+    int repeat = fb_gfx->scanline_size;
+
+    if (!fb_gfx->dirty) return TRUE;
+    for (y = 0; y < fb_gfx->h; ++y) {
+        if (!fb_gfx->dirty[y]) continue;
+        if (fb_amiga_gfx.present_cache) {
+            size_t bytes = fb_amiga_gfx.present_cache_row_bytes;
+            const unsigned char *source = fb_gfx->framebuffer +
+                (size_t)y * (size_t)fb_gfx->pitch;
+            for (copy = 0; copy < repeat; ++copy) {
+                int row = y * repeat + copy;
+                if (!fb_amiga_gfx.present_cache_valid[row] ||
+                    memcmp(source, fb_amiga_gfx.present_cache + (size_t)row * bytes, bytes))
+                    break;
+            }
+            if (copy == repeat) {
+                fb_gfx->dirty[y] = FALSE;
+                continue;
+            }
+        }
+        changed = TRUE;
+    }
+    return changed;
 }
 
 static int amiga_collect_colour_row(int row)
 {
-    const unsigned char *source = fb_gfx->framebuffer +
-        (size_t)row * (size_t)fb_gfx->pitch;
+    const unsigned char *source = amiga_source_row(row);
     unsigned char *pixels = amiga_colour_pixels +
         (size_t)row * (size_t)fb_amiga_gfx.width;
-    int x;
+    int x, pen = -1;
+    unsigned int previous = 0;
 
+    /* Flat backgrounds and text runs frequently reuse the last pen. */
     for (x = 0; x < fb_amiga_gfx.width; ++x) {
-        unsigned char red, green, blue;
-        unsigned int colour;
-        int pen;
-        amiga_source_rgb(source, x, &red, &green, &blue);
-        colour = ((unsigned int)red << 16) | ((unsigned int)green << 8) | blue;
-        pen = amiga_colour_pen(colour);
-        if (pen < 0) return FALSE;
+        unsigned int colour = amiga_source_colour(source, x);
+        if (pen < 0 || colour != previous) {
+            pen = amiga_colour_pen(colour);
+            if (pen < 0) return FALSE;
+            previous = colour;
+        }
         pixels[x] = (unsigned char)pen;
     }
     return TRUE;
@@ -368,13 +383,9 @@ static int amiga_prepare_dominant_colours(void)
     /* The framebuffer allocation already bounds width*height to size_t.
        Each pixel belongs to one bucket, so bucket counts cannot overflow. */
     for (row = 0; row < fb_amiga_gfx.height; ++row) {
-        const unsigned char *source = fb_gfx->framebuffer +
-            (size_t)row * (size_t)fb_gfx->pitch;
+        const unsigned char *source = amiga_source_row(row);
         for (x = 0; x < fb_amiga_gfx.width; ++x) {
-            unsigned char red, green, blue;
-            unsigned int colour;
-            amiga_source_rgb(source, x, &red, &green, &blue);
-            colour = ((unsigned int)red << 16) | ((unsigned int)green << 8) | blue;
+            unsigned int colour = amiga_source_colour(source, x);
             index = amiga_frame_colour_index(colour, TRUE);
             if (index < 0) return FALSE;
             ++amiga_frame_colours[index].count;
@@ -430,15 +441,11 @@ static int amiga_prepare_dominant_colours(void)
         }
     }
     for (row = 0; row < fb_amiga_gfx.height; ++row) {
-        const unsigned char *source = fb_gfx->framebuffer +
-            (size_t)row * (size_t)fb_gfx->pitch;
+        const unsigned char *source = amiga_source_row(row);
         unsigned char *pixels = amiga_colour_pixels +
             (size_t)row * (size_t)fb_amiga_gfx.width;
         for (x = 0; x < fb_amiga_gfx.width; ++x) {
-            unsigned char red, green, blue;
-            unsigned int colour;
-            amiga_source_rgb(source, x, &red, &green, &blue);
-            colour = ((unsigned int)red << 16) | ((unsigned int)green << 8) | blue;
+            unsigned int colour = amiga_source_colour(source, x);
             index = amiga_frame_colour_index(colour, FALSE);
             if (index < 0) return FALSE;
             pixels[x] = (unsigned char)amiga_frame_colours[index].pen;
@@ -456,17 +463,14 @@ static int amiga_prepare_dominant_colours(void)
    separate from this native pen cache. */
 static int amiga_prepare_colour_frame(void)
 {
-    int row, changed = FALSE;
+    int row;
     int was_private = amiga_palette_mode != AMIGA_PALETTE_FIXED;
     int first_new = amiga_colour_count;
 
-    for (row = 0; row < fb_amiga_gfx.height; ++row)
-        if (amiga_colour_row_changed(row)) { changed = TRUE; break; }
-    if (!changed) return FALSE;
-
     if (amiga_palette_mode == AMIGA_PALETTE_EXACT) {
         for (row = 0; row < fb_amiga_gfx.height; ++row) {
-            if (amiga_colour_row_changed(row) && !amiga_collect_colour_row(row))
+            if ((!fb_gfx->dirty || fb_gfx->dirty[row / fb_gfx->scanline_size]) &&
+                !amiga_collect_colour_row(row))
                 break;
         }
         if (row == fb_amiga_gfx.height) {
@@ -573,6 +577,31 @@ static struct Screen *amiga_open_private_screen(ULONG mode_id, int width,
         SA_Depth, (ULONG)fb_amiga_gfx.screen_depth,
         SA_Title, (ULONG)(title != NULL ? title : "FreeBASIC"),
         SA_ShowTitle, FALSE, SA_Quiet, TRUE, TAG_DONE);
+}
+
+/* Keep RTG scratch space small on machines sharing RAM with the
+   application. One complete row is sufficient even if a larger band
+   cannot be allocated. Planar WritePixelLine8 always uses a single row. */
+#define AMIGA_RTG_ROWS 16
+#define AMIGA_RTG_BYTES (32U * 1024U)
+
+static unsigned char *amiga_allocate_rows(size_t *size, int height)
+{
+    unsigned char *buffer;
+    size_t rows;
+
+    if (*size == 0) return NULL;
+    rows = AMIGA_RTG_BYTES / *size;
+    if (rows > AMIGA_RTG_ROWS) rows = AMIGA_RTG_ROWS;
+    if (rows > (size_t)height) rows = (size_t)height;
+    if (fb_amiga_gfx.rtg && rows > 1) {
+        buffer = calloc(rows, *size);
+        if (buffer) {
+            *size *= rows;
+            return buffer;
+        }
+    }
+    return calloc(1, *size);
 }
 
 int fb_amigaGfxDisplayInit(const char *title, int width, int height,
@@ -805,9 +834,8 @@ int fb_amigaGfxDisplayInit(const char *title, int width, int height,
         fb_amiga_gfx.line_rastport.BitMap = fb_amiga_gfx.line_bitmap;
         if (fb_gfx->depth > 8) amiga_set_truecolour_palette();
     }
-    fb_amiga_gfx.present_buffer = malloc(fb_amiga_gfx.present_buffer_size);
+    fb_amiga_gfx.present_buffer = amiga_allocate_rows(&fb_amiga_gfx.present_buffer_size, height);
     if (fb_amiga_gfx.present_buffer == NULL) goto fail;
-    memset(fb_amiga_gfx.present_buffer, 0, fb_amiga_gfx.present_buffer_size);
     fb_amiga_gfx.width = width;
     fb_amiga_gfx.height = height;
     if (!fb_amiga_gfx.rtg && fb_gfx->depth > 8) {
@@ -882,9 +910,8 @@ int fb_amigaGfxResize(int width, int height)
     if (buffer_size == 0 || row_bytes == 0 || pixel_count == 0)
         return -1;
 
-    new_present_buffer = malloc(buffer_size);
+    new_present_buffer = amiga_allocate_rows(&buffer_size, height);
     if (new_present_buffer == NULL) goto fail;
-    memset(new_present_buffer, 0, buffer_size);
 
     if (!fb_amiga_gfx.rtg) {
         new_line_bitmap = AllocBitMap((ULONG)width, 1,
@@ -982,85 +1009,126 @@ void fb_amigaGfxInvalidate(void)
         memset(fb_amiga_gfx.present_cache_valid, FALSE, (size_t)fb_amiga_gfx.height);
 }
 
+/* CyberGraphX accepts several rows per call. Pack just the requested
+   columns so the source stride fits its UWORD even on a wide screen.
+   Never bridge a clean row: this scratch buffer retains no old pixels. */
+static int amiga_present_rtg(void)
+{
+    int y = 0;
+    int repeat = fb_gfx->scanline_size;
+    int width = fb_amiga_gfx.width;
+    int height = fb_amiga_gfx.height;
+
+    while (y < height) {
+        int logical = y / repeat;
+        FB_DAMAGE_ROW span;
+        int rows = 0, pixels;
+        size_t stride;
+
+        if (fb_gfx->dirty && !fb_gfx->dirty[logical]) {
+            y += repeat;
+            continue;
+        }
+        span = fb_hDamageRow(fb_gfx, logical, width);
+        pixels = span.right - span.left;
+        stride = (size_t)pixels * 4U;
+        if (pixels <= 0 || stride > USHRT_MAX || stride > fb_amiga_gfx.present_buffer_size)
+            return FALSE;
+
+        while (rows < AMIGA_RTG_ROWS && y + rows < height &&
+               (size_t)(rows + 1) * stride <= fb_amiga_gfx.present_buffer_size) {
+            int next = (y + rows) / repeat;
+            const unsigned char *source;
+            unsigned char *destination;
+            if (rows) {
+                FB_DAMAGE_ROW candidate;
+                if (fb_gfx->dirty && !fb_gfx->dirty[next]) break;
+                candidate = fb_hDamageRow(fb_gfx, next, width);
+                if (candidate.left != span.left || candidate.right != span.right) break;
+            }
+            source = fb_gfx->framebuffer + (size_t)next * (size_t)fb_gfx->pitch +
+                (size_t)span.left * (size_t)fb_gfx->bpp;
+            destination = fb_amiga_gfx.present_buffer + (size_t)rows * stride;
+            fb_hPackedLine(destination, source, pixels, fb_gfx->depth,
+                fb_gfx->device_palette, FB_PACKED_ARGB);
+            ++rows;
+        }
+        if (WritePixelArray(fb_amiga_gfx.present_buffer, 0, 0, (UWORD)stride,
+            fb_amiga_gfx.window->RPort,
+            (UWORD)(fb_amiga_gfx.window->BorderLeft + span.left),
+            (UWORD)(fb_amiga_gfx.window->BorderTop + y),
+            (UWORD)pixels, (UWORD)rows, RECTFMT_ARGB) != (ULONG)pixels * (ULONG)rows)
+            return FALSE;
+        y += rows;
+    }
+    return TRUE;
+}
+
 void fb_amigaGfxPresent(void)
 {
-    int row, force_all = FALSE;
+    int row, force_all = FALSE, success = TRUE;
 
-    if (!fb_amiga_gfx.active || fb_gfx == NULL ||
-        fb_gfx->framebuffer == NULL || fb_amiga_gfx.present_buffer == NULL)
+    if (!fb_amiga_gfx.active || !fb_amiga_gfx.window || !fb_amiga_gfx.present_buffer ||
+        !fb_hPackedSourceValid(fb_gfx, fb_amiga_gfx.width, fb_amiga_gfx.height))
         return;
 
+    if (fb_amiga_gfx.rtg) {
+        fb_hDamageEnd(fb_gfx, amiga_present_rtg());
+        return;
+    }
+    /* The screen core normalizes true-colour modes to 565 or 32-bit
+       words. The planar pen mapper reads only those two layouts. */
+    if (fb_gfx->depth > 8 && fb_gfx->depth != 16 && fb_gfx->depth != 32)
+        return;
+    if (!amiga_planar_changes()) return;
+
     fb_amigaGfxDebug("present begin");
-    if (!fb_amiga_gfx.rtg && fb_gfx->depth > 8 && amiga_colour_pixels != NULL)
+    if (fb_gfx->depth > 8 && amiga_colour_pixels != NULL)
         force_all = amiga_prepare_colour_frame();
 
     for (row = 0; row < fb_amiga_gfx.height; ++row) {
         const unsigned char *source;
-        unsigned char *cached = NULL;
         unsigned char *destination = fb_amiga_gfx.present_buffer;
+        LONG written;
         int x;
 
-        if (!force_all && fb_gfx->dirty != NULL && !fb_gfx->dirty[row]) continue;
-        source = fb_gfx->framebuffer + (size_t)row * (size_t)fb_gfx->pitch;
-        if (fb_amiga_gfx.present_cache != NULL) {
-            cached = fb_amiga_gfx.present_cache +
-                (size_t)row * fb_amiga_gfx.present_cache_row_bytes;
-            if (!force_all && fb_amiga_gfx.present_cache_valid[row] &&
-                memcmp(cached, source, fb_amiga_gfx.present_cache_row_bytes) == 0) {
-                if (fb_gfx->dirty != NULL) fb_gfx->dirty[row] = FALSE;
-                continue;
-            }
-        }
+        if (!force_all && fb_gfx->dirty && !fb_gfx->dirty[row / fb_gfx->scanline_size])
+            continue;
+        source = amiga_source_row(row);
+
+        /* WritePixelLine8 consumes a whole padded row, even for a single
+           pixel change. Indexed pages already contain native pen numbers. */
         if (amiga_palette_mode != AMIGA_PALETTE_FIXED) {
             memcpy(destination, amiga_colour_pixels +
                 (size_t)row * (size_t)fb_amiga_gfx.width,
                 (size_t)fb_amiga_gfx.width);
+        } else if (fb_gfx->depth <= 8) {
+            memcpy(destination, source, (size_t)fb_amiga_gfx.width);
         } else {
             for (x = 0; x < fb_amiga_gfx.width; ++x) {
-                unsigned char red, green, blue;
-
-                if (!fb_amiga_gfx.rtg && fb_gfx->depth <= 8) {
-                    destination[x] = source[x];
-                    continue;
-                }
-                amiga_source_rgb(source, x, &red, &green, &blue);
-                if (fb_amiga_gfx.rtg) {
-                    *destination++ = 255;
-                    *destination++ = red;
-                    *destination++ = green;
-                    *destination++ = blue;
-                } else
-                    destination[x] = fb_amiga_gfx.red_pen[red] |
-                        fb_amiga_gfx.green_pen[green] | fb_amiga_gfx.blue_pen[blue];
+                unsigned int colour = amiga_source_colour(source, x);
+                destination[x] = fb_amiga_gfx.red_pen[colour >> 16] |
+                    fb_amiga_gfx.green_pen[(colour >> 8) & 255U] |
+                    fb_amiga_gfx.blue_pen[colour & 255U];
             }
         }
-        if (fb_amiga_gfx.rtg)
-            WritePixelArray(fb_amiga_gfx.present_buffer, 0, 0,
-                (UWORD)(fb_amiga_gfx.width * 4), fb_amiga_gfx.window->RPort,
-                fb_amiga_gfx.window->BorderLeft,
-                (UWORD)(fb_amiga_gfx.window->BorderTop + row),
-                (UWORD)fb_amiga_gfx.width, 1, RECTFMT_ARGB);
-        else {
-            LONG written = WritePixelLine8(fb_amiga_gfx.window->RPort,
-                (ULONG)fb_amiga_gfx.window->BorderLeft,
-                (ULONG)(fb_amiga_gfx.window->BorderTop + row),
-                (ULONG)fb_amiga_gfx.width, fb_amiga_gfx.present_buffer,
-                &fb_amiga_gfx.line_rastport);
-            /* An incomplete native transfer must remain dirty for retry. */
-            if (written != fb_amiga_gfx.width) {
-                /* A palette remap may also upload rows that were not dirty. */
-                if (fb_gfx->dirty != NULL) fb_gfx->dirty[row] = TRUE;
-                if (fb_amiga_gfx.present_cache_valid != NULL)
-                    fb_amiga_gfx.present_cache_valid[row] = FALSE;
-                continue;
-            }
+        written = WritePixelLine8(fb_amiga_gfx.window->RPort,
+            (ULONG)fb_amiga_gfx.window->BorderLeft,
+            (ULONG)(fb_amiga_gfx.window->BorderTop + row),
+            (ULONG)fb_amiga_gfx.width, destination, &fb_amiga_gfx.line_rastport);
+        if (written != fb_amiga_gfx.width) {
+            success = FALSE;
+            if (fb_amiga_gfx.present_cache_valid)
+                fb_amiga_gfx.present_cache_valid[row] = FALSE;
+            continue;
         }
-        if (cached != NULL) {
-            memcpy(cached, source, fb_amiga_gfx.present_cache_row_bytes);
+        if (fb_amiga_gfx.present_cache) {
+            size_t bytes = fb_amiga_gfx.present_cache_row_bytes;
+            memcpy(fb_amiga_gfx.present_cache + (size_t)row * bytes, source, bytes);
             fb_amiga_gfx.present_cache_valid[row] = TRUE;
         }
-        if (fb_gfx->dirty != NULL) fb_gfx->dirty[row] = FALSE;
     }
+    fb_hDamageEnd(fb_gfx, success);
     fb_amigaGfxDebug("present end");
 }
 

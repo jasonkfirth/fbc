@@ -197,6 +197,9 @@ void fb_hGL_ScreenCreate(void)
 	texcoords[6] = ratio_w	; texcoords[7] = ratio_h;
 
 	ScreenTex = id;
+	/* Newly allocated texture storage has undefined contents. */
+	if (fb_gfx->dirty)
+		memset(fb_gfx->dirty, TRUE, (size_t)fb_gfx->h);
 }
 
 void fb_hGL_ImageDestroy(GLuint id)
@@ -433,31 +436,48 @@ void fb_hGL_SetupProjection(void)
 		fb_gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
 		fb_gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
 	}
-	switch(fb_gfx->depth){
-	case 32:
-	case 24:
-		fb_gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fb_gfx->w, fb_gfx->h, GL_BGRA, GL_UNSIGNED_BYTE, (unsigned char *)fb_gfx->framebuffer);
-		break;
-	case 16:
-	case 15:
+	/* ScreenTex is retained, but the context's back buffer need not be.
+	 * Restrict uploads without dropping the quad or an application swap.
+	 * PushClientAttrib above restores the application's unpack state. */
+	FB_DAMAGE damage;
+	/* MANUAL_SYNC also permits callers to write through SCREENPTR and
+	 * signal completion with FLIP. Reconcile those unbounded writes. */
+	if (fb_gl_params.mode_2d == DRIVER_OGL_2D_MANUAL_SYNC && fb_gfx->dirty)
+		fb_hDamageMark(fb_gfx, 0, 0, (size_t)fb_gfx->w, (size_t)fb_gfx->h);
+	if (fb_hDamageBegin(fb_gfx, &damage)) {
+		GLenum format = GL_BGRA;
+		GLenum type = GL_UNSIGNED_BYTE;
+		if (fb_gfx->depth <= 8) {
+			format = GL_COLOR_INDEX;
+			fb_gl.PixelTransferi(GL_MAP_COLOR, GL_TRUE);
+			fb_gl.PixelMapfv(GL_PIXEL_MAP_I_TO_R, 256, map_r);
+			fb_gl.PixelMapfv(GL_PIXEL_MAP_I_TO_G, 256, map_g);
+			fb_gl.PixelMapfv(GL_PIXEL_MAP_I_TO_B, 256, map_b);
+		} else if (fb_gfx->depth <= 16) {
+			format = GL_RGB;
+			type = GL_UNSIGNED_SHORT_5_6_5;
+		}
 		fb_gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
-		fb_gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fb_gfx->w, fb_gfx->h, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, (unsigned char *)fb_gfx->framebuffer);
-		break;
-	case 8:
-	case 4:
-	case 2:
-	case 1:
-		fb_gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
-		fb_gl.PixelTransferi(GL_MAP_COLOR, GL_TRUE );
-		fb_gl.PixelMapfv(GL_PIXEL_MAP_I_TO_R,256, map_r);
-		fb_gl.PixelMapfv(GL_PIXEL_MAP_I_TO_G,256, map_g);
-		fb_gl.PixelMapfv(GL_PIXEL_MAP_I_TO_B,256, map_b);
-
-		fb_gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fb_gfx->w, fb_gfx->h, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, (unsigned char *)fb_gfx->framebuffer);
-		break;
-	default:
-		break;
+		fb_gl.PixelStorei(GL_UNPACK_ROW_LENGTH, format == GL_COLOR_INDEX ? 0 : fb_gfx->pitch / fb_gfx->bpp);
+		fb_gl.PixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+		fb_gl.PixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+		for (int i = 0; i < damage.count; ++i) {
+			FB_DAMAGE_RECT r = damage.rect[i];
+			/* Software GL can misread rows during indexed colour expansion
+			 * when UNPACK_ROW_LENGTH exceeds the uploaded width. Gfxlib
+			 * stores indices tightly, so upload complete affected rows. */
+			if (format == GL_COLOR_INDEX) {
+				r.left = 0;
+				r.right = fb_gfx->w;
+			}
+			size_t offset = (size_t)r.top * (size_t)fb_gfx->pitch +
+			                (size_t)r.left * (size_t)fb_gfx->bpp;
+			fb_gl.TexSubImage2D(GL_TEXTURE_2D, 0, r.left, r.top,
+				r.right - r.left, r.bottom - r.top, format, type,
+				fb_gfx->framebuffer + offset);
+		}
 	}
+	fb_hDamageEnd(fb_gfx, TRUE);
 
 	fb_gl.Enable(GL_TEXTURE_2D);
 	fb_gl.DrawArrays(GL_TRIANGLE_FAN,0,4);

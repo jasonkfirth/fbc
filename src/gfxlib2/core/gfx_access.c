@@ -8,6 +8,9 @@
 /* low level screen access routines */
 
 #include "../fb_gfx.h"
+#ifdef HOST_ANDROID
+#include "../drivers/android/fb_gfx_android.h"
+#endif
 
 FBCALL void fb_GfxLock(void)
 {
@@ -37,14 +40,21 @@ FBCALL void fb_GfxUnlock(int start_line, int end_line)
 		end_line = fb_gfx->h - 1;
 	if ((fb_gfx->visible_page == context->work_page) && (start_line <= end_line) && (end_line < fb_gfx->h)) {
 		size_t lines = (size_t)(end_line - start_line) + 1;
-		fb_hMemSet(fb_gfx->dirty + start_line, TRUE, lines);
+		fb_hDamageMark(fb_gfx, 0, start_line, (size_t)fb_gfx->w, lines);
 	}
 
 	if (fb_gfx->lock_count != 0) {
 		--fb_gfx->lock_count;
 		if (fb_gfx->lock_count == 0)
 		{
-			fb_gfx->driver->unlock();
+#ifdef HOST_ANDROID
+			/* Only the software Android driver can hand a primitive's
+			   pending update to the NativeActivity event loop. */
+			if (start_line > end_line && fb_gfx->driver->unlock == fb_hAndroidUnlock)
+				fb_hAndroidUnlockDrawing();
+			else
+#endif
+				fb_gfx->driver->unlock();
 			/* SCREENUNLOCK ends a caller-owned frame. Internal driver
 			   unlocks pass an empty range and may occur inside a draw. */
 			if (start_line <= end_line)

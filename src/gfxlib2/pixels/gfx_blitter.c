@@ -62,8 +62,16 @@ static void fb_hBlitCopy(unsigned char *dest, int pitch)
 	copy_size = (size_t)fb_gfx->pitch;
 
 	for (y = fb_gfx->h * fb_gfx->scanline_size; y; y--) {
-		if (*dirty)
-			fb_hMemCpy(dest, src, copy_size);
+		if (*dirty) {
+			if (*dirty == FB_DAMAGE_SPAN && fb_gfx->damage) {
+				FB_DAMAGE_ROW span = fb_hDamageRow(fb_gfx, (int)(dirty - fb_gfx->dirty), fb_gfx->w);
+				size_t start = (size_t)span.left * (size_t)fb_gfx->bpp;
+				size_t bytes = (size_t)(span.right - span.left) * (size_t)fb_gfx->bpp;
+				if (start <= copy_size && bytes <= copy_size - start)
+					fb_hMemCpy(dest + start, src + start, bytes);
+			} else
+				fb_hMemCpy(dest, src, copy_size);
+		}
 		z++;
 		if (z >= fb_gfx->scanline_size) {
 			z = 0;

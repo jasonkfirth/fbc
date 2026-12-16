@@ -1,3 +1,8 @@
+/*
+ * FreeBASIC gfxlib2: fb_gfx_android.h
+ * Declare the Android display, input and lifecycle hooks shared by the
+ * graphics driver and its host. NativeActivity ownership stays in the APK.
+ */
 #ifndef FB_GFX_ANDROID_H
 #define FB_GFX_ANDROID_H
 
@@ -21,6 +26,8 @@ int fb_hAndroidInit(char *title, int w, int h, int depth, int refresh_rate, int 
 void fb_hAndroidExit(void);
 void fb_hAndroidLock(void);
 void fb_hAndroidUnlock(void);
+void fb_hAndroidUnlockDrawing(void);
+int fb_hAndroidFlushPending(void);
 void fb_hAndroidSetPalette(int index, int r, int g, int b);
 void fb_hAndroidWaitVSync(void);
 int fb_hAndroidGetMouse(int *x, int *y, int *z, int *buttons, int *clip);
@@ -30,6 +37,7 @@ int fb_hAndroidSetWindowPos(int x, int y);
 int *fb_hAndroidFetchModes(int depth, int *size);
 void fb_hAndroidPollEvents(void);
 void fb_hAndroidUpdate(void);
+void fb_hAndroidRedraw(void);
 void fb_hAndroidLog(const char *text);
 void fb_hAndroidScreenInfo(ssize_t *width, ssize_t *height, ssize_t *depth, ssize_t *refresh);
 ANativeWindow *fb_hAndroidAcquireWindow(unsigned *generation, int *can_render);
@@ -37,6 +45,8 @@ int fb_hAndroidOpenGLInit(char *title, int w, int h, int depth, int refresh_rate
                          int flags, int require_api26);
 void fb_hAndroidOpenGLExit(void);
 void fb_hAndroidOpenGLFlip(void);
+int fb_hAndroidUsesSoftwareGL(void);
+void fb_hAndroidPresentGL(const unsigned char *rgba_pixels);
 ssize_t fb_hAndroidOpenGLDisplayHandle(void);
 
 void fb_hAndroidSetActivity(ANativeActivity *activity);
@@ -72,3 +82,5 @@ int fb_hAndroidGetXPad(int id, ssize_t *buttons,
 #endif
 
 #endif
+
+/* end of fb_gfx_android.h */

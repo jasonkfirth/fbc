@@ -31,9 +31,45 @@ extern BView   *g_view;
 /* Framebuffer copy                                                          */
 /* ------------------------------------------------------------------------- */
 
-static bool fb_hHaikuCopyFramebuffer(BRect *damage, int first_line,
-    int last_line)
+/* A narrow edit should not convert every pixel on each affected line.
+   Match the BGR blitters exactly. Palette entries store red first, and
+   RGB565 channels are left-aligned with zeroes in the unused low bits. */
+static bool fb_hHaikuCopySpan(uint8_t *dst, int pitch, FB_DAMAGE_RECT r)
 {
+    bool indexed = fb_gfx->depth <= 8;
+    int bytes = indexed ? 1 : 2;
+    if ((!indexed && fb_gfx->depth != 16) || fb_gfx->bpp != bytes ||
+        (indexed && !fb_gfx->device_palette) || fb_gfx->pitch < fb_gfx->w * bytes ||
+        r.left < 0 || r.right > fb_gfx->w || r.left >= r.right)
+        return false;
+
+    for (int y = r.top; y < r.bottom; ++y) {
+        if (!fb_gfx->dirty[y])
+            continue;
+        const uint8_t *source = fb_gfx->framebuffer +
+            static_cast<size_t>(y) * fb_gfx->pitch;
+        uint8_t *line = dst + static_cast<size_t>(y) * pitch;
+        for (int x = r.left; x < r.right; ++x) {
+            uint32_t rgb;
+            if (indexed) {
+                uint32_t c = fb_gfx->device_palette[source[x]];
+                rgb = __builtin_bswap32(c) >> 8;
+            } else {
+                uint16_t c;
+                memcpy(&c, source + x * 2, sizeof(c));
+                rgb = ((c & 0xf800U) << 8) | ((c & 0x07e0U) << 5) | ((c & 31U) << 3);
+            }
+            memcpy(line + x * 4, &rgb, sizeof(rgb));
+        }
+    }
+    return true;
+}
+
+static bool fb_hHaikuCopyFramebuffer(BRect *damage, const FB_DAMAGE& regions, int index)
+{
+    FB_DAMAGE_RECT r = regions.rect[index];
+    int first_line = r.top;
+    int last_line = r.bottom - 1;
     if (!fb_gfx || !fb_gfx->framebuffer || !g_bmp || !damage ||
         fb_gfx->w <= 0 || fb_gfx->h <= 0 ||
         fb_gfx->scanline_size <= 0 || !fb_gfx->dirty)
@@ -70,6 +106,29 @@ static bool fb_hHaikuCopyFramebuffer(BRect *damage, int first_line,
         if (fb_gfx->pitch < fb_gfx->w * 4)
             return false;
 
+        /* If both corners changed, this band already needs its entire
+           bounding box drawn. Copy packed rows together, but never include
+           gaps or a partially marked row in the bulk transfer. */
+        if (fb_gfx->scanline_size == 1 && dst_pitch == fb_gfx->w * 4 &&
+            fb_gfx->pitch == dst_pitch && first_line < last_line) {
+            size_t offset = static_cast<size_t>(first_line) * dst_pitch;
+            size_t bytes = static_cast<size_t>(last_line - first_line + 1) * dst_pitch;
+            const uint8_t *src = fb_gfx->framebuffer + offset;
+            uint8_t *target = dst + offset;
+            if (memcmp(src, target, 4) && memcmp(src + bytes - 4, target + bytes - 4, 4)) {
+                int y = first_line;
+                while (y <= last_line && fb_gfx->dirty[y] &&
+                       fb_gfx->dirty[y] != FB_DAMAGE_SPAN)
+                    ++y;
+                if (y > last_line) {
+                    memcpy(target, src, bytes);
+                    damage->Set(0, static_cast<float>(first_line),
+                        static_cast<float>(fb_gfx->w - 1), static_cast<float>(last_line));
+                    return true;
+                }
+            }
+        }
+
         for (int y = first_line; y <= last_line; y++)
         {
             if (!fb_gfx->dirty[y])
@@ -80,21 +139,21 @@ static bool fb_hHaikuCopyFramebuffer(BRect *damage, int first_line,
             {
                 int physical_y = y * fb_gfx->scanline_size + repeat;
                 uint8_t *target = dst + (size_t)physical_y * (size_t)dst_pitch;
-                if (memcmp(source, target, (size_t)fb_gfx->w * 4) == 0)
+                FB_DAMAGE_ROW span = fb_hDamageRow(fb_gfx, y, fb_gfx->w);
+                size_t start = static_cast<size_t>(span.left) * 4;
+                size_t bytes = static_cast<size_t>(span.right - span.left) * 4;
+                if (fb_hDamageEqual(source + start, target + start, bytes))
                     continue;
-                int first_x = 0;
-                int last_x = fb_gfx->w - 1;
-                while (first_x < last_x &&
-                    memcmp(source + (size_t)first_x * 4,
-                        target + (size_t)first_x * 4, 4) == 0)
-                    first_x++;
-                while (last_x > first_x &&
-                    memcmp(source + (size_t)last_x * 4,
-                        target + (size_t)last_x * 4, 4) == 0)
-                    last_x--;
+                /* For a short marked span, finding the exact endpoints
+                   can cost more than copying one cache line. */
+                FB_DAMAGE_ROW changed = { 0, span.right - span.left };
+                if (bytes > 64)
+                    changed = fb_hDamageTrim(source + start, target + start, bytes, 4);
+                int first_x = span.left + changed.left;
+                int last_x = span.left + changed.right - 1;
                 memcpy(target + (size_t)first_x * 4,
                     source + (size_t)first_x * 4,
-                    (size_t)(last_x - first_x + 1) * 4);
+                    static_cast<size_t>(changed.right - changed.left) * 4);
                 BRect row_damage(static_cast<float>(first_x),
                     static_cast<float>(physical_y), static_cast<float>(last_x),
                     static_cast<float>(physical_y));
@@ -104,17 +163,18 @@ static bool fb_hHaikuCopyFramebuffer(BRect *damage, int first_line,
         return true;
     }
 
-    /* Palette and 16-bit modes retain the shared conversion blitter. Palette
-       changes can alter every pixel even when source bytes remain identical. */
+    /* For a single narrow rectangle, avoid setting up a full-row blit.
+       A half-width cutoff leaves large transfers to the optimized blitters. */
+    if (regions.count == 1 && fb_gfx->scanline_size == 1 &&
+        r.right - r.left <= fb_gfx->w / 2)
+        return fb_hHaikuCopySpan(dst, dst_pitch, r);
+
+    /* The shared blitter converts all marked rows in one pass. Its
+       caller sends only the affected rectangles to the view. */
     BLITTER *blitter = fb_hGetBlitter(32, FALSE);
     if (!blitter)
         return false;
     blitter(dst, dst_pitch);
-    *damage = BRect(0.0f,
-        static_cast<float>((int64_t)first_line * fb_gfx->scanline_size),
-        static_cast<float>(fb_gfx->w - 1),
-        static_cast<float>(((int64_t)last_line + 1) *
-            fb_gfx->scanline_size - 1));
     return true;
 }
 
@@ -128,33 +188,59 @@ void fb_hHaikuUpdate(void)
         fb_gfx->h <= 0)
         return;
 
-    /* Dirty markers are logical rows. The allocation also leaves space for
-       scanline replication, but the shared blitter consumes only h markers. */
-    const char *first = (const char*)memchr(
-        fb_gfx->dirty, TRUE, (size_t)fb_gfx->h);
-    if (!first)
-        return;
-    int first_line = (int)(first - fb_gfx->dirty);
-    int last_line = fb_gfx->h - 1;
-    while (last_line > first_line && !fb_gfx->dirty[last_line])
-        last_line--;
-
-    BWindow *win = g_view->Window();
-    /* Draw() and bitmap replacement use this same window lock. Failed copies
-       or locks leave dirty markers intact so a later unlock can retry. */
-    if (!win || !win->Lock())
-        return;
-    BRect damage;
-    if (fb_hHaikuCopyFramebuffer(&damage, first_line, last_line))
-    {
-        if (damage.IsValid())
-        {
-            /* Software views own the bitmap. Invalidate coalesces damage
-               without posting a message for every drawing primitive. */
-            static_cast<FBHaikuView*>(g_view)->InvalidateFramebufferRect(damage);
+    /* The driver mutex protects the source page and dirty bytes. Plan
+       the update before locking the window so app_server can draw the
+       previous bitmap during comparisons, including unchanged frames. */
+    FB_DAMAGE damage = {};
+    bool copied = true;
+    if (fb_gfx->depth == 32) {
+        /* BBitmap already retains the exact source bytes. Avoid allocating
+           a second comparison page for this mode. */
+        for (int row = 0; row < fb_gfx->h; ++row) {
+            if (!fb_gfx->dirty[row])
+                continue;
+            FB_DAMAGE_ROW span = fb_hDamageRow(fb_gfx, row, fb_gfx->w);
+            fb_hDamageAdd(&damage, span.left, row, span.right, row + 1);
         }
-        memset(fb_gfx->dirty, 0, (size_t)fb_gfx->h);
+        fb_hDamageCompact(&damage);
+    } else {
+        /* Indexed and RGB565 bytes cannot be compared to B_RGB32.
+           Refine broad SCREENUNLOCK writes against the source page.
+           Palette changes force rows even if their indices are unchanged. */
+        fb_hDamageBegin(fb_gfx, &damage);
     }
+
+    if (!damage.count) {
+        fb_hDamageEnd(fb_gfx, TRUE);
+        return;
+    }
+
+    /* Draw() and bitmap replacement share the BWindow lock. A failed
+       lock must discard any snapshot advanced by fb_hDamageBegin(). */
+    BWindow *win = g_view->Window();
+    if (!win || !win->Lock()) {
+        fb_hDamageEnd(fb_gfx, FALSE);
+        return;
+    }
+
+    for (int i = 0; i < damage.count; ++i) {
+        FB_DAMAGE_RECT r = damage.rect[i];
+        BRect changed;
+        if (fb_gfx->depth == 32 || i == 0) {
+            copied = fb_hHaikuCopyFramebuffer(&changed, damage, i);
+            if (!copied)
+                break;
+        }
+        if (fb_gfx->depth != 32) {
+            /* BRect includes the final pixel on both axes. */
+            int repeat = fb_gfx->scanline_size;
+            changed.Set(static_cast<float>(r.left), static_cast<float>(r.top * repeat),
+                static_cast<float>(r.right - 1), static_cast<float>(r.bottom * repeat - 1));
+        }
+        if (changed.IsValid())
+            static_cast<FBHaikuView*>(g_view)->InvalidateFramebufferRect(changed);
+    }
+    fb_hDamageEnd(fb_gfx, copied);
     win->Unlock();
 }
 

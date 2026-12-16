@@ -417,13 +417,13 @@ static DWORD WINAPI opengl_thread( LPVOID param )
 	while (fb_win32.is_running)
 	{
 		fb_hWin32Lock();
-		/* FB_GRAPHICS_LOCK( ); */
-		fb_wgl.MakeCurrent(hdc, hglrc);
-		fb_hGL_SetupProjection();
-		SwapBuffers(hdc);
-		fb_wgl.MakeCurrent(NULL, NULL);
+		if (fb_hDamagePending(fb_gfx)) {
+			fb_wgl.MakeCurrent(hdc, hglrc);
+			fb_hGL_SetupProjection();
+			SwapBuffers(hdc);
+			fb_wgl.MakeCurrent(NULL, NULL);
+		}
 		driver_poll_events();
-		/* FB_GRAPHICS_UNLOCK( ); */
 		fb_hWin32Unlock();
 		Sleep(10);
 	}

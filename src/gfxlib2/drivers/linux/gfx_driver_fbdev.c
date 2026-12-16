@@ -354,10 +354,10 @@ static int fbdev_use_write_access(const char *device_name)
 	return (strstr(sysfs_driver, "rockchip-drm") != NULL);
 }
 
-static int fbdev_write_framebuffer(void)
+static int fbdev_write_range(size_t offset, size_t remaining)
 {
-	size_t offset = 0;
-	size_t remaining = (size_t)device_info.smem_len;
+	if (offset > device_info.smem_len || remaining > device_info.smem_len - offset)
+		return -1;
 
 	while (remaining > 0) {
 		ssize_t bytes_written = pwrite(device_fd, framebuffer + offset,
@@ -378,6 +378,45 @@ static int fbdev_write_framebuffer(void)
 	}
 
 	return 0;
+}
+
+static int fbdev_write_framebuffer(void)
+{
+	return fbdev_write_range(0, (size_t)device_info.smem_len);
+}
+
+/* One contiguous write per band avoids a syscall per pixel row. Include
+ * pitch padding between the rows, but stop at the last visible byte. */
+static int fbdev_write_damage(const FB_DAMAGE *damage)
+{
+	size_t stride = device_info.line_length;
+	size_t bytes = (size_t)BYTES_PER_PIXEL(mode.bits_per_pixel);
+	size_t scale = (size_t)framebuffer_scale;
+	size_t repeat = (size_t)fb_gfx->scanline_size * scale;
+	size_t start = 0, end = 0;
+	if (device_info.type != FB_TYPE_PACKED_PIXELS || mode.bits_per_pixel < 8)
+		return fbdev_write_framebuffer();
+	for (int i = 0; i < damage->count; ++i) {
+		FB_DAMAGE_RECT r = damage->rect[i];
+		size_t first = framebuffer_offset + (size_t)r.top * repeat * stride +
+		               (size_t)r.left * scale * bytes;
+		size_t rows = (size_t)(r.bottom - r.top) * repeat;
+		size_t length = (rows - 1) * stride + (size_t)(r.right - r.left) * scale * bytes;
+		if (first > device_info.smem_len || length > device_info.smem_len - first)
+			return -1;
+		/* Two columns of damage can overlap in byte space because
+		 * pwrite includes the stride between successive rows. */
+		if (end && first <= end && first + length >= start) {
+			if (first < start) start = first;
+			if (first + length > end) end = first + length;
+			continue;
+		}
+		if (end && fbdev_write_range(start, end - start) < 0)
+			return -1;
+		start = first;
+		end = first + length;
+	}
+	return end ? fbdev_write_range(start, end - start) : 0;
 }
 
 #if defined HOST_X86 || defined HOST_X86_64
@@ -522,14 +561,15 @@ static void scaled_blitter(unsigned char *dest, int pitch)
 	blitter(scale_buffer, scale_pitch);
 
 	for (y = 0; y < fb_fbdev.h; y++) {
-		if (!fb_gfx->dirty[y])
+		int logical = y / fb_gfx->scanline_size;
+		if (!fb_gfx->dirty[logical])
 			continue;
-
+		FB_DAMAGE_ROW span = fb_hDamageRow(fb_gfx, logical, fb_fbdev.w);
 		src = scale_buffer + ((size_t)y * (size_t)scale_pitch);
 		for (sy = 0; sy < framebuffer_scale; sy++) {
 			dst = dest + ((((size_t)y * (size_t)framebuffer_scale) +
 			               (size_t)sy) * (size_t)pitch);
-			for (x = 0; x < fb_fbdev.w; x++) {
+			for (x = span.left; x < span.right; x++) {
 				src_pixel = src + ((size_t)x * (size_t)bytes_per_pixel);
 				for (sx = 0; sx < framebuffer_scale; sx++) {
 					dst_pixel = dst + ((((size_t)x * (size_t)framebuffer_scale) +
@@ -701,11 +741,16 @@ static void *driver_thread(void *arg)
 			}
 			if ((mouse_fd >= 0) && (mouse_shown))
 				fb_hSoftCursorPut(mouse_x, mouse_y);
-			scaled_blitter(framebuffer + framebuffer_offset, (int)device_info.line_length);
-			if (framebuffer_uses_write && !framebuffer_write_error &&
-			    (fbdev_write_framebuffer() < 0))
-				framebuffer_write_error = TRUE;
-			fb_hMemSet(fb_gfx->dirty, FALSE, (size_t)fb_fbdev.h);
+			FB_DAMAGE damage;
+			int success = TRUE;
+			if (fb_hDamageBegin(fb_gfx, &damage)) {
+				scaled_blitter(framebuffer + framebuffer_offset, (int)device_info.line_length);
+				if (framebuffer_uses_write) {
+					success = fbdev_write_damage(&damage) == 0;
+					framebuffer_write_error = !success;
+				}
+			}
+			fb_hDamageEnd(fb_gfx, success);
 			if ((mouse_fd >= 0) && (mouse_shown))
 				fb_hSoftCursorUnput(mouse_x, mouse_y);
 		}

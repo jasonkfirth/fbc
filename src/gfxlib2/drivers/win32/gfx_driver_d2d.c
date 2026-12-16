@@ -571,7 +571,9 @@ static int D2DDirectSetup(D2DGlobalState* pGlobalState, HWND hwnd)
 	UINT stride = 0;
 	
 	hwndRenderProps.hwnd = hwnd;
-	hwndRenderProps.presentOptions = D2D1_PRESENT_OPTIONS_IMMEDIATELY;
+	/* Partial draws rely on pixels outside the draw rectangle surviving Present. */
+	hwndRenderProps.presentOptions = D2D1_PRESENT_OPTIONS_IMMEDIATELY |
+		D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS;
 	hwndRenderProps.pixelSize.height = (UINT32)fb_win32.h;
 	hwndRenderProps.pixelSize.width = (UINT32)fb_win32.w;
 	stride = hwndRenderProps.pixelSize.width * 4;
@@ -646,110 +648,60 @@ static void D2DCommonPaintInternal(D2DGlobalState* pGlobalState)
 	D2D1_RECT_U dirtyRect;
 	D2D1_RECT_F drawRect;
 	D2D1_RECT_F sourceRect;
-	char* pDirtyStart, *pDirtyEnd;
-	const char* pFirstDirtyRow = NULL, *pLastDirtyRow = NULL;
-	unsigned char* pBitmapDataSrc = NULL;
+	FB_DAMAGE damage;
+	unsigned char *source;
 	UINT stride;
-	const ULONG ptrSize = sizeof(ULONG_PTR);
-	ULONG_PTR dirtyRows;
-	ULONG bitPos;
-	ptrdiff_t first_dirty_index, last_dirty_index;
-	size_t first_dirty_row, dirty_row_count, source_offset;
 	int scanlineSize;
 
 	fb_gfxDriverD2D.lock();
-
 	scanlineSize = fb_gfx->scanline_size;
-	if ((winWidth <= 0) || (winWidth > INT_MAX / 4) || (winHeight <= 0) ||
-	    (fb_gfx->h <= 0) || (scanlineSize <= 0) || !fb_gfx->dirty) {
+	if (winWidth <= 0 || winWidth > INT_MAX / 4 || winHeight <= 0 ||
+	    scanlineSize <= 0 || fb_gfx->h > winHeight / scanlineSize) {
 		fb_gfxDriverD2D.unlock();
 		return;
 	}
-	stride = (UINT)(winWidth * 4);
-	pDirtyStart = fb_gfx->dirty;
-	pDirtyEnd = pDirtyStart + (size_t)fb_gfx->h;
-	pFirstDirtyRow = (const char*)FB_MEMCHR(pDirtyStart, TRUE, (size_t)fb_gfx->h);
-	/* nothing's dirty, don't do anything */
-	if(!pFirstDirtyRow) {
+	if (!fb_hDamageBegin(fb_gfx, &damage)) {
+		fb_hDamageEnd(fb_gfx, TRUE);
 		fb_gfxDriverD2D.unlock();
 		return;
 	}
-	/* why is there strchr and strrchr, but not memchr and memrchr?
-	// anyway, since we're only searching for TRUE and not any character
-	// we optimize and look at ptr-size bytes per time, instead of just looping 
-	// over single ones.
-	*/
-	while((pDirtyEnd > pDirtyStart) && (PtrToUlong(pDirtyEnd) & (ptrSize - 1))) {
-		if(*(--pDirtyEnd)) {
-			pLastDirtyRow = pDirtyEnd;
-			goto fillInDirtyRect;
-		}
+	stride = (UINT)winWidth * 4u;
+	source = fb_gfx->framebuffer;
+	if (pGlobalState->pBlitter) {
+		source = pGlobalState->pTempBuffer;
+		pGlobalState->pBlitter(source, (int)stride);
 	}
-	dirtyRows = 0;
-	while((size_t)(pDirtyEnd - pDirtyStart) >= sizeof(dirtyRows)) {
-		pDirtyEnd -= sizeof(dirtyRows);
-		memcpy(&dirtyRows, pDirtyEnd, sizeof(dirtyRows));
-		if(dirtyRows != 0)
+	/* The retained D2D bitmap receives each region. The render target
+	 * can then paint their union, including clean gaps, in one pass. */
+	for (int i = 0; i < damage.count; ++i) {
+		FB_DAMAGE_RECT r = damage.rect[i];
+		D2D1_RECT_U part;
+		part.left = (UINT32)r.left;
+		part.right = (UINT32)r.right;
+		part.top = (UINT32)(r.top * scanlineSize);
+		part.bottom = (UINT32)(r.bottom * scanlineSize);
+		if (r.right > winWidth || (size_t)winHeight > SIZE_MAX / stride) {
+			hr = E_INVALIDARG;
 			break;
-	}
-	if(dirtyRows == 0) {
-		if(pDirtyEnd > pDirtyStart) {
-			memcpy(&dirtyRows, pDirtyStart, (size_t)(pDirtyEnd - pDirtyStart));
-			pDirtyEnd = pDirtyStart;
 		}
-		if(dirtyRows == 0) {
-			fb_gfxDriverD2D.unlock();
-			return;
+		size_t offset = (size_t)part.top * stride + (size_t)part.left * 4u;
+		hr = ID2D1Bitmap_CopyFromMemory(pBackBuffer, &part, source + offset, stride);
+		if (FAILED(hr))
+			break;
+		if (i == 0) dirtyRect = part;
+		else {
+			if (part.left < dirtyRect.left) dirtyRect.left = part.left;
+			if (part.top < dirtyRect.top) dirtyRect.top = part.top;
+			if (part.right > dirtyRect.right) dirtyRect.right = part.right;
+			if (part.bottom > dirtyRect.bottom) dirtyRect.bottom = part.bottom;
 		}
 	}
-#ifdef _WIN64
-	BitScanReverse64(&bitPos, dirtyRows);
-#else
-	BitScanReverse(&bitPos, dirtyRows);
-#endif
-	pLastDirtyRow = pDirtyEnd + ((bitPos >> 3) & (ptrSize - 1));
-fillInDirtyRect:
-	dirtyRect.left = 0;
-	dirtyRect.right = (UINT32)winWidth;
-	first_dirty_index = pFirstDirtyRow - pDirtyStart;
-	last_dirty_index = pLastDirtyRow - pDirtyStart;
-	if ((first_dirty_index < 0) || (last_dirty_index < first_dirty_index) ||
-	    (last_dirty_index >= fb_gfx->h)) {
-		fb_gfxDriverD2D.unlock();
-		return;
-	}
-	first_dirty_row = (size_t)first_dirty_index;
-	dirty_row_count = (size_t)last_dirty_index + 1u;
-	if (dirty_row_count > ((size_t)UINT_MAX / (size_t)scanlineSize)) {
-		fb_gfxDriverD2D.unlock();
-		return;
-	}
-	dirtyRect.top = (UINT32)(first_dirty_row * (size_t)scanlineSize);
-	dirtyRect.bottom = (UINT32)(dirty_row_count * (size_t)scanlineSize);
-	drawRect.left = (float)dirtyRect.left;
-	drawRect.right = (float)dirtyRect.right;
-	drawRect.top = (float)dirtyRect.top;
-	drawRect.bottom = (float)dirtyRect.bottom;
-
-	DBG_TEXT("%s - dirty rect L-%lu, T-%lu, R-%lu, B-%lu", dirtyRect.left, dirtyRect.top, dirtyRect.right, dirtyRect.bottom);
-
-	/* if we need to convert from BGRA to RGBA, then do that
-	// otherwise we can just direcly use the framebuffer 
-	*/
-	if(pGlobalState->pBlitter) {
-		pGlobalState->pBlitter(pBitmapDataSrc = pGlobalState->pTempBuffer, (int)stride);
-	}
-	else {
-		pBitmapDataSrc = fb_gfx->framebuffer;
-	}
-	if ((size_t)dirtyRect.top > ((size_t)-1 / (size_t)stride)) {
-		fb_gfxDriverD2D.unlock();
-		return;
-	}
-	source_offset = (size_t)stride * (size_t)dirtyRect.top;
-	pBitmapDataSrc += source_offset;
-
-	ID2D1Bitmap_CopyFromMemory(pBackBuffer, &dirtyRect, pBitmapDataSrc, stride);
+	if (FAILED(hr))
+		goto finish;
+	drawRect.left = (FLOAT)dirtyRect.left;
+	drawRect.right = (FLOAT)dirtyRect.right;
+	drawRect.top = (FLOAT)dirtyRect.top;
+	drawRect.bottom = (FLOAT)dirtyRect.bottom;
 
 	ID2D1RenderTarget_BeginDraw(pRT);
 	if(fb_hWin32IsWindowScalingEnabled()) {
@@ -776,9 +728,9 @@ fillInDirtyRect:
 		pGlobalState->Paint(pGlobalState, &dirtyRect);
 	}
 	hr = ID2D1RenderTarget_EndDraw(pRT, NULL, NULL);
-	/* If we have to reset the drawing surfaces, we mark it all dirty
-	// otherwise we mark it all clean */
-	fb_hMemSet(pDirtyStart, SUCCEEDED(hr) ? FALSE : TRUE, (size_t)winHeight);
+finish:
+	/* Upload and drawing failures both require a complete repaint. */
+	fb_hDamageEnd(fb_gfx, SUCCEEDED(hr));
 
 	fb_gfxDriverD2D.unlock();
 

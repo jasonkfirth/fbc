@@ -1,4 +1,7 @@
-/* VGA gfx driver */
+/* FreeBASIC gfxlib2: gfx_driver_vga.c
+ * Copy modified spans to VGA memory.
+ * Clipping and primitive rasterization belong to the drawing routines.
+ */
 
 #include "../../fb_gfx.h"
 #include "fb_gfx_dos.h"
@@ -216,8 +219,10 @@ static void driver_update(void)
 	for (y = 0; y < rows; y++, buffer += (unsigned int)row_bytes,
 	     screen += (unsigned int)row_bytes) {
 		if (fb_gfx->dirty[y]) {
-			movedata((unsigned int)_my_ds(), buffer, (unsigned int)_dos_ds,
-			         screen, row_bytes);
+			FB_DAMAGE_ROW span = fb_hDamageRow(fb_gfx, (int)y, fb_dos.w);
+			movedata((unsigned int)_my_ds(), buffer + (unsigned int)span.left,
+			         (unsigned int)_dos_ds, screen + (unsigned int)span.left,
+			         (size_t)(span.right - span.left));
 		}
 	}
 }
@@ -238,3 +243,5 @@ static int *driver_fetch_modes(int depth, int *size)
 	*size = (int)(sizeof(modes) / sizeof(modes[0]));
 	return result;
 }
+
+/* end of gfx_driver_vga.c */

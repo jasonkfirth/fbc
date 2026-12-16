@@ -1,4 +1,7 @@
-/* banked VESA gfx driver */
+/* FreeBASIC gfxlib2: gfx_driver_vesa_bnk.c
+ * Transfer modified spans across VESA bank boundaries.
+ * Clipping and primitive rasterization belong to the drawing routines.
+ */
 
 #include "../../fb_gfx.h"
 #include "fb_gfx_dos.h"
@@ -166,93 +169,70 @@ static void fb_dos_vesa_set_bank_int_end(void) { }
 
 static void driver_update(void)
 {
-	int curr_bank = -1;
-	unsigned char *memory_buffer;
-	unsigned char *framebuffer;
-	unsigned long bank_number;
-	unsigned long framebuffer_start;
-	unsigned long bank_size;
-	unsigned long bank_granularity;
-	unsigned long bank_add;
-	unsigned long todo;
-	size_t copy_size;
-	unsigned int height;
-	unsigned int y1, y2;
+	unsigned char *source;
+	unsigned long bank_size, granularity, base = 0;
+	int selected = FALSE;
+	unsigned int pitch = fb_dos.vesa_mode_info.BytesPerScanLine;
+	unsigned int bytes = (fb_dos.vesa_mode_info.BitsPerPixel + 7u) / 8u;
 
-	if( fb_gfx == NULL || fb_gfx->dirty == NULL || fb_dos.h <= 0 ||
-	    fb_gfx->pitch <= 0 || fb_dos.vesa_mode_info.WinSize == 0 ||
-	    fb_dos.vesa_mode_info.WinGranularity == 0 )
+	if (!fb_gfx || !fb_gfx->dirty || !fb_gfx->framebuffer || !fb_dos_vesa_set_bank ||
+	    fb_gfx->scanline_size <= 0 || !bytes || bytes > 4 || fb_dos.w <= 0 ||
+	    (unsigned int)fb_dos.w > pitch / bytes || fb_dos.h <= 0 ||
+	    (fb_dos.h - 1) / fb_gfx->scanline_size >= fb_gfx->h ||
+	    (blitter && (!buffer || fb_gfx->h > fb_dos.vesa_mode_info.YResolution / fb_gfx->scanline_size)) ||
+	    (!blitter && fb_gfx->pitch < fb_dos.w * (int)bytes))
 		return;
-	height = (unsigned int)fb_dos.h;
-
-	if( blitter )
-	{
-		blitter(buffer, fb_dos.vesa_mode_info.BytesPerScanLine);
-		framebuffer = buffer;
-	}
-	else
-	{
-		framebuffer = fb_gfx->framebuffer;
-	}
-	if( framebuffer == NULL || fb_dos_vesa_set_bank == NULL )
-		return;
-
 	bank_size = (unsigned long)fb_dos.vesa_mode_info.WinSize * 1024ul;
-	bank_granularity = (unsigned long)fb_dos.vesa_mode_info.WinGranularity * 1024ul;
-	bank_add = bank_size / bank_granularity;
-	if( bank_add == 0 )
+	granularity = (unsigned long)fb_dos.vesa_mode_info.WinGranularity * 1024ul;
+	if (!granularity || granularity > bank_size)
 		return;
-	
-	for (y1 = 0; y1 < height; y1++) {
-		if (fb_gfx->dirty[y1]) {
-			y2 = height;
-			while( y2 > y1 && !fb_gfx->dirty[y2 - 1] )
-				--y2;
-			if( y2 <= y1 )
-				return;
 
-			bank_number = ((unsigned long)y1 * (unsigned long)fb_gfx->pitch) / bank_granularity;
-			if( bank_number > USHRT_MAX )
-				return;
-			fb_dos_vesa_bank_number = (int)bank_number;
+	if (blitter)
+		blitter(buffer, (int)pitch);
+	source = blitter ? buffer : fb_gfx->framebuffer;
+	if (!source)
+		return;
 
-			framebuffer_start = bank_number * bank_granularity;
-			todo = ((unsigned long)y2 * (unsigned long)fb_gfx->pitch) - framebuffer_start;
-			memory_buffer = framebuffer + (size_t)framebuffer_start;
-			
-			while (todo > 0) {
-				/* select the appropriate bank */
-				if (curr_bank != fb_dos_vesa_bank_number) {
-					curr_bank = fb_dos_vesa_bank_number;
-					if( curr_bank < 0 || curr_bank > USHRT_MAX )
-						return;
-					fb_dos_vesa_set_bank();
-				}
-				
-				/* how much can we copy in one go? */
-				if (todo > bank_size)
-					copy_size = (size_t)bank_size;
-				else
-					copy_size = (size_t)todo;
-				if( copy_size == 0 )
-					return;
-				
-				/* copy a bank of data to the screen */
-				dosmemput(memory_buffer, copy_size, 0xA0000);
-				
-				/* move on to the next bank of data */
-				todo -= (unsigned long)copy_size;
-				memory_buffer += copy_size;
-				if( todo > 0 ) {
-					bank_number += bank_add;
-					if( bank_number > USHRT_MAX )
-						return;
-					fb_dos_vesa_bank_number = (int)bank_number;
-				}
+	/* The window size and bank selection granularity are independent.
+	 * Keep the selected window until a changed span crosses its end. */
+	for (int y = 0; y < fb_dos.h; ++y) {
+		int logical = y / fb_gfx->scanline_size;
+		if (!fb_gfx->dirty[logical])
+			continue;
+		FB_DAMAGE_ROW span = fb_hDamageRow(fb_gfx, logical, fb_dos.w);
+		unsigned long offset = (unsigned long)y * pitch + (unsigned long)span.left * bytes;
+		unsigned long remaining = (unsigned long)(span.right - span.left) * bytes;
+		unsigned char *src = source + (blitter ? (size_t)y * pitch :
+		                     (size_t)logical * (size_t)fb_gfx->pitch) + (size_t)span.left * bytes;
+		/* Preserve bulk DOS transfers when consecutive full rows have
+		 * identical source and video pitches. */
+		if (remaining == pitch && fb_gfx->scanline_size == 1 &&
+		    (blitter || (unsigned int)fb_gfx->pitch == pitch)) {
+			while (y + 1 < fb_dos.h && fb_gfx->dirty[y + 1] &&
+			       fb_gfx->dirty[y + 1] != FB_DAMAGE_SPAN) {
+				remaining += pitch;
+				++y;
 			}
-			
-			break;
+		}
+		while (remaining) {
+			if (!selected || offset - base >= bank_size) {
+				unsigned long bank = offset / granularity;
+				if (bank > USHRT_MAX)
+					return;
+				fb_dos_vesa_bank_number = (int)bank;
+				fb_dos_vesa_set_bank();
+				base = bank * granularity;
+				selected = TRUE;
+			}
+			unsigned long available = bank_size - (offset - base);
+			unsigned long n = remaining < available ? remaining : available;
+			dosmemput(src, (size_t)n, 0xA0000ul + (offset - base));
+			src += n;
+			offset += n;
+			remaining -= n;
 		}
 	}
 }
 static void end_of_driver_update(void) { /* do not remove */ }
+
+/* end of gfx_driver_vesa_bnk.c */

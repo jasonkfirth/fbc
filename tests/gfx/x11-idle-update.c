@@ -19,6 +19,7 @@ FBGFX *fb_gfx;
 X11DRIVER fb_x11;
 void *(*fb_hMemCpy)(void *, const void *, size_t) = memcpy;
 void *(*fb_hMemSet)(void *, int, size_t) = memset;
+FBCALL double fb_Timer(void) { return 1.0; }
 static int conversions, transfers, last_y, last_height;
 
 static void require(int condition, const char *message)
@@ -42,6 +43,8 @@ static void record_conversion(unsigned char *pixels, int pitch)
 	conversions++;
 }
 
+static int expected_x;
+
 int XPutImage(Display *display, Drawable drawable, GC gc, XImage *pixels,
 	int src_x, int src_y, int dst_x, int dst_y,
 	unsigned int width, unsigned int height)
@@ -50,9 +53,8 @@ int XPutImage(Display *display, Drawable drawable, GC gc, XImage *pixels,
 	(void)drawable;
 	(void)gc;
 	(void)pixels;
-	(void)src_x;
-	(void)dst_x;
-	require(width == 2 && src_y == dst_y, "dirty region coordinates changed");
+	require(src_x == expected_x && dst_x == expected_x, "wrong horizontal origin");
+	require(width == (unsigned int)(2 - expected_x) && src_y == dst_y, "dirty region coordinates changed");
 	transfers++;
 	last_y = src_y;
 	last_height = (int)height;
@@ -74,12 +76,15 @@ int main(void)
 	FBGFX graphics;
 	XImage pixels;
 	char dirty[3] = { 0, 0, 0 };
-	unsigned char storage[24] = { 0 };
+	unsigned char storage[48] = { 0 };
 	memset(&graphics, 0, sizeof(graphics));
 	memset(&pixels, 0, sizeof(pixels));
 	fb_gfx = &graphics;
 	graphics.dirty = dirty;
 	graphics.pitch = 8;
+	graphics.w = 2;
+	graphics.h = 3;
+	graphics.scanline_size = 1;
 	fb_x11.w = 2;
 	fb_x11.h = 3;
 	fb_x11.scale = 1;
@@ -105,6 +110,23 @@ int main(void)
 	x11_update();
 	require(conversions == 2 && transfers == 3,
 		"clean shared-memory frame performed presentation work");
+	fb_hDamageInit(&graphics);
+	expected_x = 1;
+	for (int shared = 0; shared <= 1; ++shared) {
+		is_shm = shared;
+		fb_hDamageMark(&graphics, 1, 1, 1, 1);
+		x11_update();
+		require(transfers == 4 + shared && last_y == 1 && last_height == 1,
+			"one pixel should require one narrow transfer");
+	}
+	/* SCREEN 8 duplicates each logical scanline on the display. */
+	graphics.scanline_size = 2;
+	fb_x11.h = 6;
+	fb_hDamageMark(&graphics, 1, 2, 1, 1);
+	x11_update();
+	require(transfers == 6 && last_y == 4 && last_height == 2,
+		"last logical row did not reach both physical scanlines");
+	fb_hDamageFree(&graphics);
 	puts("X11_IDLE_UPDATE=PASS");
 	return EXIT_SUCCESS;
 }

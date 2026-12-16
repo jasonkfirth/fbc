@@ -56,6 +56,7 @@ static size_t rgb_buffer_size;
 static GXRModeObj *rmode;
 static void *xfb[WII_XFB_COUNT];
 static int visible_xfb;
+static FB_DAMAGE xfb_damage[WII_XFB_COUNT];
 static int video_w;
 static int video_h;
 static volatile int quitting;
@@ -501,7 +502,7 @@ static uint32_t sample_source_pixel(int dst_x, int dst_y)
 	if (fb_gfx->depth == 16)
 		return sample_16bpp_pixel(src_x, src_y);
 
-	return rgb_buffer[(src_y * fb_gfx->w) + src_x];
+	return rgb_buffer[(size_t)src_y * fb_gfx->scanline_size * fb_gfx->w + src_x];
 }
 
 static void clear_xfb(void *buffer)
@@ -702,42 +703,60 @@ static void driver_present_framebuffer(void)
 	int x;
 	int y;
 
-	if (!fb_gfx || !blitter || !rmode || !xfb[0] || !xfb[1])
+	if (!fb_gfx || !blitter || !rmode || !xfb[0] || !xfb[1] || (video_w & 1))
 		return;
 
 	if (!has_dirty_lines())
 		return;
 
-	if (fb_gfx->depth != 16) {
-		if (!ensure_rgb_buffer((size_t)fb_gfx->w * (size_t)fb_gfx->h))
-			return;
+	size_t pixels = fb_hDamageStagingPixels(fb_gfx);
+	if (!pixels || (fb_gfx->depth != 16 && !ensure_rgb_buffer(pixels)))
+		return;
 
-		blitter((unsigned char *)rgb_buffer,
-			fb_gfx->w * (int)sizeof(uint32_t));
+	FB_DAMAGE damage;
+	if (!fb_hDamageBegin(fb_gfx, &damage)) {
+		fb_hDamageEnd(fb_gfx, TRUE);
+		return;
 	}
-
+	if (fb_gfx->depth != 16)
+		blitter((unsigned char *)rgb_buffer, fb_gfx->w * (int)sizeof(uint32_t));
+	for (int i = 0; i < damage.count; ++i) {
+		FB_DAMAGE_RECT r = damage.rect[i];
+		int left = fb_hDamageEdge(r.left, fb_gfx->w, video_w);
+		int right = fb_hDamageEdge(r.right, fb_gfx->w, video_w);
+		if (right <= left)
+			continue;
+		/* Adjacent YUYV pixels share chroma. Rebuild the pair together. */
+		r.left = left & ~1;
+		r.right = (right + 1) & ~1;
+		r.top = fb_hDamageEdge(r.top, fb_gfx->h, video_h);
+		r.bottom = fb_hDamageEdge(r.bottom, fb_gfx->h, video_h);
+		fb_hDamageAccumulate(xfb_damage, WII_XFB_COUNT, r);
+	}
 	back = visible_xfb ^ 1;
 	dst = (unsigned char *)xfb[back];
 
-	for (y = 0; y < video_h; ++y) {
-		unsigned char *row = dst + (y * video_w * 2);
-
-		for (x = 0; x < video_w; x += 2) {
-			uint32_t left = sample_source_pixel(x, y);
-			uint32_t right = sample_source_pixel((x + 1 < video_w) ? x + 1 : x, y);
-
-			write_yuyv_pair(row + (x * 2), left, right);
+	for (int i = 0; i < xfb_damage[back].count; ++i) {
+		FB_DAMAGE_RECT r = xfb_damage[back].rect[i];
+		for (y = r.top; y < r.bottom; ++y) {
+			unsigned char *row = dst + (size_t)y * (size_t)video_w * 2u;
+			for (x = r.left; x < r.right; x += 2) {
+				uint32_t left = sample_source_pixel(x, y);
+				uint32_t right = sample_source_pixel(x + 1, y);
+				write_yuyv_pair(row + x * 2, left, right);
+			}
 		}
+		DCFlushRange(dst + (size_t)r.top * (size_t)video_w * 2u,
+		             (u32)(r.bottom - r.top) * (u32)video_w * 2u);
 	}
-
+	xfb_damage[back].count = 0;
 	dump_xfb_as_ppm(xfb[back]);
-	DCFlushRange(xfb[back], VIDEO_GetFrameBufferSize(rmode));
 	VIDEO_SetNextFramebuffer(xfb[back]);
 	VIDEO_Flush();
 	VIDEO_WaitVSync();
 
 	visible_xfb = back;
-	fb_hMemSet(fb_gfx->dirty, FALSE, fb_gfx->h);
+	fb_hDamageEnd(fb_gfx, TRUE);
 }
 
 static int driver_init(char *title, int w, int h, int depth_arg, int refresh_rate, int flags)
@@ -787,6 +806,8 @@ static int driver_init(char *title, int w, int h, int depth_arg, int refresh_rat
 			xfb[i] = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
 		if (!xfb[i])
 			return -1;
+		xfb_damage[i].count = 0;
+		fb_hDamageAdd(&xfb_damage[i], 0, 0, video_w, video_h);
 		clear_xfb(xfb[i]);
 		DCFlushRange(xfb[i], VIDEO_GetFrameBufferSize(rmode));
 	}

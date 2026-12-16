@@ -25,6 +25,7 @@
 
 package org.freebasic.android;
 
+import java.lang.reflect.InvocationTargetException;
 import android.app.NativeActivity;
 import android.app.Dialog;
 import android.app.Notification;
@@ -56,7 +57,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import java.nio.charset.StandardCharsets;
+import java.nio.charset.Charset;
 
 public class FreeBasicNativeActivity extends NativeActivity {
 	private static final int INPUT_VIEW_ID = 0x0fb60001;
@@ -75,6 +76,10 @@ public class FreeBasicNativeActivity extends NativeActivity {
 	private static final int NOTIFICATION_PERMISSION_REQUEST = 0x0fb6;
 	private static final String NOTIFICATION_CHANNEL = "freebasic.messages";
 	private static final String NOTIFICATION_PERMISSION = "android.permission.POST_NOTIFICATIONS";
+    /* StandardCharsets and ReflectiveOperationException are absent on
+     * Gingerbread. Dalvik resolves catch types even in guarded code. */
+    private static final Charset UTF8 = Charset.forName("UTF-8");
+
     static {
         System.loadLibrary("freebasicapp");
     }
@@ -107,7 +112,8 @@ public class FreeBasicNativeActivity extends NativeActivity {
                     visible = ((Boolean)insets.getClass().getMethod("isVisible", int.class)
                         .invoke(insets, ime)).booleanValue() ? -1 : 0;
                 }
-            } catch (ReflectiveOperationException error) {
+            } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException
+				| ClassNotFoundException error) {
                 visible = -2;
             }
         } else {
@@ -202,7 +208,10 @@ public class FreeBasicNativeActivity extends NativeActivity {
 		keyboardInputView.setFocusable(false);
 		keyboardInputView.setFocusableInTouchMode(false);
 		keyboardInputView.setBackgroundColor(0);
-		keyboardInputView.setAlpha(0.01f);
+		/* Gingerbread relies on the transparent background and text below.
+		 * View alpha was added in Honeycomb. */
+		if (Build.VERSION.SDK_INT >= 11)
+			keyboardInputView.setAlpha(0.01f);
 		/* INKEY exposes committed text, without a separate preedit surface.
 		 * Ask the IME for raw visible text. NO_SUGGESTIONS alone still lets
 		 * the AOSP keyboard retain a whole unfinished word in this hidden
@@ -399,7 +408,7 @@ public class FreeBasicNativeActivity extends NativeActivity {
 		if (consoleDestroyed || output == null || output.length == 0) {
 			return;
 		}
-		final String text = new String(output, StandardCharsets.UTF_8);
+		final String text = new String(output, UTF8);
 		runOnUiThread(new Runnable() {
 			@Override
 			public void run() {
@@ -432,7 +441,7 @@ public class FreeBasicNativeActivity extends NativeActivity {
 				consoleInputView.setEnabled(false);
 				consoleCloseButton.setEnabled(true);
 				appendConsoleOutputFromNative(("\nProgram exited with status " +
-					status + "\n").getBytes(StandardCharsets.UTF_8));
+					status + "\n").getBytes(UTF8));
 			}
 		});
 	}
@@ -445,12 +454,12 @@ public class FreeBasicNativeActivity extends NativeActivity {
 		line = consoleInputView.getText().toString();
 		consoleInputView.setText("");
 		if (!line.isEmpty()) {
-			appendConsoleOutputFromNative((line + "\n").getBytes(StandardCharsets.UTF_8));
+			appendConsoleOutputFromNative((line + "\n").getBytes(UTF8));
 		}
 		try {
 			nativeConsoleInput(line);
 		} catch (UnsatisfiedLinkError error) {
-			appendConsoleOutputFromNative("Console input is unavailable\n".getBytes(StandardCharsets.UTF_8));
+			appendConsoleOutputFromNative("Console input is unavailable\n".getBytes(UTF8));
 		}
 	}
 
@@ -504,7 +513,7 @@ public class FreeBasicNativeActivity extends NativeActivity {
 		channels and notification policy are queried only on supporting devices.
 	*/
 	private int notificationPermissionFromNative(final boolean request) {
-		if (notificationsDestroyed) {
+		if (notificationsDestroyed || Build.VERSION.SDK_INT < 16) {
 			return 1;
 		}
 		if (Build.VERSION.SDK_INT >= 33 &&
@@ -547,7 +556,8 @@ public class FreeBasicNativeActivity extends NativeActivity {
 				}
 			}
 			return 0;
-		} catch (ReflectiveOperationException error) {
+		} catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException
+				| ClassNotFoundException error) {
 			return 3;
 		}
 	}
@@ -593,7 +603,8 @@ public class FreeBasicNativeActivity extends NativeActivity {
 			return 0;
 		} catch (SecurityException error) {
 			return 4;
-		} catch (ReflectiveOperationException error) {
+		} catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException
+				| ClassNotFoundException | InstantiationException error) {
 			return 3;
 		} catch (IllegalArgumentException error) {
 			return 3;
@@ -621,8 +632,11 @@ public class FreeBasicNativeActivity extends NativeActivity {
 	protected void onDestroy() {
 		notificationsDestroyed = true;
 		consoleDestroyed = true;
-		getWindow().getDecorView().getViewTreeObserver()
-			.removeOnGlobalLayoutListener(metricsListener);
+		ViewTreeObserver observer = getWindow().getDecorView().getViewTreeObserver();
+		if (Build.VERSION.SDK_INT >= 16)
+			observer.removeOnGlobalLayoutListener(metricsListener);
+		else
+			observer.removeGlobalOnLayoutListener(metricsListener);
 		try { nativeWindowMetrics(0, 0, 160, 0, 0); nativeInputViewReady(false); }
 		catch (UnsatisfiedLinkError error) { /* Older native runtime. */ }
 		super.onDestroy();
